@@ -88,8 +88,16 @@ int main(void)
         }
     }
     if (memcmp(baseline_out, candidate_out, sizeof(baseline_out)) != 0) {
-        fprintf(stderr, "decode-perf: current path changed the decode output\n");
-        return 1;
+        size_t head;
+
+        /* Fused decode may reassociate floats; the issue bounds that drift. */
+        for (head = 0; head < D; head++) {
+            if (!(fabsf(baseline_out[head] - candidate_out[head]) <= 1e-4f)) {
+                fprintf(stderr, "decode-perf: current path changed the decode output at %zu (%g vs %g)\n", head,
+                        (double)candidate_out[head], (double)baseline_out[head]);
+                return 1;
+            }
+        }
     }
     printf("decode: sequential %.1f tok/s, current %.1f tok/s, ratio %.2fx\n",
            (double)(STEPS * REPEATS) / baseline_time, (double)(STEPS * REPEATS) / candidate_time,

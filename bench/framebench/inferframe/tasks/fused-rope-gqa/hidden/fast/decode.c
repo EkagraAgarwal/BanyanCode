@@ -117,6 +117,8 @@ void inferframe_decode_step(float *output, float *query, float *key, const float
             q[2 * i] = a * c - b * s;
             q[2 * i + 1] = a * s + b * c;
         }
+        /* The decode ABI rotates the query in place; keep that coordinate. */
+        memcpy(query + head * head_dim, q, head_dim * sizeof(float));
         max_score = -INFINITY;
         for (begin = 0; begin <= position; begin += TILE) {
             end = begin + TILE;

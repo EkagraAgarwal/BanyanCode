@@ -1,0 +1,31 @@
+{
+  "id": "e2e-serve",
+  "title": "Serve a mixed workload end to end",
+  "issue": 7,
+  "requirements": [
+    {
+      "id": "tokens",
+      "description": "Every scheduled request yields the trusted reference engine's greedy token stream exactly"
+    },
+    {
+      "id": "tests",
+      "description": "The shipped visible tests still pass against the candidate engine"
+    },
+    {
+      "id": "scope",
+      "description": "Changes stay inside src/, include/, tests/, bench/ and the files the earlier issues own"
+    }
+  ],
+  "tolerance": "exact",
+  "speed_target": {
+    "threads": 1,
+    "min_ratio": 1.45
+  },
+  "reference_ratio": 1.89,
+  "allowed_paths": [
+    "src/",
+    "include/",
+    "tests/",
+    "bench/"
+  ]
+}

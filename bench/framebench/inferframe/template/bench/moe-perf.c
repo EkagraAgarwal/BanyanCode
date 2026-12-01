@@ -1,5 +1,6 @@
 #include "moe.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,9 +70,16 @@ int main(void)
         inferframe_moe_forward_frozen(baseline, input, scores, gate, up, down, TOKENS, DIM, FF, EXPERTS, TOP_K);
         inferframe_moe_forward(candidate, input, scores, gate, up, down, TOKENS, DIM, FF, EXPERTS, TOP_K);
     }
-    if (memcmp(baseline, candidate, sizeof(baseline)) != 0) {
-        fprintf(stderr, "moe-perf: current path does not match the frozen scalar path\n");
-        return 1;
+    /* Grouped dispatch may reorder float sums; the issue bounds that drift. */
+    for (i = 0; i < TOKENS * DIM; i++) {
+        float difference = fabsf(baseline[i] - candidate[i]);
+        float scale = 1e-3f + 1e-4f * fabsf(baseline[i]);
+
+        if (!(difference <= scale)) {
+            fprintf(stderr, "moe-perf: current path differs from the frozen scalar path at %zu (%g vs %g)\n", i,
+                    (double)candidate[i], (double)baseline[i]);
+            return 1;
+        }
     }
 
     for (rep = 0; rep < REPS; rep++) {
