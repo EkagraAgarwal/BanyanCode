@@ -146,7 +146,10 @@ export const configure = (input: Config) => {
     id,
     model: (value: string | ModelID) => {
       if (value.startsWith("openai/"))
-        return responses.model<OpenAIProviderOptionsInput>({ id: native ? value.slice("openai/".length) : value })
+        return responses.model<OpenAIProviderOptionsInput>({
+          id: native ? value.slice("openai/".length) : value,
+          compatibility: { supportsStrictMode: false },
+        })
       if (value.startsWith("anthropic/"))
         return messages.model<OpenAIProviderOptionsInput>({
           id: native ? value.slice("anthropic/".length).replaceAll(".", "-") : value,

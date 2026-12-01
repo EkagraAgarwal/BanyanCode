@@ -28,6 +28,28 @@ describe("Claude conversions", () => {
     expect(unknown.some((part) => part.type === "tool-call" || part.type === "finish")).toBe(false)
   })
 
+  test("maps a refusal result to a content-filter finish", () => {
+    const convert = ConvertClaudeStream.make([])
+    const parts = convert({
+      type: "result",
+      subtype: "success",
+      duration_ms: 0,
+      duration_api_ms: 0,
+      is_error: false,
+      num_turns: 1,
+      result: "",
+      session_id: "session",
+      total_cost_usd: 0,
+      usage: { input_tokens: 1, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      stop_reason: "refusal",
+    } as unknown as SDKMessage)
+
+    expect(parts.at(-1)).toMatchObject({
+      type: "finish",
+      finishReason: { unified: "content-filter", raw: "refusal" },
+    })
+  })
+
   test("utility calls keep system instructions separate from conversation content and omit thinking", () => {
     const prompt: LanguageModelV3Prompt = [
       { role: "system", content: "Summarize this conversation." },

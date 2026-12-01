@@ -2,7 +2,7 @@
 // the policy designates. Runs once at compile time, before the per-protocol
 // body builder, so the existing inline-hint lowering path handles the rest.
 //
-// The default `"auto"` shape places breakpoints at the last tool definition,
+// The default `"auto"` shape places breakpoints at the stable tool prefix,
 // the first and last distinct system parts, and the conversation tail. This
 // exposes reusable tool, base-agent, project, and session prefixes while
 // advancing the tail after each tool result keeps recent conversation prefixes
@@ -25,7 +25,7 @@ const BREAKPOINT_CAP = 4
 
 // Resolution rules:
 //   - undefined   → "auto" — caching is on by default.
-//   - "auto"      → tools + first/last system + final message boundary.
+//   - "auto"      → stable tool prefix + first/last system + final message boundary.
 //   - "none"      → no auto placement; manual `CacheHint`s still flow.
 //   - `{ ttl }`   → "auto" with that lifetime.
 //   - object form → exactly what the caller asked for.
@@ -86,16 +86,21 @@ interface Budget {
   remaining: number
 }
 
-const markLastTool = (tools: ReadonlyArray<ToolEntry>, hint: CacheHint, budget: Budget): ReadonlyArray<ToolEntry> => {
-  const target = tools.at(-1)
+const markTool = (
+  tools: ReadonlyArray<ToolEntry>,
+  index: number,
+  hint: CacheHint,
+  budget: Budget,
+): ReadonlyArray<ToolEntry> => {
+  const target = tools[index]
   if (target === undefined) return tools
   if (target.type === "namespace") {
-    const nested = markLastTool(target.tools, hint, budget)
-    return nested === target.tools ? tools : [...tools.slice(0, -1), { ...target, tools: nested }]
+    const nested = markTool(target.tools, target.tools.length - 1, hint, budget)
+    return nested === target.tools ? tools : tools.map((tool, i) => (i === index ? { ...target, tools: nested } : tool))
   }
   if (target.cache || budget.remaining === 0) return tools
   budget.remaining -= 1
-  return [...tools.slice(0, -1), new ToolDefinition({ ...target, cache: hint })]
+  return tools.map((tool, i) => (i === index ? new ToolDefinition({ ...target, cache: hint }) : tool))
 }
 
 const countToolHints = (tools: ReadonlyArray<ToolEntry>): number =>
@@ -174,8 +179,7 @@ const markMessages = (
   return next
 }
 
-const countHints = (request: LLMRequest) =>
-  countToolHints(request.tools) +
+const countContentHints = (request: LLMRequest) =>
   request.system.reduce((count, part) => count + (part.cache === undefined ? 0 : 1), 0) +
   request.messages.reduce(
     (count, message) =>
@@ -192,8 +196,16 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
   if (!policy.tools && !policy.system && !policy.messages) return request
 
   const hint = makeHint(requestTTL(request))
-  const budget = { remaining: Math.max(0, BREAKPOINT_CAP - countHints(request)) }
-  const tools = policy.tools ? markLastTool(request.tools, hint, budget) : request.tools
+  const toolHints = countToolHints(request.tools)
+  const budget = { remaining: Math.max(0, BREAKPOINT_CAP - toolHints - countContentHints(request)) }
+  // Write the stable tool prefix before MCP definitions, whose inventory can change independently.
+  const isMcp = (tool: ToolEntry) => tool.type === "tool" && tool.source === "mcp"
+  const mcp =
+    policy.tools && isAuto(request.cache) && budget.remaining > 0 && toolHints === 0 ? request.tools.filter(isMcp) : []
+  const split = mcp.length > 0 && mcp.length < request.tools.length
+  const stable = split ? request.tools.filter((tool) => !isMcp(tool)) : request.tools
+  const ordered = split ? [...stable, ...mcp] : request.tools
+  const tools = policy.tools ? markTool(ordered, stable.length - 1, hint, budget) : request.tools
   const system = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
   const messages = policy.messages ? markMessages(request.messages, policy.messages, hint, budget) : request.messages
 

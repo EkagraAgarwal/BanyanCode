@@ -97,6 +97,34 @@ describe("applyCachePolicy", () => {
     }),
   )
 
+  it.effect("'auto' keeps a reusable Anthropic tool breakpoint when MCP definitions change", () =>
+    Effect.gen(function* () {
+      const inputSchema = { type: "object", properties: {} }
+      const builtIns = ["read", "write"].map((name) => ({ name, description: name, inputSchema }))
+      for (const names of [["a_mcp_tool"], ["b_mcp_tool", "c_mcp_tool"]]) {
+        const prepared = yield* compileRequest(
+          ai.request({
+            model: anthropicModel,
+            prompt: "hi",
+            tools: [
+              ...names.map((name) => ({ name, description: name, inputSchema, source: "mcp" as const })),
+              ...builtIns,
+            ],
+          }),
+        )
+        expect(prepared.body).toMatchObject({
+          tools: [
+            { name: "read" },
+            { name: "write", cache_control: { type: "ephemeral" } },
+            ...names.map((name) => ({ name })),
+          ],
+        })
+        expect(JSON.stringify(prepared.body)).not.toContain('"source":"mcp"')
+        expect((JSON.stringify(prepared.body).match(/"cache_control"/g) ?? []).length).toBe(2)
+      }
+    }),
+  )
+
   it.effect("'auto' emits Anthropic cache markers on Vertex", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
@@ -481,7 +509,9 @@ describe("applyCachePolicy", () => {
 
       expect(prepared.body).toMatchObject({
         system: [{ type: "text", text: "Sys", cache_control: { type: "ephemeral", ttl: "1h" } }],
-        messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] }],
+        messages: [
+          { role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] },
+        ],
       })
     }),
   )
