@@ -6,6 +6,7 @@ import PROMPT_ORCHESTRATOR from "./prompt/orchestrator.txt"
 import PROMPT_RESEARCHER from "./prompt/researcher.txt"
 import PROMPT_REVIEWER from "./prompt/reviewer.txt"
 import PROMPT_SCOUT from "./prompt/scout.txt"
+import PROMPT_VERIFIER from "./prompt/verifier.txt"
 
 /**
  * BanyanCode agent definitions, ported from v1
@@ -206,6 +207,21 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         deny("mesh_subscribe"),
         deny("subagent_message"),
         ...allows(["read", "grep", "glob", "webfetch", ...BANYAN_TOOLS]),
+        ...ENV_READ_POLICY,
+      ],
+    },
+    {
+      id: "verifier",
+      description:
+        "Guard verifier. Independently checks a submitted change in a clean checkout: runs tests and targeted probes, times performance claims, and returns per-claim verdicts as JSON. Does not edit tracked files.",
+      mode: "subagent",
+      // Runs unattended in its own Session, so everything it needs is allowed explicitly and nothing falls back to ask.
+      system: PROMPT_VERIFIER,
+      permissions: [
+        deny("*"),
+        ...allows(["read", "grep", "glob", "shell", "webfetch", ...BANYAN_TOOLS]),
+        allow("edit", ".guard/**"),
+        deny("guard_claims"),
         ...ENV_READ_POLICY,
       ],
     },

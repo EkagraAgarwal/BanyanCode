@@ -1,3 +1,4 @@
+import type { Permission } from "@opencode/schema/permission"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Effect, Option } from "effect"
@@ -9,12 +10,19 @@ import type { MeshSessionSnapshot } from "./types.js"
 export interface SessionPort {
   readonly list: (limit?: number) => Effect.Effect<readonly MeshSessionSnapshot[]>
   readonly get: (sessionID: string) => Effect.Effect<MeshSessionSnapshot | undefined>
-  readonly create: (input: {
-    readonly parentID: string
-    readonly title: string
-    readonly agent: string
-    readonly model?: { readonly providerID: string; readonly id: string; readonly variant?: string }
-  }) => Effect.Effect<{ readonly id: string }>
+  /**
+   * A child of `parentID` runs in its parent's location. A top-level Session placed in another
+   * checkout (a guard verifier in a worktree) passes `directory` instead; core accepts one or the other.
+   */
+  readonly create: (
+    input: {
+      readonly title: string
+      readonly agent: string
+      readonly model?: { readonly providerID: string; readonly id: string; readonly variant?: string }
+      readonly metadata?: Record<string, unknown>
+      readonly permissions?: Permission.Ruleset
+    } & ({ readonly parentID: string; readonly directory?: never } | { readonly directory: string; readonly parentID?: never }),
+  ) => Effect.Effect<{ readonly id: string }>
   readonly prompt: (input: {
     readonly sessionID: string
     readonly text: string
@@ -50,7 +58,11 @@ export const pluginSessionPort = (sessions: Context["session"]): SessionPort => 
   const create: SessionPort["create"] = (input) =>
     sessions
       .create({
-        parentID: sid(input.parentID),
+        ...(input.parentID === undefined
+          ? { location: { directory: input.directory as never } }
+          : { parentID: sid(input.parentID) }),
+        ...(input.metadata === undefined ? {} : { metadata: input.metadata as never }),
+        ...(input.permissions === undefined ? {} : { permissions: input.permissions }),
         title: input.title,
         agent: input.agent as never,
         ...(input.model === undefined

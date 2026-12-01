@@ -6,6 +6,7 @@ import { register as registerCache } from "./cache/index.js"
 import { makeServices as makeCodegraphServices, register as registerCodegraph } from "./codegraph/index.js"
 import { BanyanConfig, setConfigUpdatedListener, summarize, updateConfig, type Loaded } from "./config/index.js"
 import { register as registerGateway } from "./gateway/index.js"
+import { register as registerGuard } from "./guard/index.js"
 import { empty as emptyCodegraphPort, make as makeCodegraphPort } from "./integration/codegraph-port.js"
 import { make as makeGatewayProbe } from "./integration/gateway-probe.js"
 import { withJsonSafeRpc } from "./integration/json-rpc.js"
@@ -209,6 +210,8 @@ export default Plugin.define({
 
     yield* isolated("telemetry", registerTelemetry(ctx, deps))
     yield* isolated("yolo", registerYolo(ctx, { config }))
+    // After yolo: guard's protected-path deny must win over yolo's allow.
+    yield* isolated("guard", registerGuard(ctx, deps))
     yield* isolated("cache", registerCache(ctx, deps))
     yield* isolated("mesh", registerMesh(ctx, deps))
     // After mesh: the persisted /max-subagents command replaces the in-memory one.
