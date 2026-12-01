@@ -5,7 +5,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import type { Permission } from "@opencode/schema/permission"
 import { Provider } from "@opencode/schema/provider"
-import { Effect, Stream, type Types } from "effect"
+import { Effect, Schema, Stream, type Types } from "effect"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -19,6 +19,7 @@ import {
 } from "../../src/agents/index.js"
 import { BanyanConfig } from "../../src/config/index.js"
 import type { Loaded } from "../../src/config/index.js"
+import { AgentConfig } from "../../src/config/schema.js"
 
 type MutableAgent = Types.DeepMutable<Agent.Info>
 
@@ -107,6 +108,27 @@ const plainRef = (ref: ReturnType<typeof parseModelRef>) =>
     : { providerID: ref.providerID as string, modelID: ref.modelID as string, variant: ref.variant }
 
 describe("banyancode agents", () => {
+  test("applies default and configured step caps", () => {
+    const { agents } = materialize(state())
+    expect(["scout", "reviewer", "verifier", "explore"].map((id) => agents.get(id)?.steps)).toEqual([8, 40, 80, 30])
+    expect(agents.get("build")?.steps).toBeUndefined()
+    expect(agents.get("coder")?.steps).toBeUndefined()
+    const decode = Schema.decodeUnknownSync(AgentConfig)
+    expect(materialize(state({ scout: decode({ steps: 500 }) })).agents.get("scout")?.steps).toBe(500)
+    for (const steps of [0, 501, 1.5]) expect(() => decode({ steps })).toThrow()
+  })
+
+  test("keeps structured results opt-in and applies a configured schema", () => {
+    const { agents } = materialize(state())
+    expect(agents.get("reviewer")?.experimental?.result).toBeUndefined()
+    expect(agents.get("scout")?.experimental?.result).toBeUndefined()
+    const decode = Schema.decodeUnknownSync(AgentConfig)
+    const override = decode({ result: { type: "object", required: ["ok"] } })
+    const configured = materialize(state({ reviewer: override })).agents.get("reviewer")
+    expect(configured?.experimental?.result).toEqual({ type: "object", required: ["ok"] })
+    expect(() => decode({ result: [] })).toThrow()
+  })
+
   test("registers the full BanyanCode agent set with the expected modes", () => {
     const { agents } = materialize(state({}, { banyancode_max_subagents: 7 }))
     for (const id of ids) expect(agents.has(id)).toBe(true)

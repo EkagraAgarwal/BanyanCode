@@ -1,8 +1,42 @@
-import { Cause, Effect } from "effect"
+import { Cause, Effect, Option, Schema } from "effect"
+import { SubagentMetadata } from "@opencode/schema/session-metadata"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { ReviewsRepo } from "./review-repo.js"
 import type { SessionPort } from "./session-port.js"
 import type { SubagentReviewRequest } from "./types.js"
+
+/** Validated final result core writes for a reviewer child. Extra old-style prose stays in `text`. */
+const StructuredReview = Schema.Struct({
+  verdict: Schema.Literals(["pass", "fail", "blocked"]),
+  findings: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        file: Schema.String,
+        line: Schema.optionalKey(Schema.Int),
+        issue: Schema.String,
+      }),
+    ),
+  ),
+  summary: Schema.optionalKey(Schema.String),
+})
+type StructuredReview = typeof StructuredReview.Type
+const decodeReview = Schema.decodeUnknownOption(StructuredReview)
+
+const renderStructured = (review: StructuredReview) => {
+  const findings = review.findings ?? []
+  return [
+    `VERDICT: ${review.verdict}`,
+    ...(review.summary ? ["", review.summary] : []),
+    ...(findings.length === 0
+      ? []
+      : [
+          "",
+          ...findings.map(
+            (finding) => `- ${finding.file}${finding.line === undefined ? "" : `:${finding.line}`} — ${finding.issue}`,
+          ),
+        ]),
+  ].join("\n")
+}
 
 /** v1 review-bridge prompt; kept byte-for-byte so reviewer behaviour is stable. */
 export const formatReviewPrompt = (request: {
@@ -96,9 +130,14 @@ export const dispatchReview = (deps: ReviewDispatchDeps) => (request: SubagentRe
         }),
       })
       yield* deps.sessions.wait(child.id)
-      const messages = yield* deps.sessions.context(child.id)
-      const text = lastAssistantText(messages)
-      yield* deps.reviews.markCompleted({ id: request.id, result: { text, childSessionID: child.id } })
+      const childState = yield* deps.sessions.get(child.id)
+      const structured = Option.getOrUndefined(decodeReview(childState?.metadata?.[SubagentMetadata.structured]))
+      const text =
+        structured === undefined ? lastAssistantText(yield* deps.sessions.context(child.id)) : renderStructured(structured)
+      yield* deps.reviews.markCompleted({
+        id: request.id,
+        result: { text, childSessionID: child.id, ...(structured === undefined ? {} : { structured }) },
+      })
       // Deliver the verdict into the orchestrator session so its next turn can
       // act on it. Ignore a parent that disappeared while the reviewer ran.
       yield* deps.sessions

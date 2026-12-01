@@ -109,6 +109,8 @@ export const applyOverrides = (editor: AgentEditor, state: AgentState) => {
       if (!exists && override.mode === undefined) agent.mode = "all"
       if (override.mode !== undefined) agent.mode = override.mode
       if (override.prompt !== undefined) agent.system = override.prompt
+      if (override.steps !== undefined) agent.steps = override.steps
+      if (override.result !== undefined) agent.experimental = { ...agent.experimental, result: override.result }
       // `options` stays stored-only, as in v1: v2 has no agent-scoped provider
       // options seam (`agent.request` is not consumed by the request builder
       // yet), so applying it would silently do nothing.
@@ -132,6 +134,7 @@ export const apply = (editor: AgentEditor, state: AgentState) => {
       if (spec.hidden !== undefined) agent.hidden = spec.hidden
       if (spec.system !== undefined) agent.system = spec.system
       if (spec.steps !== undefined) agent.steps = spec.steps
+      if (spec.result !== undefined) agent.experimental = { ...agent.experimental, result: spec.result }
       if (spec.color !== undefined) agent.color = spec.color
       agent.permissions.push(...spec.permissions)
     })
