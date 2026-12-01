@@ -1,0 +1,5 @@
+[
+  { "id": "smoke-bc-hy4", "arm": "cn", "harness": "banyancode", "model": "opencode-go/hy4-flash", "variant": "high", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "smoke-cc-sonnet", "arm": "cn", "harness": "claude", "model": "claude-sonnet-5-5", "variant": "medium" },
+  { "id": "smoke-cx-gpt", "arm": "cn", "harness": "codex", "model": "gpt-6.2-sol", "variant": "high" }
+]

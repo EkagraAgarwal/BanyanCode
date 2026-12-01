@@ -37,10 +37,10 @@ export function runs(value: unknown): Run[] {
     if ((r.model !== undefined && !text(r.model)) || (r.variant !== undefined && !text(r.variant))) {
       throw new Error(`${r.id}: invalid model or variant; put the variant in the variant field`)
     }
-    if (r.variant && (r.harness !== "banyancode" || !r.model)) {
-      throw new Error(`${r.id}: variants require a BanyanCode model`)
+    if (r.variant && !r.model) {
+      throw new Error(`${r.id}: a variant (reasoning effort) requires a model`)
     }
-    if (r.binary !== undefined && (!text(r.binary) || !r.binary.startsWith("/"))) {
+    if (r.binary !== undefined && (typeof r.binary !== "string" || !/^\/[\w./+-]{1,255}$/.test(r.binary))) {
       throw new Error(`${r.id}: binary must be an absolute path`)
     }
     return { id: r.id, arm: r.arm, harness: r.harness, model: r.model, variant: r.variant, binary: r.binary }
@@ -50,7 +50,8 @@ export function runs(value: unknown): Run[] {
 }
 
 export function harnessArgs(run: Run) {
-  const model = run.variant ? `${run.model}#${run.variant}` : run.model
+  // BanyanCode takes the variant in the model id; Claude Code and Codex take it as a reasoning effort.
+  const model = run.harness === "banyancode" && run.variant ? `${run.model}#${run.variant}` : run.model
   switch (run.harness) {
     case "banyancode":
       return [
@@ -65,12 +66,21 @@ export function harnessArgs(run: Run) {
         prompt,
       ]
     case "codex":
-      return ["exec", "--full-auto", ...(model ? ["-m", model] : []), prompt]
+      // The container is the sandbox: Codex's own sandbox cannot set up namespaces inside Docker.
+      return [
+        "exec",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--skip-git-repo-check",
+        ...(model ? ["-m", model] : []),
+        ...(run.variant ? ["-c", `model_reasoning_effort=${run.variant}`] : []),
+        prompt,
+      ]
     case "claude":
       return [
         "-p",
-        "--permission-mode",
-        "acceptEdits",
+        // The container is the sandbox; acceptEdits alone would block the make and shell commands every task needs.
+        "--dangerously-skip-permissions",
+        ...(run.variant ? ["--effort", run.variant] : []),
         "--output-format",
         "stream-json",
         "--verbose",

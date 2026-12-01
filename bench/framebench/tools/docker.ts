@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite"
+import { readdirSync } from "node:fs"
 import { cp, mkdir, readdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
-import { command, root } from "./common"
+import { basename, dirname, join } from "node:path"
+import { command, record, root } from "./common"
 import { harnessHome } from "./run-config"
 import type { Run } from "./run-config"
 
@@ -113,6 +114,10 @@ export function containerRunArgs(
     `type=bind,src=${home},dst=${containerHome}`,
     "--mount",
     `type=bind,src=${binary},dst=/usr/local/bin/${run.harness},readonly`,
+    ...companions(run, binary).flatMap((file) => [
+      "--mount",
+      `type=bind,src=${file},dst=/usr/local/bin/${basename(file)},readonly`,
+    ]),
     "--tmpfs",
     "/tmp:rw,exec,nosuid,size=2g",
     image,
@@ -149,6 +154,7 @@ export async function seedHome(run: Run, home: string) {
   switch (run.harness) {
     case "banyancode": {
       await copyTree(join(host, ".config", "banyancode"), join(home, ".config", "banyancode"))
+      await runConfig(join(home, ".config", "banyancode", "banyancode.json"))
       const data = join(host, ".local", "share", "banyancode")
       const target = join(home, ".local", "share", "banyancode")
       await mkdir(target, { recursive: true, mode: 0o700 })
@@ -186,4 +192,30 @@ async function copyTree(from: string, to: string) {
   const info = await stat(from).catch(() => null)
   if (!info?.isDirectory()) return
   await cp(from, to, { recursive: true, force: true, dereference: false })
+}
+
+/**
+ * Codex ships helper executables beside its binary (codex-code-mode-host,
+ * codex-exec-server) and runs nothing without them.
+ */
+function companions(run: Run, binary: string) {
+  if (run.harness !== "codex") return []
+  const dir = dirname(binary)
+  return readdirSync(dir)
+    .filter((name) => name.startsWith("codex-"))
+    .map((name) => join(dir, name))
+}
+
+/**
+ * The run's private copy of the BanyanCode config. Headless `banyancode run`
+ * exits when the session goes idle even while background subagents work, so
+ * subagents stay in the foreground. Per-agent model overrides are dropped so
+ * every subagent uses the model under test, and MCP servers are dropped so a
+ * run sees only the harness's own tools.
+ */
+async function runConfig(path: string) {
+  const file = Bun.file(path)
+  const config = (await file.exists()) ? record(JSON.parse(await file.text())) : {}
+  const { agent: _agent, mcp: _mcp, ...rest } = config
+  await Bun.write(path, JSON.stringify({ ...rest, banyancode_background_subagents: false }, null, 2) + "\n")
 }
