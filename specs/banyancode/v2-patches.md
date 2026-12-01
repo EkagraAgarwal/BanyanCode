@@ -319,3 +319,4 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `install.ps1` | branding | Windows installer for the BanyanCode release archives, with the indexer sidecar | — |
 | `.github/CODEOWNERS` | branding | BanyanCode owner replaces upstream's | — |
 | `.github/ISSUE_TEMPLATE/*` | branding | BanyanCode issue forms | — |
+| `bench/framebench/**` | ci | FrameBench beneficiary-framing benchmark for coding agents (BanyanCode-owned; no upstream counterpart) | — |
