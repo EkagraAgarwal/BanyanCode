@@ -2,6 +2,7 @@ import type { ExperimentalSessionApi, SessionApi } from "@opencode/client/effect
 import type { GenerationOptionsFields, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
+import type { Money } from "@opencode/schema/money"
 import type { PromptInput } from "@opencode/schema/prompt-input"
 import type { Session } from "@opencode/schema/session"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
@@ -182,6 +183,24 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+export type SessionSubagentStatus = "running" | "completed" | "error" | "cancelled"
+
+/**
+ * Subagent lifecycle event. `experimental.subagent.start` runs once the child Session exists and
+ * `experimental.subagent.stop` runs once its run reaches a terminal state, including a background
+ * run that finishes after the parent tool call returned. Cost and token usage come from the child
+ * Session when the run stops. Experimental.
+ */
+export interface SessionSubagent {
+  readonly parentSessionID: Session.ID
+  readonly childSessionID: Session.ID
+  readonly agent: string
+  readonly description: string
+  status?: SessionSubagentStatus
+  cost?: Money.USD
+  tokens?: TokenUsage.Info
+}
+
 export interface SessionHooks {
   readonly prompt: SessionPrompt
   readonly context: SessionContext
@@ -196,6 +215,8 @@ export interface SessionHooks {
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
   readonly "experimental.idle": SessionIdle
+  readonly "experimental.subagent.start": SessionSubagent
+  readonly "experimental.subagent.stop": SessionSubagent
 }
 
 export type SessionDomain = Omit<

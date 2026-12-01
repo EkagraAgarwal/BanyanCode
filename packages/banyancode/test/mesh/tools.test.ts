@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Exit } from "effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { SubagentMetadata } from "@opencode/schema/session-metadata"
 import { BanyanConfig } from "../../src/config/index.js"
 import { makeMesh, type MeshService } from "../../src/mesh/service.js"
 import type { SessionPort } from "../../src/mesh/session-port.js"
@@ -300,6 +301,42 @@ describe("mesh tools on a real plugin database", () => {
         true,
       )
     })
+  })
+
+  test("review dispatch prefers the structured child result", async () => {
+    const structured = {
+      verdict: "fail",
+      findings: [{ file: "src/a.ts", line: 3, issue: "missing test" }],
+      summary: "needs work",
+    }
+    await withHarness(
+      async (harness) => {
+        const queued = await Effect.runPromise(
+          harness.mesh.queueReview({
+            parentSessionID: "root",
+            reviewSpec: { targetAgent: "reviewer", description: "check the mesh" },
+          }),
+        )
+        const request = await Effect.runPromise(harness.mesh.reviews.getByID(queued.reviewID))
+        await Effect.runPromise(harness.mesh.dispatchReview(request!))
+        const completed = await Effect.runPromise(harness.mesh.reviews.getByID(queued.reviewID))
+        expect(completed?.status).toBe("completed")
+        expect(completed?.result).toEqual({
+          text: "VERDICT: fail\n\nneeds work\n\n- src/a.ts:3 — missing test",
+          childSessionID: "root-reviewer",
+          structured,
+        })
+        expect(harness.synthetics.some((event) => event.text.includes("VERDICT: fail"))).toBe(true)
+        expect(harness.synthetics.some((event) => event.text.includes("<review_result"))).toBe(true)
+      },
+      [
+        snapshot("root-reviewer", {
+          parentID: "root",
+          agent: "reviewer",
+          metadata: { [SubagentMetadata.structured]: structured },
+        }),
+      ],
+    )
   })
 
   test("mesh RPC status reports the session tree", async () => {
