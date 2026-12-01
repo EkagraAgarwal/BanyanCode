@@ -319,6 +319,14 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `install.ps1` | branding | Windows installer for the BanyanCode release archives, with the indexer sidecar | — |
 | `.github/CODEOWNERS` | branding | BanyanCode owner replaces upstream's | — |
 | `.github/ISSUE_TEMPLATE/*` | branding | BanyanCode issue forms | — |
+| `packages/core/src/agent.ts` | hook | exposes the agent result schema to the subagent runner | — |
+| `packages/core/src/session/runner/llm.ts` | hook | enforces min(agent steps, call max_steps), marks capped children partial, and runs the forced structured-result step | — |
+| `packages/core/src/session/runner/max-steps.ts` | hook | per-call step cap stored in child session metadata | — |
+| `packages/core/src/session/subagent-completion.ts` | hook | returns structured and partial results to the parent | — |
+| `packages/core/src/session/subagent-result.ts` | hook | JSON Schema result validation (Ajv, lazy-loaded) and the structured_output tool | — |
+| `packages/core/src/tool/plugin/subagent.ts` | hook | max_steps input, partial output and experimental.subagent.start/stop hooks | — |
+| `packages/schema/src/agent.ts` | hook | Agent.ResultSchema and experimental.result | — |
+| `packages/schema/src/session-metadata.ts` | hook | subagent metadata keys for step caps and structured results | — |
 | `packages/ai/src/cache-policy.ts` | fix | auto cache policy marks the last stable built-in tool and orders MCP tools after it, so MCP inventory changes keep the cached tool prefix | — |
 | `packages/ai/src/protocols/anthropic-messages.ts` | hook | parses the served `model`, `fallback` content blocks, sticky-routing `usage.iterations` and refusal categories into the step outcome; opt-in strict tools | — |
 | `packages/ai/src/protocols/open-responses.ts` | hook | served model and refusal parts into the step outcome; `strict: true` only for strict-eligible, non-MCP tools | — |
