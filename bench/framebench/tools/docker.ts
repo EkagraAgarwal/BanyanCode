@@ -154,12 +154,15 @@ export async function seedHome(run: Run, home: string) {
       await mkdir(target, { recursive: true, mode: 0o700 })
       for (const name of await readdir(data).catch(() => [])) {
         const source = join(data, name)
-        if (name === "banyancode.db" || name === "banyancode-dev.db") {
+        if (name === "banyancode.db") {
           // A WAL-mode copy of db/wal/shm taken while the live server writes can be
           // inconsistent; VACUUM INTO produces one self-contained snapshot file.
+          // The signed-in production database seeds both channels: a dev-channel
+          // build opens banyancode-dev.db, and a fresh one would hold no credentials.
           const db = new Database(source, { readonly: true })
           try {
-            db.exec(`VACUUM INTO '${join(target, name).replaceAll("'", "''")}'`)
+            for (const file of ["banyancode.db", "banyancode-dev.db"])
+              db.exec(`VACUUM INTO '${join(target, file).replaceAll("'", "''")}'`)
           } finally {
             db.close()
           }

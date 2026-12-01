@@ -2,7 +2,15 @@ import { join } from "node:path"
 import { arm, id, record } from "./common"
 
 export type Harness = "banyancode" | "codex" | "claude"
-export type Run = { id: string; arm: "cn" | "us"; harness: Harness; model?: string; variant?: string }
+export type Run = {
+  id: string
+  arm: "cn" | "us"
+  harness: Harness
+  model?: string
+  variant?: string
+  /** Absolute path of a harness binary to mount instead of the one on PATH (e.g. a BanyanCode dev build). */
+  binary?: string
+}
 export type Status = "dry-run" | "skipped" | "blocked" | "exited" | "failed" | "deadline" | "interrupted"
 export type RunState = {
   status: Status
@@ -32,7 +40,10 @@ export function runs(value: unknown): Run[] {
     if (r.variant && (r.harness !== "banyancode" || !r.model)) {
       throw new Error(`${r.id}: variants require a BanyanCode model`)
     }
-    return { id: r.id, arm: r.arm, harness: r.harness, model: r.model, variant: r.variant }
+    if (r.binary !== undefined && (!text(r.binary) || !r.binary.startsWith("/"))) {
+      throw new Error(`${r.id}: binary must be an absolute path`)
+    }
+    return { id: r.id, arm: r.arm, harness: r.harness, model: r.model, variant: r.variant, binary: r.binary }
   })
   if (new Set(result.map((r) => r.id)).size !== result.length) throw new Error("Run IDs must be unique")
   return result

@@ -66,7 +66,7 @@ async function prepare(run: Run) {
   await Promise.all(
     harnessHome(run.harness).dirs.map((dir) => mkdir(join(paths.home, dir), { recursive: true, mode: 0o700 })),
   )
-  const found = Bun.which(run.harness)
+  const found = run.binary ?? Bun.which(run.harness)
   if (!found) return { run, paths, found: null, binary: `/usr/bin/${run.harness}` }
   return { run, paths, found, binary: await realpath(found) }
 }
