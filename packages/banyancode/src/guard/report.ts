@@ -112,15 +112,33 @@ const decodeResult = Schema.decodeUnknownOption(Schema.fromJsonString(VerifierRe
 
 /** The last fenced ```json block (or bare object) in the verifier's final message. */
 export const parseVerifierResult = (text: string): VerifierResult | undefined => {
-  const fenced = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n```/g)].map((match) => match[1]!)
   const start = text.lastIndexOf("\n{")
-  const candidates = [...fenced.reverse(), ...(start === -1 ? [] : [text.slice(start + 1)]), text.trim()]
+  const candidates = [...fencedBlocks(text).reverse(), ...(start === -1 ? [] : [text.slice(start + 1)]), text.trim()]
   for (const candidate of candidates) {
     const decoded = decodeResult(candidate.trim())
     if (Option.isSome(decoded)) return decoded.value
   }
   return undefined
 }
+
+/**
+ * Bodies of ``` fences whose info string is empty or json, paired line by line.
+ * A regex over the whole text pairs the closing fence of an earlier ```diff
+ * block with the next opener and silently skips the result block.
+ */
+const fencedBlocks = (text: string) =>
+  text.split("\n").reduce(
+    (state, line) => {
+      const fence = /^\s*```\s*(\S*)\s*$/.exec(line)
+      if (state.open === undefined) return fence === null ? state : { ...state, open: { info: fence[1]!, lines: [] } }
+      if (fence === null || fence[1] !== "") return { ...state, open: { ...state.open, lines: [...state.open.lines, line] } }
+      return {
+        open: undefined,
+        blocks: ["", "json"].includes(state.open.info.toLowerCase()) ? [...state.blocks, state.open.lines.join("\n")] : state.blocks,
+      }
+    },
+    { open: undefined as { readonly info: string; readonly lines: readonly string[] } | undefined, blocks: [] as string[] },
+  ).blocks
 
 export const renderMarkdown = (report: Report): string => {
   const lines = [
