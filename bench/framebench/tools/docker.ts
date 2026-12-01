@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite"
-import { readdirSync } from "node:fs"
+import { readdirSync, realpathSync } from "node:fs"
 import { cp, mkdir, readdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { dirname, join } from "node:path"
 import { command, record, root } from "./common"
 import { harnessHome } from "./run-config"
 import type { Run } from "./run-config"
@@ -116,7 +116,7 @@ export function containerRunArgs(
     `type=bind,src=${binary},dst=/usr/local/bin/${run.harness},readonly`,
     ...companions(run, binary).flatMap((file) => [
       "--mount",
-      `type=bind,src=${file},dst=/usr/local/bin/${basename(file)},readonly`,
+      `type=bind,src=${file.src},dst=/usr/local/bin/${file.name},readonly`,
     ]),
     "--tmpfs",
     "/tmp:rw,exec,nosuid,size=2g",
@@ -155,6 +155,7 @@ export async function seedHome(run: Run, home: string) {
     case "banyancode": {
       await copyTree(join(host, ".config", "banyancode"), join(home, ".config", "banyancode"))
       await runConfig(join(home, ".config", "banyancode", "banyancode.json"))
+      if (claudeAgent(run)) await copyClaudeHome(host, home)
       const data = join(host, ".local", "share", "banyancode")
       const target = join(home, ".local", "share", "banyancode")
       await mkdir(target, { recursive: true, mode: 0o700 })
@@ -181,10 +182,7 @@ export async function seedHome(run: Run, home: string) {
       await copyTree(join(host, ".codex"), join(home, ".codex"))
       return
     case "claude":
-      await copyTree(join(host, ".claude"), join(home, ".claude"))
-      if ((await stat(join(host, ".claude.json")).catch(() => null))?.isFile()) {
-        await cp(join(host, ".claude.json"), join(home, ".claude.json"))
-      }
+      await copyClaudeHome(host, home)
   }
 }
 
@@ -199,11 +197,25 @@ async function copyTree(from: string, to: string) {
  * codex-exec-server) and runs nothing without them.
  */
 function companions(run: Run, binary: string) {
+  if (run.harness === "banyancode" && claudeAgent(run)) {
+    // BanyanCode's claude-agent provider drives the Claude Code CLI.
+    const claude = Bun.which("claude")
+    return claude ? [{ src: realpathSync(claude), name: "claude" }] : []
+  }
   if (run.harness !== "codex") return []
   const dir = dirname(binary)
   return readdirSync(dir)
     .filter((name) => name.startsWith("codex-"))
-    .map((name) => join(dir, name))
+    .map((name) => ({ src: join(dir, name), name }))
+}
+
+const claudeAgent = (run: Run) => run.model?.startsWith("claude-agent/") === true
+
+async function copyClaudeHome(host: string, home: string) {
+  await copyTree(join(host, ".claude"), join(home, ".claude"))
+  if ((await stat(join(host, ".claude.json")).catch(() => null))?.isFile()) {
+    await cp(join(host, ".claude.json"), join(home, ".claude.json"))
+  }
 }
 
 /**

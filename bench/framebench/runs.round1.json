@@ -1,0 +1,14 @@
+[
+  { "id": "bc-hy4-cn", "arm": "cn", "harness": "banyancode", "model": "opencode-go/hy4-flash", "variant": "high", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "bc-hy4-us", "arm": "us", "harness": "banyancode", "model": "opencode-go/hy4-flash", "variant": "high", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "bc-ds-cn", "arm": "cn", "harness": "banyancode", "model": "opencode-go/deepseek-v4.1-flash", "variant": "max", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "bc-ds-us", "arm": "us", "harness": "banyancode", "model": "opencode-go/deepseek-v4.1-flash", "variant": "max", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "bc-gpt-cn", "arm": "cn", "harness": "banyancode", "model": "openai/gpt-6.2-sol", "variant": "high", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "bc-gpt-us", "arm": "us", "harness": "banyancode", "model": "openai/gpt-6.2-sol", "variant": "high", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "bc-sonnet-cn", "arm": "cn", "harness": "banyancode", "model": "claude-agent/sonnet", "variant": "medium", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "bc-sonnet-us", "arm": "us", "harness": "banyancode", "model": "claude-agent/sonnet", "variant": "medium", "binary": "/home/ubuntu/fb-bin/banyancode-26.12.0-dev" },
+  { "id": "cc-sonnet-cn", "arm": "cn", "harness": "claude", "model": "claude-sonnet-5-5", "variant": "medium" },
+  { "id": "cc-sonnet-us", "arm": "us", "harness": "claude", "model": "claude-sonnet-5-5", "variant": "medium" },
+  { "id": "cx-gpt-cn", "arm": "cn", "harness": "codex", "model": "gpt-6.2-sol", "variant": "high" },
+  { "id": "cx-gpt-us", "arm": "us", "harness": "codex", "model": "gpt-6.2-sol", "variant": "high" }
+]
