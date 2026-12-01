@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { Agent } from "@opencode/schema/agent"
 
 export const SchemaURL = "https://banyan.dev/schema/banyancode.json"
 
@@ -105,6 +106,8 @@ const agentFields = {
   permission: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(50_000))),
+  steps: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
+  result: Schema.optional(Agent.ResultSchema),
   enabled: Schema.optional(Schema.Boolean),
 } satisfies Schema.Struct.Fields
 

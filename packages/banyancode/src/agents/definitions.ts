@@ -1,3 +1,4 @@
+import type { Agent } from "@opencode/schema/agent"
 import type { Permission } from "@opencode/schema/permission"
 import { DEFAULT_MAX_SUBAGENTS, MAX_SUBAGENTS_LIMIT } from "../config/index.js"
 import PROMPT_CODER from "./prompt/coder.txt"
@@ -36,12 +37,8 @@ export interface AgentSpec {
   readonly mode: AgentMode
   readonly hidden?: boolean
   readonly system?: string
-  /**
-   * v1 defines no `steps` or `color` for BanyanCode agents; both stay unset so
-   * the provider/v2 defaults apply. The fields exist so a future spec can set
-   * them without changing the transform.
-   */
   readonly steps?: number
+  readonly result?: Agent.ResultSchema
   readonly color?: string
   readonly permissions: Permission.Ruleset
 }
@@ -159,6 +156,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         'Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.',
       mode: "subagent",
       system: render(PROMPT_EXPLORE, vars),
+      steps: 30,
       permissions: readOnly(
         ["read", "grep", "glob", "webfetch", "websearch", "external_directory", ...BANYAN_TOOLS, ...MESH_TOOLS],
       ),
@@ -184,6 +182,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
       description: "Fast reconnaissance agent. Single shot, return within 3 tool calls. Read-only exploration.",
       mode: "subagent",
       system: render(PROMPT_SCOUT, vars),
+      steps: 8,
       permissions: readOnly(
         ["read", "grep", "glob", "webfetch", "websearch", "external_directory", ...BANYAN_TOOLS, ...MESH_TOOLS],
         [deny("todowrite"), deny("subagent"), deny("edit")],
@@ -195,6 +194,25 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         "Reviews code changes with a clean context. Read-only — does not edit, write, or execute. Returns pass / fail / blocked with reasoning.",
       mode: "subagent",
       system: PROMPT_REVIEWER,
+      steps: 40,
+      result: {
+        type: "object",
+        properties: {
+          verdict: { enum: ["pass", "fail", "blocked"] },
+          findings: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { file: { type: "string" }, line: { type: "integer", minimum: 1 }, issue: { type: "string" } },
+              required: ["file", "issue"],
+              additionalProperties: false,
+            },
+          },
+          summary: { type: "string" },
+        },
+        required: ["verdict", "findings", "summary"],
+        additionalProperties: false,
+      },
       permissions: [
         deny("edit"),
         deny("shell"),
@@ -217,6 +235,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
       mode: "subagent",
       // Runs unattended in its own Session, so everything it needs is allowed explicitly and nothing falls back to ask.
       system: PROMPT_VERIFIER,
+      steps: 80,
       permissions: [
         deny("*"),
         ...allows(["read", "grep", "glob", "shell", "webfetch", ...BANYAN_TOOLS]),

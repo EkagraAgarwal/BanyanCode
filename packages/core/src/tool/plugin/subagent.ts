@@ -9,10 +9,13 @@ import { Config } from "../../config.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
+import { PluginHooks } from "../../plugin/hooks.js"
 import { Session } from "../../session.js"
+import { MaxSteps, maxStepsKey, partialStepKey } from "../../session/runner/max-steps.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentJob } from "../../session/subagent-job.js"
+import { resultSchemaKey, structuredKey } from "../../session/subagent-result.js"
 
 export const name = "subagent"
 
@@ -45,12 +48,20 @@ export const Input = Schema.Struct({
     description:
       "Run the subagent in the background and return immediately. You will be notified when it completes. DO NOT sleep, poll, or proactively check on its progress.",
   }),
+  max_steps: Schema.optionalKey(MaxSteps).annotate({
+    description: "Limit model steps for this call, including the final response. Cannot raise the agent's own limit.",
+  }),
+  result: Schema.optionalKey(Agent.ResultSchema).annotate({
+    description: "Override the agent's JSON Schema for its final result. The result must be a JSON object.",
+  }),
 })
 
 export const Output = Schema.Struct({
   sessionID: SessionSchema.ID,
   status: Schema.Literals(["completed", "running"]),
   output: Schema.String,
+  partial: Schema.optionalKey(Schema.Literal(true)),
+  structured: Schema.optionalKey(Agent.ResultSchema),
 })
 export const description = [
   "Spawns an agent in a child session to work on the specified task.",
@@ -71,6 +82,7 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
+    const hooks = yield* PluginHooks.Service
 
     const resolveModel = Effect.fn("SubagentTool.resolveModel")(function* (input: string) {
       const ref = yield* Effect.try({
@@ -102,6 +114,46 @@ export const Plugin = {
         })
       return ref
     })
+
+    // A lifecycle hook observes the run; its defect must never fail the child or the parent tool.
+    const subagentHook = (
+      name: "experimental.subagent.start" | "experimental.subagent.stop",
+      payload: SessionHooks["experimental.subagent.start"],
+    ) =>
+      hooks
+        .trigger("session", name, payload)
+        .pipe(
+          Effect.catchDefect((defect) =>
+            Effect.logWarning(`Subagent lifecycle hook failed: ${name}`, { defect }),
+          ),
+        )
+
+    const stopHook = Effect.fn("SubagentTool.stopHook")(function* (input: {
+      readonly parentSessionID: SessionSchema.ID
+      readonly childSessionID: SessionSchema.ID
+      readonly agent: string
+      readonly description: string
+      readonly status: "completed" | "error" | "cancelled"
+    }) {
+      const child = yield* sessions.get(input.childSessionID).pipe(Effect.orElseSucceed(() => undefined))
+      yield* subagentHook("experimental.subagent.stop", {
+        ...input,
+        ...(child === undefined ? {} : { cost: child.cost, tokens: child.tokens }),
+      })
+    })
+
+    // Background children complete after the tool returns, so their stop hook waits on the job.
+    const stopWhenDone = (input: {
+      readonly parentSessionID: SessionSchema.ID
+      readonly childSessionID: SessionSchema.ID
+      readonly agent: string
+      readonly description: string
+    }) =>
+      Effect.gen(function* () {
+        const info = (yield* jobs.wait({ id: input.childSessionID })).info
+        if (info === undefined || info.status === "running") return
+        yield* stopHook({ ...input, status: info.status })
+      })
 
     yield* ctx.tool
       .transform((editor) =>
@@ -188,6 +240,13 @@ export const Plugin = {
               }
 
               const model = override ?? agent.model ?? parent.model
+              const metadata = { ...(existing ?? parent).metadata }
+              delete metadata[maxStepsKey]
+              delete metadata[partialStepKey]
+              delete metadata[resultSchemaKey]
+              delete metadata[structuredKey]
+              if (input.max_steps !== undefined) metadata[maxStepsKey] = input.max_steps
+              if (input.result !== undefined) metadata[resultSchemaKey] = input.result
               const child =
                 existing ??
                 (yield* sessions
@@ -196,12 +255,31 @@ export const Plugin = {
                     title: input.description,
                     agent: agent.id,
                     model,
+                    metadata,
                   })
                   .pipe(
                     Effect.mapError(
                       (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
                     ),
                   ))
+              if (
+                existing &&
+                (existing.metadata?.[maxStepsKey] !== input.max_steps ||
+                  existing.metadata?.[partialStepKey] ||
+                  existing.metadata?.[resultSchemaKey] !== input.result ||
+                  existing.metadata?.[structuredKey])
+              )
+                yield* sessions.setMetadata({ sessionID: child.id, metadata }).pipe(
+                  Effect.mapError((error) => new ToolFailure({ message: `Failed to update subagent: ${child.id}`, error })),
+                )
+
+              const lifecycle = {
+                parentSessionID: context.sessionID,
+                childSessionID: child.id,
+                agent: agent.name,
+                description: input.description,
+              }
+              yield* subagentHook("experimental.subagent.start", { ...lifecycle, status: "running" })
 
               const background = input.background === true
               yield* context.progress({ sessionID: child.id, status: "running" })
@@ -223,17 +301,12 @@ export const Plugin = {
                   ),
                 )
 
-              const recovery = {
-                kind: "subagent" as const,
-                parentSessionID: context.sessionID,
-                childSessionID: child.id,
-                agent: agent.name,
-                description: input.description,
-              }
+              const recovery = { kind: "subagent" as const, ...lifecycle }
               yield* subagents.start(recovery)
 
               if (background) {
                 yield* subagents.background(recovery)
+                yield* stopWhenDone(lifecycle).pipe(Effect.forkDetach)
                 return backgroundResult(child.id)
               }
 
@@ -246,26 +319,38 @@ export const Plugin = {
               )
               if (result?.type === "backgrounded") {
                 yield* subagents.notify(recovery, result.info.started_at)
+                yield* stopWhenDone(lifecycle).pipe(Effect.forkDetach)
                 return backgroundResult(child.id)
               }
               // Failure surfaces keep the sessionID visible so the model can continue the child.
-              if (result?.info.status === "error")
+              if (result?.info.status === "error") {
+                yield* stopHook({ ...lifecycle, status: "error" })
                 return yield* new ToolFailure({
                   message: `Subagent failed (sessionID: ${child.id}): ${result.info.error ?? "unknown error"}`,
                 })
-              if (result?.info.status === "cancelled")
+              }
+              if (result?.info.status === "cancelled") {
+                yield* stopHook({ ...lifecycle, status: "cancelled" })
                 return yield* new ToolFailure({ message: `Subagent cancelled (sessionID: ${child.id})` })
+              }
+              const completion = yield* SubagentCompletion.read(sessions, child.id)
+              yield* stopHook({ ...lifecycle, status: "completed" })
               return {
                 sessionID: child.id,
                 status: "completed" as const,
-                output: result?.info.output ?? SubagentCompletion.NO_TEXT,
+                output:
+                  completion.structured === undefined
+                    ? (result?.info.output ?? SubagentCompletion.NO_TEXT)
+                    : JSON.stringify(completion.structured),
+                ...(completion.partial ? { partial: true as const } : {}),
+                ...(completion.structured ? { structured: completion.structured } : {}),
               }
             }).pipe(
               Effect.map((output) => ({
                 output,
                 content:
                   output.status === "completed"
-                    ? `<subagent sessionID="${output.sessionID}" state="completed">\n${output.output}\n</subagent>`
+                    ? SubagentCompletion.render(output)
                     : output.output,
                 metadata: { sessionID: output.sessionID, status: output.status },
               })),

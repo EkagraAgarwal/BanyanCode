@@ -33,6 +33,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Permission } from "@opencode/core/permission"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
@@ -151,12 +152,13 @@ const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements))
 const it = testEffect(
   AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(subagentPluginSupervisor)]),
 )
+const testLLM = TestLLM.testLayer({ fallback: TestLLM.text(childText, "completion") })
 const completionIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, SessionRestart.node, KV.node]), [
     Global.node.replace(tempGlobalLayer),
     offlineModels,
     PluginSupervisor.node.replace(subagentPluginSupervisor),
-    LayerNodePlatform.llmClient.replace(TestLLM.testLayer({ fallback: TestLLM.text(childText, "completion") })),
+    LayerNodePlatform.llmClient.replace(testLLM),
     SessionRunnerModel.node.replace(
       Layer.succeed(SessionRunnerModel.Service, {
         resolve: () =>
@@ -172,7 +174,7 @@ const completionIt = testEffect(
           ),
       }),
     ),
-  ]),
+  ]).pipe(Layer.provideMerge(testLLM)),
 )
 
 const withSubagent = (location: Location.Ref) =>
@@ -215,6 +217,387 @@ const withSubagent = (location: Location.Ref) =>
   })
 
 describe("SubagentTool", () => {
+  const reviewResult = {
+    type: "object",
+    properties: {
+      verdict: { enum: ["pass", "fail"] },
+      summary: { type: "string" },
+    },
+    required: ["verdict", "summary"],
+  }
+
+  completionIt.live("returns a validated structured result", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Structured parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const llm = yield* TestLLM.Test
+      yield* llm.push(
+        TestLLM.text("review complete", "review-text"),
+        TestLLM.toolCall("structured-1", "structured_output", { verdict: "pass", summary: "ok" }),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-structured",
+          name: SubagentTool.name,
+          input: { agent: "reviewer", description: "structured review", prompt: "review", result: reviewResult },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        output: { output: '{"verdict":"pass","summary":"ok"}', structured: { verdict: "pass", summary: "ok" } },
+      })
+      const childID = outputSessionID(result.metadata)
+      expect((yield* sessions.get(childID)).metadata?.["opencode.subagent.structured"]).toEqual({
+        verdict: "pass",
+        summary: "ok",
+      })
+      expect(JSON.stringify(result.content)).toContain('{\\"verdict\\":\\"pass\\",\\"summary\\":\\"ok\\"}')
+      expect((yield* llm.requests()).map((request) => request.toolChoice?.name)).toEqual([undefined, "structured_output"])
+    }))),
+  )
+
+  completionIt.live("uses the agent result schema when the call omits one", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Agent schema parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const agents = yield* Agent.Service.pipe(Effect.provide(locations.get(parent.location)))
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("reviewer"), (agent) => {
+          agent.experimental = { result: reviewResult }
+        }),
+      )
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const llm = yield* TestLLM.Test
+      yield* llm.push(
+        TestLLM.text("review complete", "review-text"),
+        TestLLM.toolCall("structured-agent", "structured_output", { verdict: "fail", summary: "no test" }),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-structured-agent",
+          name: SubagentTool.name,
+          input: { agent: "reviewer", description: "agent schema review", prompt: "review" },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        output: { structured: { verdict: "fail", summary: "no test" } },
+      })
+    }))),
+  )
+
+  completionIt.live("re-prompts once after an invalid structured result", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Retry parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const llm = yield* TestLLM.Test
+      yield* llm.push(
+        TestLLM.text("review complete", "review-text"),
+        TestLLM.toolCall("structured-invalid", "structured_output", { verdict: "pass" }),
+        TestLLM.toolCall("structured-valid", "structured_output", { verdict: "fail", summary: "missing test" }),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-structured-retry",
+          name: SubagentTool.name,
+          input: { agent: "reviewer", description: "structured review", prompt: "review", result: reviewResult },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        output: { structured: { verdict: "fail", summary: "missing test" } },
+      })
+      const requests = yield* llm.requests()
+      expect(requests).toHaveLength(3)
+      expect(JSON.stringify(requests[2]?.messages)).toContain("must have required property 'summary'")
+    }))),
+  )
+
+  completionIt.live("fails after exhausting structured result re-prompts", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Exhausted parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const llm = yield* TestLLM.Test
+      yield* llm.push(
+        TestLLM.text("review complete", "review-text"),
+        TestLLM.toolCall("structured-bad-1", "structured_output", {}),
+        TestLLM.toolCall("structured-bad-2", "structured_output", {}),
+        TestLLM.toolCall("structured-bad-3", "structured_output", {}),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-structured-exhausted",
+          name: SubagentTool.name,
+          input: { agent: "reviewer", description: "structured review", prompt: "review", result: reviewResult },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "error",
+        error: { message: expect.stringContaining("invalid after 3 attempts") },
+      })
+      expect(yield* llm.requests()).toHaveLength(4)
+    }))),
+  )
+
+  for (const max_steps of [2, 4]) {
+    completionIt.live(`enforces the smaller step cap with max_steps=${max_steps}`, () =>
+      Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const parent = yield* sessions.create({
+          location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+          metadata: { team: "test" },
+          title: "Cap parent",
+        })
+        yield* withSubagent(parent.location)
+        const locations = yield* LocationServiceMap.Service
+        const agents = yield* Agent.Service.pipe(Effect.provide(locations.get(parent.location)))
+        yield* agents.transform((editor) => editor.update(Agent.ID.make("reviewer"), (agent) => { agent.steps = 3 }))
+        const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+        const llm = yield* TestLLM.Test
+        const limit = max_steps === 2 ? 2 : 3
+        yield* llm.push(...Array.from({ length: limit - 1 }, (_, index) => TestLLM.toolCall(`cap-${index}`, "unavailable_tool", {})))
+        const result = yield* executeTool(registry, {
+          sessionID: parent.id,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-cap",
+            name: SubagentTool.name,
+            input: { agent: "reviewer", description: "bounded review", prompt: "exercise step cap", max_steps },
+          },
+        })
+        expect(result).toMatchObject({ status: "completed", output: { output: childText, partial: true } })
+        const childID = outputSessionID(result.metadata)
+        expect((yield* llm.requests()).map((request) => request.toolChoice?.type)).toEqual([
+          ...Array.from({ length: limit - 1 }, () => undefined), "none",
+        ])
+        expect((yield* sessions.get(childID)).metadata?.team).toBe("test")
+        const messages = yield* sessions.context(childID)
+        expect(messages.filter((message) => message.type === "assistant")).toHaveLength(limit)
+      }))),
+    )
+  }
+
+  completionIt.live("emits lifecycle hooks around a foreground child", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Hook parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const events: Array<{ name: string; event: SessionHooks["experimental.subagent.start"] }> = []
+      yield* hooks.register("session", "experimental.subagent.start", (event) =>
+        Effect.sync(() => {
+          events.push({ name: "start", event })
+        }),
+      )
+      yield* hooks.register("session", "experimental.subagent.stop", (event) =>
+        Effect.sync(() => {
+          events.push({ name: "stop", event })
+        }),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-hooks",
+          name: SubagentTool.name,
+          input: { agent: "reviewer", description: "hooked review", prompt: "review" },
+        },
+      })
+      const childID = outputSessionID(result.metadata)
+      expect(events.map((event) => event.name)).toEqual(["start", "stop"])
+      expect(events[0]?.event).toMatchObject({
+        parentSessionID: parent.id,
+        childSessionID: childID,
+        agent: "reviewer",
+        description: "hooked review",
+        status: "running",
+      })
+      expect(events[1]?.event).toMatchObject({
+        parentSessionID: parent.id,
+        childSessionID: childID,
+        agent: "reviewer",
+        description: "hooked review",
+        status: "completed",
+        cost: expect.anything(),
+        tokens: expect.anything(),
+      })
+    }))),
+  )
+
+  completionIt.live("emits lifecycle hooks for a background child", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Background hook parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const events: string[] = []
+      const stopped = yield* Deferred.make<SessionHooks["experimental.subagent.stop"]>()
+      yield* hooks.register("session", "experimental.subagent.start", (event) =>
+        Effect.sync(() => {
+          events.push(`start:${event.childSessionID}`)
+        }),
+      )
+      yield* hooks.register("session", "experimental.subagent.stop", (event) =>
+        Effect.sync(() => {
+          events.push(`stop:${event.childSessionID}`)
+        }).pipe(Effect.andThen(Deferred.succeed(stopped, event))),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-hooks-background",
+          name: SubagentTool.name,
+          input: { agent: "reviewer", description: "background hook", prompt: "review", background: true },
+        },
+      })
+      const childID = outputSessionID(result.metadata)
+      expect(events).toEqual([`start:${childID}`])
+      const stop = yield* Deferred.await(stopped)
+      expect(stop).toMatchObject({ childSessionID: childID, status: "completed", description: "background hook" })
+      expect(events).toEqual([`start:${childID}`, `stop:${childID}`])
+      yield* sessions.wait(parent.id)
+    }))),
+  )
+
+  completionIt.live("isolates failing lifecycle hooks from the child", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Failing hook parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(parent.location)))
+      yield* hooks.register("session", "experimental.subagent.start", () => Effect.die(new Error("start hook failed")))
+      yield* hooks.register("session", "experimental.subagent.stop", () => Effect.die(new Error("stop hook failed")))
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-hooks-failing",
+          name: SubagentTool.name,
+          input: { agent: "reviewer", description: "failing hook", prompt: "review" },
+        },
+      })
+      expect(result).toMatchObject({ status: "completed", output: { output: childText, status: "completed" } })
+    }))),
+  )
+
+  completionIt.live("returns a partial structured result when the cap ends the child", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Capped structured parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const llm = yield* TestLLM.Test
+      yield* llm.push(TestLLM.toolCall("structured-capped", "structured_output", { verdict: "fail", summary: "cut short" }))
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-structured-capped",
+          name: SubagentTool.name,
+          input: {
+            agent: "reviewer",
+            description: "capped structured review",
+            prompt: "review",
+            max_steps: 1,
+            result: reviewResult,
+          },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        output: { partial: true, structured: { verdict: "fail", summary: "cut short" } },
+      })
+      expect((yield* llm.requests())[0]?.toolChoice?.name).toBe("structured_output")
+    }))),
+  )
+
   completionIt.live("admits one durable completion across live delivery and restart replay", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),

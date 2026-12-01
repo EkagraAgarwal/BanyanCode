@@ -106,6 +106,8 @@ export interface MeshSessionSnapshot {
   readonly tokens: TokenCounts
   readonly createdAt: number
   readonly updatedAt: number
+  /** Durable host annotations, including subagent structured results. */
+  readonly metadata?: Readonly<Record<string, unknown>>
   /** Start of the most recent execution while it runs. */
   readonly busyAt?: number
   /** End of the most recent completed execution. */

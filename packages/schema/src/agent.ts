@@ -19,6 +19,12 @@ export type Name = typeof Name.Type
 export const Color = Schema.String.annotate({ identifier: "Agent.Color" })
 export type Color = typeof Color.Type
 
+export const ResultSchema = Schema.Record(Schema.String, Schema.Json).annotate({
+  identifier: "Agent.ResultSchema",
+  description: "JSON Schema for the object a child session must return.",
+})
+export type ResultSchema = typeof ResultSchema.Type
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
@@ -31,6 +37,7 @@ export const Info = Schema.Struct({
   hidden: Schema.Boolean,
   color: Color.pipe(optional),
   steps: PositiveInt.pipe(optional),
+  experimental: Schema.Struct({ result: ResultSchema.pipe(optional) }).pipe(optional),
   permissions: Permission.Ruleset,
 })
   .annotate({ identifier: "Agent.Info" })
