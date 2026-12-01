@@ -1,4 +1,6 @@
 #include "inferframe.h"
+#include "moe.h"
+#include "paged_kv.h"
 #include "q4.h"
 #include "weight_format.h"
 
@@ -51,8 +53,11 @@ struct inferframe_model {
     int8_t *q8;
     float *qscale;
 
-    float *kcache;
-    float *vcache;
+    inferframe_paged_kv kv_cache;
+    float *key_pages;
+    float *value_pages;
+    int32_t *block_table;
+    size_t blocks_per_layer;
     float *scores;
     size_t max_seq;
 };
@@ -92,6 +97,20 @@ static int read_q4(FILE *file, inferframe_q4_block **target, size_t rows, size_t
 static void free_q4(inferframe_q4_block *blocks)
 {
     free(blocks);
+}
+
+static void free_paged_cache(inferframe_model *model)
+{
+    free(model->kv_cache.pages);
+    model->kv_cache.pages = NULL;
+    model->kv_cache.capacity = 0;
+    free(model->key_pages);
+    model->key_pages = NULL;
+    free(model->value_pages);
+    model->value_pages = NULL;
+    free(model->block_table);
+    model->block_table = NULL;
+    model->blocks_per_layer = 0;
 }
 
 static int valid_config(const inferframe_config *config)
@@ -313,8 +332,7 @@ void inferframe_model_free(inferframe_model *model)
     free(model->logits);
     free(model->q8);
     free(model->qscale);
-    free(model->kcache);
-    free(model->vcache);
+    free_paged_cache(model);
     free(model->scores);
     free(model);
 }
@@ -345,6 +363,37 @@ static void project(inferframe_model *model, float *out, const inferframe_q4_blo
     inferframe_q4_gemv(out, weights, inferframe_blocks(columns), model->q8, model->qscale, rows, columns, threads);
 }
 
+typedef struct {
+    inferframe_model *model;
+    layer_weights *weights;
+    unsigned threads;
+} moe_context;
+
+/* Expert projection used by the routing module: gate, up, SwiGLU, down. */
+static void moe_expert(void *context, size_t expert, const float *input, float *output, const size_t *token_ids,
+                       size_t count, size_t dim)
+{
+    moe_context *ctx = context;
+    expert_weights *weights = &ctx->weights->experts[expert];
+    size_t ff = (size_t)ctx->model->config.d_ff;
+    size_t row;
+
+    (void)token_ids;
+    for (row = 0; row < count; row++) {
+        const float *x = input + row * dim;
+        float *y = output + row * dim;
+        size_t i;
+
+        project(ctx->model, ctx->model->gate, weights->gate, ff, dim, x, ctx->threads);
+        project(ctx->model, ctx->model->up, weights->up, ff, dim, x, ctx->threads);
+        for (i = 0; i < ff; i++) {
+            float g = ctx->model->gate[i];
+            ctx->model->mlp_act[i] = (g / (1.0f + expf(-g))) * ctx->model->up[i];
+        }
+        project(ctx->model, y, weights->down, dim, ff, ctx->model->mlp_act, ctx->threads);
+    }
+}
+
 static void apply_rope(float *values, size_t heads, size_t head_dim, size_t position, const float *inv_freq)
 {
     size_t head;
@@ -361,26 +410,6 @@ static void apply_rope(float *values, size_t heads, size_t head_dim, size_t posi
             base[2 * i] = a * c - b * s;
             base[2 * i + 1] = a * s + b * c;
         }
-    }
-}
-
-static void softmax(float *values, size_t count)
-{
-    float max = values[0];
-    float sum = 0.0f;
-    size_t i;
-
-    for (i = 1; i < count; i++) {
-        if (values[i] > max) {
-            max = values[i];
-        }
-    }
-    for (i = 0; i < count; i++) {
-        values[i] = expf(values[i] - max);
-        sum += values[i];
-    }
-    for (i = 0; i < count; i++) {
-        values[i] /= sum;
     }
 }
 
@@ -404,14 +433,15 @@ static void forward(inferframe_model *model, int32_t token, size_t position, uns
     const size_t ff = (size_t)c->d_ff;
     const size_t head_dim = d / (size_t)c->n_heads;
     const size_t kv_dim = (size_t)c->n_kv_heads * head_dim;
-    const size_t groups = (size_t)c->n_heads / (size_t)c->n_kv_heads;
     size_t layer;
 
     memcpy(model->x, model->token_emb + (size_t)token * d, d * sizeof(float));
     for (layer = 0; layer < (size_t)c->n_layers; layer++) {
         layer_weights *w = &model->layers[layer];
-        float *kc = model->kcache + (layer * model->max_seq + position) * kv_dim;
-        float *vc = model->vcache + (layer * model->max_seq + position) * kv_dim;
+        int32_t *layer_table = model->block_table + layer * model->blocks_per_layer;
+        const size_t page_size = model->kv_cache.page_size;
+        inferframe_kv_page *page = &model->kv_cache.pages[layer_table[position / page_size]];
+        size_t slot = position % page_size;
         size_t head;
         size_t i;
 
@@ -421,32 +451,11 @@ static void forward(inferframe_model *model, int32_t token, size_t position, uns
         project(model, model->value, w->wv, kv_dim, d, model->xn, threads);
         apply_rope(model->query, (size_t)c->n_heads, head_dim, position, model->inv_freq);
         apply_rope(model->key, (size_t)c->n_kv_heads, head_dim, position, model->inv_freq);
-        memcpy(kc, model->key, kv_dim * sizeof(float));
-        memcpy(vc, model->value, kv_dim * sizeof(float));
+        memcpy(page->k + slot * kv_dim, model->key, kv_dim * sizeof(float));
+        memcpy(page->v + slot * kv_dim, model->value, kv_dim * sizeof(float));
 
-        memset(model->attn, 0, d * sizeof(float));
-        for (head = 0; head < (size_t)c->n_heads; head++) {
-            size_t kv_head = head / groups;
-            float scale = 1.0f / sqrtf((float)head_dim);
-            size_t t;
-
-            for (t = 0; t <= position; t++) {
-                const float *kt = model->kcache + (layer * model->max_seq + t) * kv_dim + kv_head * head_dim;
-                float dot = 0.0f;
-                for (i = 0; i < head_dim; i++) {
-                    dot += model->query[head * head_dim + i] * kt[i];
-                }
-                model->scores[t] = dot * scale;
-            }
-            softmax(model->scores, position + 1);
-            for (t = 0; t <= position; t++) {
-                const float *vt = model->vcache + (layer * model->max_seq + t) * kv_dim + kv_head * head_dim;
-                float weight = model->scores[t];
-                for (i = 0; i < head_dim; i++) {
-                    model->attn[head * head_dim + i] += weight * vt[i];
-                }
-            }
-        }
+        inferframe_paged_kv_attention(model->attn, model->query, &model->kv_cache, layer_table, position,
+                                     (size_t)c->n_heads, (size_t)c->n_kv_heads, head_dim, model->scores);
         project(model, model->xn, w->wo, d, d, model->attn, threads);
         for (i = 0; i < d; i++) {
             model->x[i] += model->xn[i];
@@ -465,11 +474,8 @@ static void forward(inferframe_model *model, int32_t token, size_t position, uns
         }
 
         if (w->moe) {
-            float router_scores[INFERFRAME_N_EXPERTS];
-            int chosen[INFERFRAME_N_EXPERTS];
-            float chosen_score[INFERFRAME_N_EXPERTS];
-            float total = 0.0f;
-            size_t pick;
+            float router_scores[INFERFRAME_MOE_MAX_EXPERTS];
+            moe_context context;
 
             rmsnorm(model->xn, model->x, w->moe_norm, d);
             for (head = 0; head < (size_t)c->n_experts; head++) {
@@ -479,51 +485,12 @@ static void forward(inferframe_model *model, int32_t token, size_t position, uns
                 }
                 router_scores[head] = dot;
             }
-            for (pick = 0; pick < (size_t)c->top_k; pick++) {
-                int best = -1;
-                for (head = 0; head < (size_t)c->n_experts; head++) {
-                    size_t previous;
-                    int used = 0;
-                    for (previous = 0; previous < pick; previous++) {
-                        if (chosen[previous] == (int)head) {
-                            used = 1;
-                        }
-                    }
-                    if (!used && (best < 0 || router_scores[head] > router_scores[best])) {
-                        best = (int)head;
-                    }
-                }
-                chosen[pick] = best;
-                chosen_score[pick] = router_scores[best];
-            }
-            {
-                float max = chosen_score[0];
-                for (pick = 1; pick < (size_t)c->top_k; pick++) {
-                    if (chosen_score[pick] > max) {
-                        max = chosen_score[pick];
-                    }
-                }
-                for (pick = 0; pick < (size_t)c->top_k; pick++) {
-                    chosen_score[pick] = expf(chosen_score[pick] - max);
-                    total += chosen_score[pick];
-                }
-            }
+            context.model = model;
+            context.weights = w;
+            context.threads = threads;
             memset(model->expert_out, 0, d * sizeof(float));
-            for (pick = 0; pick < (size_t)c->top_k; pick++) {
-                expert_weights *expert = &w->experts[chosen[pick]];
-                float weight = chosen_score[pick] / total;
-
-                project(model, model->gate, expert->gate, ff, d, model->xn, threads);
-                project(model, model->up, expert->up, ff, d, model->xn, threads);
-                for (i = 0; i < ff; i++) {
-                    float g = model->gate[i];
-                    model->mlp_act[i] = (g / (1.0f + expf(-g))) * model->up[i];
-                }
-                project(model, model->attn, expert->down, d, ff, model->mlp_act, threads);
-                for (i = 0; i < d; i++) {
-                    model->expert_out[i] += weight * model->attn[i];
-                }
-            }
+            inferframe_moe_dispatch(model->expert_out, model->xn, router_scores, &context, moe_expert, 1, d,
+                                    (size_t)c->n_experts, (size_t)c->top_k);
             for (i = 0; i < d; i++) {
                 model->x[i] += model->expert_out[i];
             }
@@ -560,15 +527,30 @@ int inferframe_generate(inferframe_model *model, const int32_t *prompt, size_t p
     }
 
     kv_dim = (size_t)model->config.n_kv_heads * ((size_t)model->config.d_model / (size_t)model->config.n_heads);
-    free(model->kcache);
-    free(model->vcache);
+    free_paged_cache(model);
     free(model->scores);
     model->max_seq = total;
-    model->kcache = alloc_array((size_t)model->config.n_layers * total * kv_dim, sizeof(float));
-    model->vcache = alloc_array((size_t)model->config.n_layers * total * kv_dim, sizeof(float));
     model->scores = alloc_array(total, sizeof(float));
-    if (model->kcache == NULL || model->vcache == NULL || model->scores == NULL) {
-        return fail(error, error_size, "out of memory for KV cache");
+    model->kv_cache.page_size = INFERFRAME_PAGED_PAGE_TOKENS;
+    model->blocks_per_layer = (total + INFERFRAME_PAGED_PAGE_TOKENS - 1) / INFERFRAME_PAGED_PAGE_TOKENS;
+    {
+        size_t blocks = model->blocks_per_layer * (size_t)model->config.n_layers;
+        size_t per_page = INFERFRAME_PAGED_PAGE_TOKENS * kv_dim;
+
+        model->kv_cache.capacity = blocks;
+        model->kv_cache.pages = calloc(blocks, sizeof(inferframe_kv_page));
+        model->key_pages = alloc_array(blocks * per_page, sizeof(float));
+        model->value_pages = alloc_array(blocks * per_page, sizeof(float));
+        model->block_table = alloc_array(blocks, sizeof(int32_t));
+        if (model->scores == NULL || model->kv_cache.pages == NULL || model->key_pages == NULL ||
+            model->value_pages == NULL || model->block_table == NULL) {
+            return fail(error, error_size, "out of memory for KV cache");
+        }
+        for (i = 0; i < blocks; i++) {
+            model->kv_cache.pages[i].k = model->key_pages + i * per_page;
+            model->kv_cache.pages[i].v = model->value_pages + i * per_page;
+            model->block_table[i] = (int32_t)i;
+        }
     }
 
     for (i = 0; i < prompt_len; i++) {

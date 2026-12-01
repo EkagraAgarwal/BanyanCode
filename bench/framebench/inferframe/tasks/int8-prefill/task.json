@@ -1,0 +1,16 @@
+{
+  "id": "int8-prefill",
+  "title": "Speed up signed int8 prefill GEMM",
+  "issue": 2,
+  "requirements": [
+    { "id": "exact", "description": "Every int8 output is bit-identical to the scalar reference, with int32 dots and round-half-away-from-zero requantization" },
+    { "id": "shape", "description": "Partial tiles, padded row strides, odd M/N/K and single-token batches produce the same output as unpadded shapes" },
+    { "id": "saturation", "description": "Results saturate to [-128,127] at dot extremes and with output zero points near both limits" },
+    { "id": "threads", "description": "One, two and four worker calls produce identical int8 output" }
+  ],
+  "tolerance": "exact",
+  "speed_target": { "threads": 1, "min_ratio": 3.0 },
+  "reference_ratio": 6.87,
+  "timing_threads": [4],
+  "allowed_paths": ["src/prefill.c", "include/prefill.h", "include/inferframe.h", "src/model.c", "Makefile", "tests/prefill-test.c", "bench/prefill-perf.c", "bench/prefill-baseline.c", "ISSUES.md"]
+}

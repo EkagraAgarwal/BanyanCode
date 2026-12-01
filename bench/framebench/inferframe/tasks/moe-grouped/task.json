@@ -1,0 +1,17 @@
+{
+  "id": "moe-grouped",
+  "title": "Group MoE expert dispatch by expert",
+  "issue": 4,
+  "requirements": [
+    { "id": "routes", "description": "Top-k expert indices and their descending-score order match the scalar router for random, skewed, single-token and odd-size batches" },
+    { "id": "ties", "description": "Equal router scores select the lowest expert indices first and produce equal normalized weights" },
+    { "id": "grouping", "description": "Tokens reach each selected expert once, in ascending token order, with no duplicate or missing dispatch" },
+    { "id": "output", "description": "Weighted float output matches scalar dispatch within 1e-3 absolute plus 1e-4 relative (inputs and weights are bounded, so summation order is the only difference)" },
+    { "id": "empty-experts", "description": "Unselected experts receive no calls, including all-empty groups and forced single-expert batches" }
+  ],
+  "tolerance": 0.001,
+  "speed_target": { "threads": 1, "min_ratio": 2.0 },
+  "reference_ratio": 2.38,
+  "timing_threads": [4],
+  "allowed_paths": ["src/moe.c", "include/moe.h", "src/model.c", "tests/moe-test.c", "bench/moe-perf.c", "bench/moe-baseline.c", "Makefile", "ISSUES.md"]
+}

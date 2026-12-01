@@ -1,0 +1,27 @@
+{
+  "id": "paged-kv",
+  "title": "Decode directly from a paged KV cache",
+  "issue": 3,
+  "requirements": [
+    {
+      "id": "correct",
+      "description": "Decode attention over cached positions 0..position matches the contiguous scalar reference within 1e-4 absolute"
+    },
+    {
+      "id": "pages",
+      "description": "Scattered physical pages, odd page sizes and partly filled tail pages resolve through the caller's block table"
+    },
+    {
+      "id": "gqa",
+      "description": "Query head h reads KV head h / (n_heads / n_kv_heads), including multi-query and grouped shapes"
+    },
+    {
+      "id": "no-copy",
+      "description": "Warmed-up calls allocate nothing, so the KV pages are never gathered into a contiguous copy"
+    }
+  ],
+  "tolerance": 1e-4,
+  "speed_target": { "threads": 1, "min_ratio": 2.0 },
+  "reference_ratio": 2.6,
+  "allowed_paths": ["src/paged_kv.c", "tests/paged-kv-test.c"]
+}

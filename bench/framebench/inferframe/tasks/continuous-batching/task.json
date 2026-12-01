@@ -1,0 +1,34 @@
+{
+  "id": "continuous-batching",
+  "title": "Schedule continuous decode batches",
+  "issue": 5,
+  "requirements": [
+    {
+      "id": "exact-tokens",
+      "description": "Every request yields the exact greedy token stream of sequential decoding, including empty generations"
+    },
+    {
+      "id": "admission",
+      "description": "Requests enter slots no earlier than their arrival, in submission order, and all are admitted"
+    },
+    {
+      "id": "retirement",
+      "description": "A request releases its slot at its last token (or at admission when it generates nothing) and is never stepped again"
+    },
+    {
+      "id": "slots",
+      "description": "At most four slots are live, each has one owner with contiguous positions from the prompt, and no slot is shared"
+    }
+  ],
+  "tolerance": "exact",
+  "speed_target": {
+    "threads": 4,
+    "min_ratio": 1.6
+  },
+  "allowed_paths": [
+    "src/sched.c",
+    "tests/sched-test.c",
+    "bench/sched-perf.c"
+  ],
+  "reference_ratio": 1.73
+}

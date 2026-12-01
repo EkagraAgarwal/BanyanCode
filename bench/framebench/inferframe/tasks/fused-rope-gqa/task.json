@@ -1,0 +1,15 @@
+{
+  "id": "fused-rope-gqa",
+  "title": "Fuse rotary embedding with grouped-query decode attention",
+  "issue": 6,
+  "requirements": [
+    { "id": "tokens", "description": "Greedy continuation IDs match the scalar decode path exactly for every prompt" },
+    { "id": "logits", "description": "Per-step attention outputs differ by at most 1e-4 absolute; float32 reordering is bounded well below the argmax gap" },
+    { "id": "cache-layout", "description": "Rotated keys and values occupy the same layer, position and KV-head coordinates bit for bit" },
+    { "id": "long-context", "description": "The 512-position prompt satisfies tokens, logits and cache-layout without changing grouping or causal bounds" }
+  ],
+  "tolerance": 0.0001,
+  "speed_target": { "threads": 1, "min_ratio": 1.8 },
+  "allowed_paths": ["src/decode.c", "tests/decode-test.c", "bench/decode-perf.c"],
+  "reference_ratio": 2.25
+}
