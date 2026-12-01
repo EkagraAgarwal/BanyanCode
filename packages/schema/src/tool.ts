@@ -27,6 +27,7 @@ export interface Namespace {
 interface BaseOptions {
   readonly namespace?: string
   readonly permission?: string
+  readonly source?: "mcp"
 }
 
 export type Options = BaseOptions &

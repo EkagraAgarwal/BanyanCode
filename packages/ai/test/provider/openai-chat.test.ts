@@ -1155,7 +1155,7 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("preserves streamed refusals as ordinary assistant text", () =>
+  it.effect("preserves streamed refusals as ordinary assistant text and reports a refusal finish", () =>
     Effect.gen(function* () {
       const response = yield* LLMClient.generate(request).pipe(
         Effect.provide(
@@ -1170,7 +1170,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "stop" })
+      expect(response.finishReason).toEqual({ normalized: "content-filter", raw: "stop" })
       expect(response.message.content).toEqual([{ type: "text", text: "I can't help with that." }])
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))

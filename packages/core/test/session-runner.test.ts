@@ -5680,11 +5680,15 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
-  scenario("persists raw finish reasons and provider state", function* (s) {
+  scenario("persists raw finish reasons, served models, fallback and provider state", function* (s) {
+    const outcome = {
+      servedModel: "served-model",
+      fallback: { from: "requested-model", to: "served-model", trigger: { type: "refusal" as const, category: null } },
+    }
     yield* s.llm.push(
       TestLLM.complete(
         {
-          reason: { normalized: "stop", raw: "end_turn" },
+          reason: { normalized: "stop", raw: "end_turn", outcome },
           providerMetadata: { openai: { responseId: "response-1", serviceTier: "priority" } },
         },
         LLMEvent.textStart({ id: "answer" }),
@@ -5711,7 +5715,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.complete(
         {
-          reason: { normalized: "content-filter", raw: "SAFETY" },
+          reason: { normalized: "content-filter", raw: "refusal", outcome: { refusalCategory: "general_harms" } },
           providerMetadata: {
             openai: {
               responseId: "response-blocked",
@@ -5725,13 +5729,14 @@ describe("SessionRunnerLLM", () => {
       ),
     )
 
-    expect((yield* s.runPrompt("Blocked response").pipe(Effect.flip)).message).toBe("Provider blocked the response")
+    expect((yield* s.runPrompt("Blocked response").pipe(Effect.flip)).message).toContain("general_harms")
     expect(yield* s.context).toMatchObject([
       { type: "user" },
       {
         type: "assistant",
         finish: "content-filter",
-        rawFinish: "SAFETY",
+        rawFinish: "refusal",
+        outcome: { refusalCategory: "general_harms" },
         native: {
           responseId: "response-blocked",
           refusal: { category: "safety", explanation: "Prompt blocked" },

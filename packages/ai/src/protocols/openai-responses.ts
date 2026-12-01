@@ -183,7 +183,11 @@ const nativeImageTool = (tool: ToolDefinition) => {
   return Schema.is(OpenAIResponsesImageGenerationTool)(native) ? native : undefined
 }
 
-const lowerTool = Effect.fnUntraced(function* (tool: ToolDefinition, custom: ReadonlyMap<string, OpenAIFreeform.Custom>) {
+const lowerTool = Effect.fnUntraced(function* (
+  tool: ToolDefinition,
+  custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
+  strictSupported: boolean,
+) {
   const native = nativeImageToolInput(tool)
   if (native !== undefined) {
     if (Schema.is(OpenAIResponsesImageGenerationTool)(native)) return native
@@ -191,13 +195,17 @@ const lowerTool = Effect.fnUntraced(function* (tool: ToolDefinition, custom: Rea
   }
   const definition = custom.get(tool.name)
   if (definition) return OpenResponses.lowerCustomTool(tool, definition)
-  return yield* OpenResponses.lowerTool(NAME, tool)
+  return yield* OpenResponses.lowerTool(NAME, tool, strictSupported)
 })
 
 // Native namespaces hold only function tools, so deeper levels flatten into
 // the leaf names the same way non-native protocols flatten the whole tree.
-const lowerToolEntry = Effect.fnUntraced(function* (tool: ToolEntry, custom: ReadonlyMap<string, OpenAIFreeform.Custom>) {
-  if (tool.type === "tool") return yield* lowerTool(tool, custom)
+const lowerToolEntry = Effect.fnUntraced(function* (
+  tool: ToolEntry,
+  custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
+  strictSupported: boolean,
+) {
+  if (tool.type === "tool") return yield* lowerTool(tool, custom, strictSupported)
   // OpenAI requires a namespace description; fall back to a generic one so a
   // missing description never blocks the request.
   return {
@@ -205,14 +213,15 @@ const lowerToolEntry = Effect.fnUntraced(function* (tool: ToolEntry, custom: Rea
     name: tool.name,
     description: tool.description ?? `Tools in the ${tool.name} namespace.`,
     tools: yield* Effect.forEach(ProviderShared.flattenTools(tool.tools), (leaf) =>
-      OpenResponses.lowerTool(NAME, leaf),
+      OpenResponses.lowerTool(NAME, leaf, strictSupported),
     ),
   }
 })
 
 const lowerTools = (request: LLMRequest) => {
   const custom = OpenAIFreeform.tools(request)
-  return Effect.forEach(request.tools, (tool) => lowerToolEntry(tool, custom))
+  const strictSupported = request.model.compatibility?.supportsStrictMode !== false
+  return Effect.forEach(request.tools, (tool) => lowerToolEntry(tool, custom, strictSupported))
 }
 
 const lowerToolChoice = (

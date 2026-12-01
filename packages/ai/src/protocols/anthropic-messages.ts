@@ -32,6 +32,7 @@ import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import * as Cache from "./utils/cache.js"
 import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
+import { strictEligible } from "./utils/strict-tools.js"
 import { ToolStream } from "./utils/tool-stream.js"
 
 const ADAPTER = "anthropic-messages"
@@ -269,6 +270,7 @@ const AnthropicTool = Schema.Struct({
   name: Schema.String,
   description: Schema.String,
   input_schema: JsonObject,
+  strict: Schema.optional(Schema.Boolean),
   cache_control: Schema.optional(AnthropicCacheControl),
 })
 type AnthropicTool = Schema.Schema.Type<typeof AnthropicTool>
@@ -412,6 +414,8 @@ export type AnthropicMessagesBody = Schema.Schema.Type<typeof AnthropicMessagesB
 
 const AnthropicIterationUsage = Schema.StructWithRest(
   Schema.Struct({
+    type: Schema.optional(Schema.String),
+    model: Schema.optional(Schema.String),
     input_tokens: optionalNull(Schema.Number),
     output_tokens: Schema.optional(Schema.Number),
     cache_creation_input_tokens: optionalNull(Schema.Number),
@@ -461,6 +465,14 @@ const AnthropicStreamBlock = Schema.StructWithRest(
 type AnthropicStreamBlock = Schema.Schema.Type<typeof AnthropicStreamBlock>
 const decodeAnthropicStreamBlock = Schema.decodeUnknownOption(AnthropicStreamBlock)
 
+// Server-reported handoff between models. The refusal that triggered it can have no named category.
+const AnthropicFallbackBlock = Schema.Struct({
+  type: Schema.Literal("fallback"),
+  from: Schema.Struct({ model: Schema.String }),
+  to: Schema.Struct({ model: Schema.String }),
+  trigger: Schema.Struct({ type: Schema.Literal("refusal"), category: optionalNull(Schema.String) }),
+})
+
 const AnthropicStreamDelta = Schema.StructWithRest(
   Schema.Struct({
     content: optionalNull(Schema.String),
@@ -488,7 +500,10 @@ const TypedAnthropicEvent = Schema.StructWithRest(
     type: Schema.String,
     index: Schema.optional(Schema.Number),
     message: Schema.optional(
-      Schema.StructWithRest(Schema.Struct({ usage: Schema.optional(AnthropicUsage) }), [JsonObject]),
+      Schema.StructWithRest(
+        Schema.Struct({ model: Schema.optional(Schema.String), usage: Schema.optional(AnthropicUsage) }),
+        [JsonObject],
+      ),
     ),
     content_block: Schema.optional(Schema.Unknown),
     delta: Schema.optional(Schema.Unknown),
@@ -520,6 +535,8 @@ interface ParserState {
     readonly reason: FinishReasonDetails
     readonly providerMetadata?: ProviderMetadata
   }
+  readonly servedModel?: string
+  readonly fallback?: NonNullable<FinishReasonDetails["outcome"]>["fallback"]
   readonly lifecycle: Lifecycle.State
 }
 
@@ -558,10 +575,15 @@ const redactedDataFromMetadata = (metadata: ProviderMetadata | undefined, key: s
   return typeof provider.redactedData === "string" ? provider.redactedData : undefined
 }
 
-const lowerTool = (breakpoints: Cache.Breakpoints, tool: ToolDefinition): AnthropicTool => ({
+// Strict tool use is opt-in per model because catalog support contracts vary; the request is rejected when the
+// endpoint or model does not implement it.
+const supportsStrictToolUse = (model: LLMRequest["model"]) => model.compatibility?.supportsStrictMode === true
+
+const lowerTool = (breakpoints: Cache.Breakpoints, tool: ToolDefinition, strictToolUse: boolean): AnthropicTool => ({
   name: tool.name,
   description: tool.description,
   input_schema: tool.inputSchema,
+  strict: strictToolUse && tool.source !== "mcp" && strictEligible(tool.inputSchema) ? true : undefined,
   cache_control: cacheControl(breakpoints, tool.cache),
 })
 
@@ -1069,7 +1091,11 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (reques
   // over-mark we keep their tool hints and shed the message-tail ones first.
   const breakpoints = Cache.newBreakpoints(ANTHROPIC_BREAKPOINT_CAP)
   const flattened = ProviderShared.flattenToolRequest(updates.request)
-  const tools = flattened.tools.length === 0 ? undefined : flattened.tools.map((tool) => lowerTool(breakpoints, tool))
+  const strictToolUse = supportsStrictToolUse(request.model)
+  const tools =
+    flattened.tools.length === 0
+      ? undefined
+      : flattened.tools.map((tool) => lowerTool(breakpoints, tool, strictToolUse))
   // Anthropic rejects tool_choice when tools are absent; "none" is only meaningful with tools present.
   const toolChoice = tools === undefined || !request.toolChoice ? undefined : yield* lowerToolChoice(request.toolChoice)
   const systemParts = request.system.filter((part) => part.text.length > 0)
@@ -1242,7 +1268,14 @@ const NO_EVENTS: StepResult["1"] = []
 
 const onMessageStart = (state: ParserState, event: AnthropicEvent): StepResult => {
   const usage = mapUsage(event.message?.usage, state.providerMetadataKey)
-  return [usage ? { ...state, usage: mergeUsage(state.usage, usage, state.providerMetadataKey) } : state, NO_EVENTS]
+  return [
+    {
+      ...state,
+      usage: usage ? mergeUsage(state.usage, usage, state.providerMetadataKey) : state.usage,
+      servedModel: event.message?.model ?? state.servedModel,
+    },
+    NO_EVENTS,
+  ]
 }
 
 const onContentBlockStart = (
@@ -1446,6 +1479,10 @@ const onMessageDelta = (
   event: AnthropicEvent & { readonly delta?: AnthropicStreamDelta },
 ): StepResult => {
   const usage = mergeUsage(state.usage, mapUsage(event.usage, state.providerMetadataKey), state.providerMetadataKey)
+  // Sticky fallback routing carries no fallback block: the final iterations entry names the serving model.
+  const fallbackModel = event.usage?.iterations?.findLast(
+    (iteration) => iteration.type === "fallback_message" && iteration.model !== undefined,
+  )?.model
   const pendingFinish = (() => {
     const stopReason = event.delta?.stop_reason
     if (stopReason === null || stopReason === undefined) return state.pendingFinish
@@ -1472,6 +1509,7 @@ const onMessageDelta = (
       ...state,
       usage,
       pendingFinish,
+      servedModel: fallbackModel ?? state.servedModel,
     },
     NO_EVENTS,
   ]
@@ -1494,11 +1532,16 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
       ),
     lifecycle,
   )
+  const outcome =
+    state.servedModel === undefined && state.fallback === undefined
+      ? undefined
+      : {
+          ...(state.servedModel === undefined ? {} : { servedModel: state.servedModel }),
+          ...(state.fallback === undefined ? {} : { fallback: state.fallback }),
+        }
+  const baseReason = state.pendingFinish?.reason ?? { normalized: "unknown" as const, raw: undefined }
   const finished = Lifecycle.finish(closed, events, {
-    reason: state.pendingFinish?.reason ?? {
-      normalized: "unknown",
-      raw: undefined,
-    },
+    reason: outcome === undefined ? baseReason : { ...baseReason, outcome },
     usage: state.usage,
     providerMetadata: state.pendingFinish?.providerMetadata,
   })
@@ -1574,6 +1617,16 @@ const step = (state: ParserState, event: AnthropicEvent) => {
         { ...state, compactions: { ...state.compactions, [event.index]: decoded.value.content } },
         NO_EVENTS,
       ])
+    }
+    if (event.content_block.type === "fallback") {
+      const decoded = Schema.decodeUnknownOption(AnthropicFallbackBlock)(event.content_block)
+      if (Option.isNone(decoded)) return invalidStreamEvent(event)
+      const fallback = {
+        from: decoded.value.from.model,
+        to: decoded.value.to.model,
+        trigger: { type: "refusal" as const, category: decoded.value.trigger.category },
+      }
+      return Effect.succeed<StepResult>([{ ...state, servedModel: fallback.to, fallback }, NO_EVENTS])
     }
     if (!STREAM_BLOCK_TYPES.has(event.content_block.type) && !isServerToolResultType(event.content_block.type))
       return Effect.succeed<StepResult>([state, NO_EVENTS])

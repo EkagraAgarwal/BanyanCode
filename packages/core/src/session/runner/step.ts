@@ -251,6 +251,7 @@ export const make = Effect.gen(function* () {
               assistantMessageID: yield* publisher.startAssistant(),
               finish: record.finish.finish,
               rawFinish: record.finish.rawFinish,
+              outcome: record.finish.outcome,
               native: record.finish.native,
               ...usage,
               snapshot,

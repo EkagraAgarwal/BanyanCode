@@ -1002,6 +1002,19 @@ export type ExperimentalSessionLogOutput =
             readonly assistantMessageID: SessionMessage.ID
             readonly finish: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
             readonly rawFinish?: string | undefined
+            readonly outcome?:
+              | {
+                  readonly servedModel?: string | undefined
+                  readonly fallback?:
+                    | {
+                        readonly from: string
+                        readonly to: string
+                        readonly trigger: { readonly type: "refusal"; readonly category?: string | null | undefined }
+                      }
+                    | undefined
+                  readonly refusalCategory?: string | null | undefined
+                }
+              | undefined
             readonly native?: SessionMessage.Native | undefined
             readonly cost: Money.USD
             readonly tokens: {
@@ -1035,6 +1048,19 @@ export type ExperimentalSessionLogOutput =
             }
             readonly finish?: "content-filter" | undefined
             readonly rawFinish?: string | undefined
+            readonly outcome?:
+              | {
+                  readonly servedModel?: string | undefined
+                  readonly fallback?:
+                    | {
+                        readonly from: string
+                        readonly to: string
+                        readonly trigger: { readonly type: "refusal"; readonly category?: string | null | undefined }
+                      }
+                    | undefined
+                  readonly refusalCategory?: string | null | undefined
+                }
+              | undefined
             readonly native?: SessionMessage.Native | undefined
             readonly cost?: Money.USD | undefined
             readonly tokens?:

@@ -119,6 +119,8 @@ export type SessionStructuredError = {
   retryAfterMs?: number
 }
 
+export type LLMFallback = { from: string; to: string; trigger: { type: "refusal"; category?: string | null | null } }
+
 export type SessionGenerateResponse = { data: { text: string } }
 
 export type SessionInterruptResponse = { interrupted: boolean }
@@ -165,6 +167,12 @@ export type InstructionKey = string
 export type InstructionHash = string
 
 export type SessionInboxSyntheticPayload1 = { text: string; description?: string; metadata?: { [x: string]: any } }
+
+export type LLMFallback1 = {
+  from: string
+  to: string
+  trigger: { type: "refusal"; category?: string | null | undefined }
+}
 
 export type SessionMessageNative1 = { [x: string]: any }
 
@@ -585,6 +593,12 @@ export type SessionMessageIdle = {
   error?: SessionStructuredError
 }
 
+export type LLMStepOutcome = {
+  servedModel?: string | null
+  fallback?: LLMFallback | null
+  refusalCategory?: string | null | null
+}
+
 export type FormNumberField = {
   key: string
   title?: string
@@ -669,6 +683,12 @@ export type InstructionEntrySnapshot = Array<{ key: InstructionEntryKey; value: 
 export type EventLogSynced = { type: "log.synced"; aggregateID: string; seq?: EventSeq }
 
 export type LocationRef = { directory: AbsolutePath; workspaceID?: WorkspaceID }
+
+export type LLMStepOutcome1 = {
+  servedModel?: string | undefined
+  fallback?: LLMFallback1 | undefined
+  refusalCategory?: string | null | undefined
+}
 
 export type SessionMessageAssistantText1 = { type: "text"; text: string; native?: SessionMessageNative1 }
 
@@ -1382,47 +1402,6 @@ export type SessionStepStreamed = {
   data: { sessionID: SessionID; assistantMessageID: SessionMessageID }
 }
 
-export type SessionStepEnded = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.step.ended"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: {
-    sessionID: SessionID
-    assistantMessageID: SessionMessageID
-    finish: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
-    rawFinish?: string
-    native?: SessionMessageNative1
-    cost: MoneyUSD
-    tokens: TokenUsageInfo
-    snapshot?: SnapshotID
-    files?: Array<RelativePath>
-  }
-}
-
-export type SessionStepFailed = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.step.failed"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: {
-    sessionID: SessionID
-    assistantMessageID: SessionMessageID
-    error: SessionStructuredError
-    finish?: "content-filter"
-    rawFinish?: string
-    native?: SessionMessageNative1
-    cost?: MoneyUSD
-    tokens?: TokenUsageInfo
-    snapshot?: SnapshotID
-    files?: Array<RelativePath>
-  }
-}
-
 export type SessionTextStarted = {
   id: EventID
   created: number
@@ -2061,6 +2040,49 @@ export type McpResourcesChanged = {
   data: { server: string }
 }
 
+export type SessionStepEnded = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.step.ended"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    assistantMessageID: SessionMessageID
+    finish: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+    rawFinish?: string
+    outcome?: LLMStepOutcome1
+    native?: SessionMessageNative1
+    cost: MoneyUSD
+    tokens: TokenUsageInfo
+    snapshot?: SnapshotID
+    files?: Array<RelativePath>
+  }
+}
+
+export type SessionStepFailed = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.step.failed"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    assistantMessageID: SessionMessageID
+    error: SessionStructuredError
+    finish?: "content-filter"
+    rawFinish?: string
+    outcome?: LLMStepOutcome1
+    native?: SessionMessageNative1
+    cost?: MoneyUSD
+    tokens?: TokenUsageInfo
+    snapshot?: SnapshotID
+    files?: Array<RelativePath>
+  }
+}
+
 export type SessionToolSuccess = {
   id: EventID
   created: number
@@ -2646,6 +2668,7 @@ export type SessionMessageAssistant = {
   snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath> }
   finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
   rawFinish?: string
+  outcome?: LLMStepOutcome
   native?: SessionMessageNative
   cost?: MoneyUSD
   tokens?: TokenUsageInfo
