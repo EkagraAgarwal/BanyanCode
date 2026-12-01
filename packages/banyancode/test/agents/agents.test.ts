@@ -118,11 +118,9 @@ describe("banyancode agents", () => {
     for (const steps of [0, 501, 1.5]) expect(() => decode({ steps })).toThrow()
   })
 
-  test("ships and overrides the reviewer result schema", () => {
+  test("keeps structured results opt-in and applies a configured schema", () => {
     const { agents } = materialize(state())
-    const reviewer = agents.get("reviewer")?.experimental?.result
-    expect(reviewer).toMatchObject({ required: ["verdict", "findings", "summary"] })
-    expect(JSON.stringify(reviewer)).toContain('"pass","fail","blocked"')
+    expect(agents.get("reviewer")?.experimental?.result).toBeUndefined()
     expect(agents.get("scout")?.experimental?.result).toBeUndefined()
     const decode = Schema.decodeUnknownSync(AgentConfig)
     const override = decode({ result: { type: "object", required: ["ok"] } })
