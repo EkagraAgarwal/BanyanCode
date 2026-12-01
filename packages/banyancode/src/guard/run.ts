@@ -155,7 +155,10 @@ const runCheck = (worktree: string, check: NonNullable<Guard["checks"]>[number])
   Effect.promise(async (): Promise<CheckRun> => {
     const cwd = path.resolve(worktree, check.cwd ?? ".")
     const started = Date.now()
-    const shell = process.platform === "win32" ? ["cmd", "/d", "/s", "/c", check.command] : ["sh", "-c", check.command]
+    // cmd strips one pair of outer quotes under /s, so the command passes verbatim inside them,
+    // which keeps quoted executable paths intact (the same approach Node uses for shell: true).
+    const windows = process.platform === "win32"
+    const shell = windows ? ["cmd", "/d", "/s", "/c", `"${check.command}"`] : ["sh", "-c", check.command]
     // The shell runs the check as a child, so the check needs its own process group:
     // killing only the shell leaves the check alive, holding the output pipes open
     // and running past its timeout.
@@ -164,7 +167,8 @@ const runCheck = (worktree: string, check: NonNullable<Guard["checks"]>[number])
       stdout: "pipe",
       stderr: "pipe",
       env: process.env,
-      detached: process.platform !== "win32",
+      detached: !windows,
+      windowsVerbatimArguments: windows,
     })
     let timedOut = false
     const timeout = setTimeout(() => {

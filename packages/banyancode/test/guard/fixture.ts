@@ -52,6 +52,8 @@ export const writeFiles = async (root: string, files: Record<string, string>) =>
 export const makeRepo = async (files: Record<string, string>) => {
   const root = await mkdtemp(join(tmpdir(), "banyancode-guard-repo-"))
   await runGit(root, ["init", "-q"])
+  // A global core.autocrlf=true (common on Windows) would rewrite worktree checkouts to CRLF.
+  await runGit(root, ["config", "core.autocrlf", "false"])
   await writeFiles(root, files)
   await runGit(root, ["add", "-A"])
   await runGit(root, [
