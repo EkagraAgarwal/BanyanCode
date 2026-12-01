@@ -319,3 +319,32 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `install.ps1` | branding | Windows installer for the BanyanCode release archives, with the indexer sidecar | — |
 | `.github/CODEOWNERS` | branding | BanyanCode owner replaces upstream's | — |
 | `.github/ISSUE_TEMPLATE/*` | branding | BanyanCode issue forms | — |
+| `packages/ai/src/cache-policy.ts` | fix | auto cache policy marks the last stable built-in tool and orders MCP tools after it, so MCP inventory changes keep the cached tool prefix | — |
+| `packages/ai/src/protocols/anthropic-messages.ts` | hook | parses the served `model`, `fallback` content blocks, sticky-routing `usage.iterations` and refusal categories into the step outcome; opt-in strict tools | — |
+| `packages/ai/src/protocols/open-responses.ts` | hook | served model and refusal parts into the step outcome; `strict: true` only for strict-eligible, non-MCP tools | — |
+| `packages/ai/src/protocols/openai-chat.ts` | hook | served model and refusal mapping into the step outcome | — |
+| `packages/ai/src/protocols/openai-responses.ts` | hook | native Responses supports strict tools by default | — |
+| `packages/ai/src/protocols/xai-responses.ts` | hook | carries the strict-tools capability flag | — |
+| `packages/ai/src/protocols/utils/strict-tools.ts` | hook | conservative strict-mode eligibility check for tool JSON schemas | — |
+| `packages/ai/src/providers/cloudflare-ai-gateway.ts` | fix | marks Cloudflare gateway Responses as not supporting strict tools | — |
+| `packages/ai/src/schema/events.ts` | hook | optional `LLM.StepOutcome` on finish details | — |
+| `packages/ai/src/schema/messages.ts` | hook | tool definition `source` (mcp) and the step outcome type | — |
+| `packages/ai/src/schema/options.ts` | hook | `supportsStrictMode` capability | — |
+| `packages/ai/test/cache-policy.test.ts` | hook | covers the stable tool prefix placement | — |
+| `packages/ai/test/fixtures/recordings/**` | hook | four OpenAI Responses request bodies now carry `strict: true` for eligible tools | — |
+| `packages/ai/test/provider/openai-chat.test.ts` | hook | served model and refusal mapping | — |
+| `packages/ai/test/provider/openai-responses.test.ts` | hook | strict tool eligibility in request bodies | — |
+| `packages/ai/test/provider/step-outcome.test.ts` | hook | Anthropic fallback, sticky routing and refusal outcome fixtures | — |
+| `packages/client/src/effect/api/api.ts` | hook | regenerated for the optional step outcome | — |
+| `packages/client/src/promise/generated/types.ts` | hook | regenerated for the optional step outcome | — |
+| `packages/core/src/aisdk.ts` | hook | records the AI SDK `response-metadata.modelId` as the served model | — |
+| `packages/core/src/session/message-updater.ts` | hook | projects the step outcome onto the assistant message | — |
+| `packages/core/src/session/runner/publish-llm-event.ts` | hook | publishes the step outcome on Step.Ended / Step.Failed | — |
+| `packages/core/src/session/runner/step.ts` | hook | passes the finish outcome to Step.Ended | — |
+| `packages/core/src/tool/mcp.ts` | hook | tags MCP tools with `source: "mcp"` | — |
+| `packages/core/src/tool/runtime.ts` | hook | forwards the tool `source` to the model-facing definition | — |
+| `packages/core/test/plugin/provider/claude-agent/language-model/convert.test.ts` | fix | claude-agent maps `refusal` to content-filter and records the served model | — |
+| `packages/schema/src/llm.ts` | hook | `LLM.Fallback` and `LLM.StepOutcome` | — |
+| `packages/schema/src/session-event.ts` | hook | optional `outcome` on Step.Ended / Step.Failed (the serving model is an irreducible fact) | — |
+| `packages/schema/src/session-message.ts` | hook | optional `outcome` on the assistant message projection | — |
+| `packages/schema/src/tool.ts` | hook | tool `source` option | — |
