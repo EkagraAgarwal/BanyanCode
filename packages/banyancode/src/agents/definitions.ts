@@ -194,25 +194,9 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         "Reviews code changes with a clean context. Read-only — does not edit, write, or execute. Returns pass / fail / blocked with reasoning.",
       mode: "subagent",
       system: PROMPT_REVIEWER,
+      // Structured results are opt-in (agent.reviewer.result): forcing a structured_output step on every
+      // review would fail models or flows that never call it. Mesh review accepts both shapes.
       steps: 40,
-      result: {
-        type: "object",
-        properties: {
-          verdict: { enum: ["pass", "fail", "blocked"] },
-          findings: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: { file: { type: "string" }, line: { type: "integer", minimum: 1 }, issue: { type: "string" } },
-              required: ["file", "issue"],
-              additionalProperties: false,
-            },
-          },
-          summary: { type: "string" },
-        },
-        required: ["verdict", "findings", "summary"],
-        additionalProperties: false,
-      },
       permissions: [
         deny("edit"),
         deny("shell"),
