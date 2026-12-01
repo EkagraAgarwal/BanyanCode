@@ -328,6 +328,7 @@ const OpenAIChatError = Schema.StructWithRest(
 
 export const OpenAIChatEvent = Schema.StructWithRest(
   Schema.Struct({
+    model: optionalNull(Schema.String),
     choices: optionalNull(Schema.Array(OpenAIChatChoice)),
     usage: optionalNull(OpenAIChatUsage),
     error: optionalNull(OpenAIChatError),
@@ -356,6 +357,8 @@ export interface ParserState {
   readonly toolCallEvents: ReadonlyArray<LLMEvent>
   readonly usage?: Usage
   readonly finishReason?: FinishReasonDetails
+  readonly servedModel?: string
+  readonly refused: boolean
   readonly lifecycle: Lifecycle.State
   readonly reasoningField?: string
   /** A scalar reasoning field (`reasoning_content`, ...) has carried text in this stream. */
@@ -1137,6 +1140,8 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         }
       : state.finishReason
     const delta = choice?.delta
+    const servedModel = event.model ?? state.servedModel
+    const refused = state.refused || Boolean(delta?.refusal)
     const toolDeltas = delta?.tool_calls ?? []
     let tools = state.tools
     let pendingTools = state.pendingTools
@@ -1284,6 +1289,8 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         toolCallEvents: finished?.events ?? state.toolCallEvents,
         usage,
         finishReason: state.finishReason ?? finishReason,
+        servedModel,
+        refused,
         lifecycle,
         reasoningField,
         reasoningTextObserved,
@@ -1320,13 +1327,24 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
       ? (yield* finishTools(state.tools, state.customCalls)).events
       : state.toolCallEvents
   const hasToolCalls = toolCallEvents.length > 0
-  const reason = state.finishReason
-    ? {
-        ...state.finishReason,
-        normalized:
-          state.finishReason.normalized === "stop" && hasToolCalls ? "tool-calls" : state.finishReason.normalized,
-      }
-    : { normalized: hasToolCalls ? ("tool-calls" as const) : ("stop" as const) }
+  // Some compatible providers stream refusal text alongside tool calls; an actual tool call still wins because the
+  // step has work to settle and the refusal text is ordinary assistant content there.
+  const refused =
+    state.refused && !hasToolCalls && (state.finishReason === undefined || state.finishReason.normalized === "stop")
+  const normalized = refused
+    ? ("content-filter" as const)
+    : state.finishReason
+      ? state.finishReason.normalized === "stop" && hasToolCalls
+        ? ("tool-calls" as const)
+        : state.finishReason.normalized
+      : hasToolCalls
+        ? ("tool-calls" as const)
+        : ("stop" as const)
+  const reason = {
+    ...state.finishReason,
+    normalized,
+    ...(state.servedModel === undefined ? {} : { outcome: { servedModel: state.servedModel } }),
+  }
   // Snapshot details at publish time so the emitted event never observes later
   // mutation of the accumulated `reasoningDetails` array.
   const metadata = reasoningMetadata(
@@ -1374,6 +1392,7 @@ export const protocol = Protocol.make({
       customCalls: new Set<number>(),
       pendingTools: {},
       toolCallEvents: [],
+      refused: false,
       lifecycle: Lifecycle.initial(),
       reasoningField: request.model.compatibility?.reasoningField,
       reasoningTextObserved: false,

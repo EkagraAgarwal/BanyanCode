@@ -1,5 +1,6 @@
 import { castDraft, produce, type WritableDraft } from "immer"
 import { DateTime, Effect, Match, pipe, Schema } from "effect"
+import type { LLM } from "@opencode/schema/llm"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 
@@ -20,6 +21,11 @@ export interface Adapter {
 type DraftAssistant = WritableDraft<SessionMessage.Assistant>
 
 const decodeAssistantContent = Schema.decodeUnknownSync(Schema.Array(SessionMessage.AssistantContent))
+
+const projectStepOutcome = (outcome: LLM.StepOutcome | undefined) =>
+  outcome?.servedModel === undefined && outcome?.fallback !== undefined
+    ? { ...outcome, servedModel: outcome.fallback.to }
+    : outcome
 
 const projectTerminalSnapshot = (draft: DraftAssistant, event: SessionEvent.Step.Ended | SessionEvent.Step.Failed) => {
   if (event.data.snapshot || event.data.files)
@@ -267,6 +273,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           draft.time.completed = created
           draft.finish = event.data.finish
           draft.rawFinish = event.data.rawFinish
+          draft.outcome = castDraft(projectStepOutcome(event.data.outcome))
           draft.native = castDraft(event.data.native)
           draft.cost = event.data.cost
           draft.tokens = event.data.tokens
@@ -278,6 +285,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           draft.time.completed = created
           draft.finish = event.data.finish ?? "error"
           draft.rawFinish = event.data.rawFinish
+          draft.outcome = castDraft(projectStepOutcome(event.data.outcome))
           draft.native = castDraft(event.data.native)
           draft.error = castDraft(event.data.error)
           draft.retry = undefined

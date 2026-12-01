@@ -2040,6 +2040,15 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
         ?.name ?? `${props.message.model.providerID}/${props.message.model.id}`,
   )
   const messages = createMemo(() => data.session.message.list(ctx.sessionID))
+  // Providers report dated snapshot IDs (gpt-6.2-sol-2026-11-01) for the requested alias, so only a
+  // reported fallback or a different model family counts as being served by another model.
+  const servedModel = () => {
+    const outcome = props.message.outcome
+    const served = outcome?.servedModel
+    if (!served) return undefined
+    if (outcome?.fallback !== undefined) return served
+    return served.startsWith(props.message.model.id) ? undefined : served
+  }
   const turn = () => ({ index: ctx.messageIndex(props.message.id), legacy: ctx.legacyTurns() })
   const duration = createMemo(() => SessionTurn.duration(messages(), props.message, turn()))
   const tokensPerSecond = createMemo(() => SessionTurn.tokensPerSecond(messages(), props.message, turn()))
@@ -2070,6 +2079,12 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
           </span>
           <Show when={ctx.terminal.width >= 28}>
             <span style={{ fg: theme.text.muted }}> · {model()}</span>
+          </Show>
+          <Show when={servedModel()}>
+            {(served) => <span style={{ fg: theme.text.muted }}> · served by {served()}</span>}
+          </Show>
+          <Show when={!props.message.error && props.message.outcome?.fallback?.trigger.category}>
+            {(category) => <span style={{ fg: theme.text.muted }}> · fallback after {category()} refusal</span>}
           </Show>
           <Show when={duration() && (ctx.terminal.width < 28 || ctx.terminal.width >= 36)}>
             <span style={{ fg: theme.text.muted }}> · {Locale.duration(duration())}</span>

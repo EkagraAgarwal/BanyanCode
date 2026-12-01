@@ -115,7 +115,12 @@ export const protocol = Protocol.make({
 })
 
 export const compact = ResponsesCompaction.make(adapter, (request) =>
-  OpenResponses.lowerTools(ProviderShared.flattenTools(request.tools), adapter, OpenAIFreeform.tools(request)),
+  OpenResponses.lowerTools(
+    ProviderShared.flattenTools(request.tools),
+    adapter,
+    OpenAIFreeform.tools(request),
+    request.model.compatibility?.supportsStrictMode === true,
+  ),
 )
 
 export * as XAIResponses from "./xai-responses.js"

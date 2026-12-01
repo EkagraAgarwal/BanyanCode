@@ -285,6 +285,8 @@ export const FinishReasonDetails = Schema.Struct({
   category: Schema.optional(Schema.String),
   /** The provider's human-readable reason for a content-filter finish. */
   explanation: Schema.optional(Schema.String),
+  /** Which model actually answered, and any handoff the provider reported. */
+  outcome: Schema.optional(LLM.StepOutcome),
 }).annotate({ identifier: "LLM.FinishReasonDetails" })
 export type FinishReasonDetails = Schema.Schema.Type<typeof FinishReasonDetails>
 

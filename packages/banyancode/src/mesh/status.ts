@@ -25,6 +25,7 @@ export const snapshotFromInfo = (info: Session.Info): MeshSessionSnapshot => ({
       }),
   cost: info.cost,
   tokens: info.tokens as TokenCounts,
+  ...(info.metadata === undefined ? {} : { metadata: info.metadata }),
   createdAt: epoch(info.time.created) ?? 0,
   updatedAt: epoch(info.time.updated) ?? 0,
   ...(epoch(info.time.busy) === undefined ? {} : { busyAt: epoch(info.time.busy) }),

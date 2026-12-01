@@ -1,6 +1,7 @@
 import { type LLMEvent, type ProviderMetadata, type ToolResultValue } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
+import type { LLM } from "@opencode/schema/llm"
 import type { Model } from "@opencode/schema/model"
 import type { RelativePath } from "@opencode/schema/schema"
 import type { Snapshot } from "@opencode/schema/snapshot"
@@ -67,6 +68,7 @@ export interface StepRecord {
   readonly finish?: {
     readonly finish: Extract<LLMEvent, { type: "step-finish" }>["reason"]["normalized"]
     readonly rawFinish?: string
+    readonly outcome?: LLM.StepOutcome
     readonly native?: SessionMessage.Native
     readonly usage: Extract<LLMEvent, { type: "step-finish" }>["usage"]
   }
@@ -423,6 +425,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       error: stepFailure,
       finish: stepSettlement?.finish === "content-filter" ? stepSettlement.finish : undefined,
       rawFinish: stepSettlement?.rawFinish,
+      outcome: stepSettlement?.outcome,
       native: stepSettlement?.native,
       ...details,
     })
@@ -566,21 +569,39 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         })
         return
       }
-      case "step-finish":
+      case "step-finish": {
         yield* flushFragments()
         if (stepSettlement) return yield* Effect.die(new Error("Duplicate step finish"))
+        const reported = event.reason.outcome
+        const fallback = reported?.fallback
+        // The projection can recover the serving model from the final handoff when they agree.
+        const servedModel =
+          reported?.servedModel === (fallback?.to ?? input.model.id) ? undefined : reported?.servedModel
+        const refusalCategory =
+          reported?.refusalCategory === undefined && event.reason.normalized === "content-filter"
+            ? event.reason.category
+            : reported?.refusalCategory
         stepSettlement = {
           finish: event.reason.normalized,
           rawFinish: event.reason.raw,
+          outcome:
+            servedModel !== undefined || fallback !== undefined || refusalCategory !== undefined
+              ? { servedModel, fallback, refusalCategory }
+              : undefined,
           native: native(event.providerMetadata),
           usage: event.usage,
         }
         if (event.reason.normalized === "content-filter") {
           providerFailed = true
-          yield* failAssistant(contentFilterError("Provider blocked the response", event.reason))
-          return
+          yield* failAssistant(
+            contentFilterError("Provider blocked the response", {
+              ...event.reason,
+              category: refusalCategory ?? event.reason.category,
+            }),
+          )
         }
         return
+      }
       case "finish":
         return
       case "provider-error":

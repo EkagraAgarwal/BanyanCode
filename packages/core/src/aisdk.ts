@@ -741,6 +741,7 @@ type StreamState = {
   step: number
   toolNames: Record<string, string>
   open: Partial<Record<Fragment, string>>
+  servedModel?: string
 }
 
 function streamPartEvents(
@@ -749,11 +750,13 @@ function streamPartEvents(
 ): Effect.Effect<ReadonlyArray<LLMEvent>, AIError> {
   switch (event.type) {
     case "stream-start":
-    case "response-metadata":
     case "raw":
     case "file":
     case "source":
     case "tool-approval-request":
+      return Effect.succeed([])
+    case "response-metadata":
+      state.servedModel = event.modelId ?? state.servedModel
       return Effect.succeed([])
     case "text-start":
       return Effect.succeed(openFragment(state, "text", event.id, providerMetadata(event.providerMetadata)))
@@ -838,20 +841,26 @@ function streamPartEvents(
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])
-    case "finish":
+    case "finish": {
+      const reason = {
+        normalized: finishReason(event.finishReason),
+        raw: event.finishReason.raw,
+        ...(state.servedModel === undefined ? {} : { outcome: { servedModel: state.servedModel } }),
+      }
       return Effect.succeed([
         LLMEvent.stepFinish({
           index: state.step++,
-          reason: { normalized: finishReason(event.finishReason), raw: event.finishReason.raw },
+          reason,
           usage: usage(event.usage),
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
         LLMEvent.finish({
-          reason: { normalized: finishReason(event.finishReason), raw: event.finishReason.raw },
+          reason,
           usage: usage(event.usage),
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])
+    }
     case "error":
       return Effect.fail(llmError(event.error, "read"))
   }

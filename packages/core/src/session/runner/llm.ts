@@ -1,8 +1,8 @@
 export * as SessionRunnerLLM from "./llm.js"
 
-import { Message } from "@opencode/ai/effect"
+import { LLMRequest, Message, ToolChoice } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { Cause, Effect, Exit, FiberMap, Layer, Option } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
@@ -32,13 +32,18 @@ import { SessionStep } from "./step.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
-import { MAX_STEPS_PROMPT } from "./max-steps.js"
+import { Tool } from "../../tool.js"
+import { MAX_STEPS_PROMPT, maxStepsKey, partialStepKey, decodeMaxSteps } from "./max-steps.js"
+import { prepareResult, decodeObject, resultSchemaKey, structuredKey } from "../subagent-result.js"
 
 const CONTINUE_AFTER_INCOMPLETE_STREAM =
   "The previous response was interrupted. Continue from where you left off without repeating completed content."
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
+
+/** One logical Step's continuation decision. `retry` loops inside the same Step. */
+type StepOutcome = "continue" | "finalize" | "done" | "retry"
 
 const layer = Layer.effect(
   Service,
@@ -60,11 +65,12 @@ const layer = Layer.effect(
 
     const drain = Effect.fn("SessionRunner.drain")(function* (input: Parameters<Interface["drain"]>[0]) {
       const sessionID = input.sessionID
-      let force = input.force
-      let continuing = input.continuation !== undefined
-      let step = input.continuation?.step ?? 1
-      let entering = true
-      let stepped = input.stepped ?? false
+      let force: boolean = input.force
+      let continuing: boolean = input.continuation !== undefined
+      let step: number = input.continuation?.step ?? 1
+      let entering: boolean = true
+      let stepped: boolean = input.stepped ?? false
+      let finalizing: boolean = false
       const promotable = input.promotable ?? "input"
       if (!force && !continuing && !stepped) {
         const pending = yield* SessionInbox.nextPromotable(db, sessionID, "input")
@@ -196,7 +202,10 @@ const layer = Layer.effect(
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
                     })
-                  if (promoted > 0) step = 1
+                  if (promoted > 0) {
+                    step = 1
+                    finalizing = false
+                  }
                   return { _tag: "Ready" as const, context: yield* context.load(selected) }
                 }),
               )
@@ -209,7 +218,9 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        continuing = yield* runStep(next.context, step)
+        const outcome: StepOutcome = yield* runStep(next.context, step, finalizing)
+        continuing = outcome !== "done"
+        finalizing = outcome === "finalize"
         stepped = true
         step++
         force = false
@@ -227,13 +238,19 @@ const layer = Layer.effect(
     })
 
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
-    const runStep = Effect.fn("SessionRunner.runStep")(function* (first: SessionContext.Loaded, step: number) {
+    const runStep = Effect.fn("SessionRunner.runStep")(function* (
+      first: SessionContext.Loaded,
+      step: number,
+      finalizing: boolean,
+    ) {
       const sessionID = first.session.id
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let recoverContinuation = true
+      let validationFailures = 0
+      let feedback: string | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
@@ -246,7 +263,17 @@ const layer = Layer.effect(
           continue
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
-        const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
+        const callLimit = loaded.session.parentID
+          ? Option.getOrUndefined(decodeMaxSteps(loaded.session.metadata?.[maxStepsKey]))
+          : undefined
+        const stepLimitReached = step >= Math.min(loaded.agent.info.steps ?? Infinity, callLimit ?? Infinity)
+        const resultSchema = loaded.session.parentID
+          ? (Option.getOrUndefined(decodeObject(loaded.session.metadata?.[resultSchemaKey])) ??
+            loaded.agent.info.experimental?.result)
+          : undefined
+        const result = resultSchema && (stepLimitReached || finalizing) ? yield* prepareResult(resultSchema) : undefined
+        const partial = stepLimitReached && !finalizing
+        let decoded: ReturnType<NonNullable<typeof result>["decode"]> | undefined
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
@@ -261,11 +288,24 @@ const layer = Layer.effect(
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,
-            messages: stepLimitReached
-              ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
-              : transcript.messages,
+            messages: result
+              ? [
+                  ...transcript.messages,
+                  Message.user(
+                    [
+                      partial ? "The step limit has been reached. Report work completed and any remaining work." : undefined,
+                      feedback ? `The last structured result was invalid: ${feedback}. Correct it now.` : undefined,
+                      `Return the final result with the ${result.definition.name} tool. Do not call other tools.`,
+                    ]
+                      .filter(Boolean)
+                      .join("\n"),
+                  ),
+                ]
+              : stepLimitReached
+                ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
+                : transcript.messages,
             // Keep tool definitions on the final Step to preserve the provider's cached prefix.
-            toolChoice: stepLimitReached ? "none" : undefined,
+            toolChoice: stepLimitReached && !result ? "none" : undefined,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -288,8 +328,23 @@ const layer = Layer.effect(
           model: loaded.model,
           prepared: {
             ...prepared,
+            // Like generateObject, force a synthetic tool. Keep it inside the normal Step so usage,
+            // transport hooks, error recovery, and the durable transcript are still recorded.
+            request: result
+              ? LLMRequest.update(prepared.request, {
+                  tools: [result.definition],
+                  toolChoice: ToolChoice.named(result.definition.name),
+                })
+              : prepared.request,
             // A tool call can arrive during a reload; its permission check reads the session's agent.
-            executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
+            executeTool: (input) => {
+              if (!result) return plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(input)))
+              if (input.call.name !== result.definition.name || decoded !== undefined)
+                return new Tool.Error({ message: `Expected one call to ${result.definition.name}` })
+              decoded = result.decode(input.call.input)
+              if (typeof decoded === "string") return new Tool.Error({ message: decoded })
+              return Effect.succeed({ content: [{ type: "text", text: "Structured result accepted." }] as const })
+            },
           },
           retry: (cause, error, proposed) =>
             retry.decide({
@@ -309,21 +364,47 @@ const layer = Layer.effect(
               : Effect.succeed(false),
           ),
         })
-        const completed = yield* SessionStep.Outcome.$match(outcome, {
+        const completed: StepOutcome = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
+            if (result && (decoded === undefined || typeof decoded === "string")) {
+              feedback = decoded ?? `The model did not call ${result.definition.name}`
+              if (++validationFailures >= 3)
+                return yield* new StepFailedError({
+                  error: {
+                    type: "subagent.structured-output-retries-exhausted",
+                    message: `Subagent structured result invalid after 3 attempts: ${feedback}`,
+                  },
+                })
+              assistantMessageID = SessionMessage.ID.create()
+              return "retry" as const
+            }
+            if (!result && !stepLimitReached) {
+              if (outcome.needsContinuation) return "continue" as const
+              if (resultSchema) return "finalize" as const
+            }
+            if (loaded.session.parentID && (partial || decoded !== undefined)) {
+              const session = yield* store.get(sessionID)
+              yield* bus.publish(SessionEvent.MetadataUpdated, {
+                sessionID,
+                metadata: {
+                  ...session?.metadata,
+                  ...(partial ? { [partialStepKey]: assistantMessageID } : {}),
+                  ...(decoded === undefined ? {} : { [structuredKey]: decoded }),
+                },
+              })
+            }
             // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation)
-              yield* compaction.precompute(
-                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
-              )
-            return outcome.needsContinuation
+            yield* compaction.precompute(
+              store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+            )
+            return "done" as const
           }),
           Retry: (outcome) =>
             retry.wait({
               decision: outcome.decision,
               error: outcome.error,
               assistantMessageID,
-            }),
+            }).pipe(Effect.as("retry" as const)),
           Continue: Effect.fnUntraced(function* (outcome) {
             yield* retry.wait({
               decision: outcome.decision,
@@ -332,6 +413,7 @@ const layer = Layer.effect(
             })
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_INCOMPLETE_STREAM })
             assistantMessageID = SessionMessage.ID.create()
+            return "retry" as const
           }),
           OutputLimit: Effect.fn("SessionRunner.continueOutputLimit")(function* (outcome) {
             // The current response is included. User input or any other finish breaks the streak.
@@ -360,19 +442,22 @@ const layer = Layer.effect(
                   message: "Response still truncated after two output token limit continuations",
                 },
               })
-            if (outcome.needsContinuation) return true
+            if (outcome.needsContinuation && !stepLimitReached && !result) return "continue" as const
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
+            return "retry" as const
           }),
           Compacted: Effect.fnUntraced(function* () {
             recoverOverflow = false
             assistantMessageID = SessionMessage.ID.create()
+            return "retry" as const
           }),
           RecoverFull: Effect.fnUntraced(function* () {
             recoverContinuation = false
+            return "retry" as const
           }),
         })
-        if (completed !== undefined) return completed
+        if (completed !== "retry") return completed
       }
     })
 

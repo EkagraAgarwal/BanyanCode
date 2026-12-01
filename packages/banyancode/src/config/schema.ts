@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { Agent } from "@opencode/schema/agent"
 
 export const SchemaURL = "https://banyan.dev/schema/banyancode.json"
 
@@ -42,6 +43,27 @@ export const Commands = Schema.Struct({
 
 export type Commands = typeof Commands.Type
 
+export const GuardCheck = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+  cwd: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
+  timeout_s: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 7200 }))),
+})
+
+export const Guard = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  verifier_agent: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  verifier_model: Schema.optional(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(256))),
+  protected: Schema.optional(Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)))),
+  /** Runs once in the fresh verifier worktree before the checks, e.g. `bun install --frozen-lockfile`. */
+  setup: Schema.optional(GuardCheck),
+  checks: Schema.optional(Schema.Array(GuardCheck)),
+  agents: Schema.optional(Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)))),
+  max_rounds: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
+}).annotate({ identifier: "BanyanGuard" })
+
+export type Guard = typeof Guard.Type
+
 export const McpServerPermission = Schema.Literals(["reject", "edits"])
 export type McpServerPermission = typeof McpServerPermission.Type
 
@@ -84,6 +106,8 @@ const agentFields = {
   permission: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(50_000))),
+  steps: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
+  result: Schema.optional(Agent.ResultSchema),
   enabled: Schema.optional(Schema.Boolean),
 } satisfies Schema.Struct.Fields
 
@@ -168,6 +192,10 @@ const infoFields = {
   commands: Schema.optional(Commands).annotate({
     description:
       "Override the shell command each verifier tool runs. Each entry replaces the default (`bunx tsc --noEmit`, `bun test`, `bun run lint`, `bun build`); omit to keep the default.",
+  }),
+  guard: Schema.optional(Guard).annotate({
+    description:
+      "Experimental guard mode: when a top-level session goes idle with changes, a separate verifier session checks the exact candidate revision in a clean worktree, runs the mandatory checks, judges each claim, and returns the work for correction when a mandatory criterion fails. Off unless `enabled` is true.",
   }),
   banyancode_subagents: Schema.optional(Schema.Array(SubagentDefinition)),
   agent: Schema.optional(Schema.Record(AgentName, AgentConfig)),

@@ -10,7 +10,7 @@ import { Attachment, Prompt } from "./prompt.js"
 import { DateTimeUtcFromMillis, PositiveInt, RelativePath, statics } from "./schema.js"
 import { ascending } from "./identifier.js"
 import { Shell as ShellSchema } from "./shell.js"
-import { FinishReason } from "./llm.js"
+import { FinishReason, StepOutcome } from "./llm.js"
 import { SessionError } from "./session-error.js"
 import { Agent } from "./agent.js"
 import { Skill as SkillSchema } from "./skill.js"
@@ -231,6 +231,7 @@ export const Assistant = Schema.Struct({
   }).pipe(optional),
   finish: FinishReason.pipe(optional),
   rawFinish: Schema.String.pipe(optional),
+  outcome: StepOutcome.pipe(optional),
   /** Step-level native data, such as a provider's reason for blocking a response. */
   native: Native.pipe(optional),
   cost: Money.USD.pipe(optional),

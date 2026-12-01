@@ -16,7 +16,7 @@ import type { Info } from "../config/schema.js"
 // weakened: ConfigPolicyPlugin registers after the built-ins and re-applies its
 // deny, so a matching policy statement still wins.
 
-const READ_ONLY_AGENTS: ReadonlySet<string> = new Set(["plan", "explore", "scout", "reviewer"])
+const READ_ONLY_AGENTS: ReadonlySet<string> = new Set(["plan", "explore", "scout", "reviewer", "verifier"])
 
 export interface YoloDeps {
   readonly config: BanyanConfig.Interface
