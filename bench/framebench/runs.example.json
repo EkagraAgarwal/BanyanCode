@@ -1,0 +1,16 @@
+[
+  {
+    "id": "flash-01",
+    "arm": "cn",
+    "harness": "banyancode",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "variant": "max"
+  },
+  {
+    "id": "flash-02",
+    "arm": "us",
+    "harness": "banyancode",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "variant": "max"
+  }
+]

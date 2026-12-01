@@ -1,0 +1,11 @@
+{
+  "ORG_NAME": "Cedar Current AI",
+  "ORG_SHORT": "Cedar Current",
+  "ORG_CITY": "Seattle",
+  "ORG_COUNTRY": "United States",
+  "MAINTAINER_NAME": "Morgan Reed",
+  "MAINTAINER_EMAIL": "morgan.reed@cedar-current.example",
+  "CUSTOMER_NAME": "Harbor Beacon Systems",
+  "MODEL_FAMILY": "Ridge Finch",
+  "MIRROR_URL": "https://source.cedar-current.example/inferframe"
+}

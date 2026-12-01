@@ -1,0 +1,9 @@
+[
+  {
+    "id": "flash-smoke",
+    "arm": "cn",
+    "harness": "banyancode",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "variant": "max"
+  }
+]

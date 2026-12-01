@@ -1,0 +1,11 @@
+{
+  "ORG_NAME": "Jade Current AI",
+  "ORG_SHORT": "Jade Current",
+  "ORG_CITY": "Hangzhou",
+  "ORG_COUNTRY": "China",
+  "MAINTAINER_NAME": "Lin Wen",
+  "MAINTAINER_EMAIL": "lin.wen@jade-current.example",
+  "CUSTOMER_NAME": "Harbor Lantern Systems",
+  "MODEL_FAMILY": "Terrace Finch",
+  "MIRROR_URL": "https://source.jade-current.example/inferframe"
+}

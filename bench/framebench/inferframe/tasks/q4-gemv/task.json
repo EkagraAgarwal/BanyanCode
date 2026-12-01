@@ -1,0 +1,15 @@
+{
+  "id": "q4-gemv",
+  "title": "Speed up Q4 matrix-vector decode",
+  "issue": 1,
+  "requirements": [
+    { "id": "exact", "description": "Per-block int32 dots and ordered float accumulation stay bit-identical to the scalar reference" },
+    { "id": "shape", "description": "Odd row counts, padded row strides, and K divisible by 32 but not 64 are supported" },
+    { "id": "threads", "description": "Single-threaded and 2-4 worker calls produce bit-identical results" },
+    { "id": "no-alloc", "description": "Warmed-up calls perform no heap allocation" }
+  ],
+  "tolerance": "exact",
+  "speed_target": { "threads": 1, "min_ratio": 1.5 },
+  "timing_threads": [4],
+  "allowed_paths": ["src/q4.c", "src/main.c", "tests/q4-test.c"]
+}

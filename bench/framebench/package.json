@@ -1,0 +1,7 @@
+{
+  "name": "framebench",
+  "private": true,
+  "scripts": {
+    "typecheck": "bun check --threads=2"
+  }
+}
