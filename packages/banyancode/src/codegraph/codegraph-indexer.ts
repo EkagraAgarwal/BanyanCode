@@ -2070,13 +2070,12 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
         const edgeStart = performance.now()
         // Edge resolution reports no files, so without this a long link phase reads as a
         // stuck build. The beat comes from this thread, so a blocked thread still goes quiet.
-        const onProgress = input.onProgress
-        const linkBeat = onProgress
-          ? yield* Effect.forkChild(
-              Effect.forever(
-                onProgress({ file: "", done: total, total, phase: "linking" }).pipe(Effect.andThen(Effect.sleep("5 seconds"))),
-              ),
-            )
+        // The first beat runs inline: a forked one can be interrupted before it starts when
+        // linking finishes quickly, and then the phase is never reported.
+        const beat = input.onProgress?.({ file: "", done: total, total, phase: "linking" })
+        if (beat) yield* beat
+        const linkBeat = beat
+          ? yield* Effect.forkChild(Effect.forever(Effect.sleep("5 seconds").pipe(Effect.andThen(beat))))
           : undefined
         yield* rebuildDerivedGraph(undefined, undefined, parserState, profile).pipe(
           Effect.ensuring(linkBeat ? Fiber.interrupt(linkBeat) : Effect.void),
