@@ -16,6 +16,7 @@ import {
   tamperedProtected,
   verifierEdits,
 } from "./git.js"
+import { changeLedger } from "./ledger.js"
 import { verifierPrompt } from "./prompt.js"
 import { decide, parseVerifierResult, renderMarkdown, type CheckRun, type Report } from "./report.js"
 
@@ -73,6 +74,8 @@ export const verifyCandidate = (input: VerifyInput) =>
           const context = yield* input.sessions.context(input.sessionID)
           const agent = input.config.verifier_agent ?? DEFAULT_VERIFIER_AGENT
           const model = parseModel(input.config.verifier_model)
+          const diff = yield* diffText(input.root, input.base, frozen.commit, DIFF_MAX_CHARS)
+          const ledger = changeLedger({ changedFiles: changed, diff })
           const child = yield* input.sessions.create({
             directory: worktree,
             title: `Guard ${id}`,
@@ -94,7 +97,8 @@ export const verifyCandidate = (input: VerifyInput) =>
               changedFiles: changed.map((file) => `${file.status} ${file.path}`),
               tamperedProtected: tampered,
               protectedGlobs: globs,
-              diff: yield* diffText(input.root, input.base, frozen.commit, DIFF_MAX_CHARS),
+              ledger,
+              diff,
             }),
           })
           yield* input.sessions.wait(child.id)
@@ -152,8 +156,31 @@ const runCheck = (worktree: string, check: NonNullable<Guard["checks"]>[number])
     const cwd = path.resolve(worktree, check.cwd ?? ".")
     const started = Date.now()
     const shell = process.platform === "win32" ? ["cmd", "/d", "/s", "/c", check.command] : ["sh", "-c", check.command]
-    const proc = Bun.spawn(shell, { cwd, stdout: "pipe", stderr: "pipe", env: process.env })
-    const timeout = setTimeout(() => proc.kill("SIGKILL"), (check.timeout_s ?? DEFAULT_CHECK_TIMEOUT_S) * 1000)
+    // The shell runs the check as a child, so the check needs its own process group:
+    // killing only the shell leaves the check alive, holding the output pipes open
+    // and running past its timeout.
+    const proc = Bun.spawn(shell, {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: process.env,
+      detached: process.platform !== "win32",
+    })
+    let timedOut = false
+    const timeout = setTimeout(() => {
+      if (proc.exitCode !== null) return
+      timedOut = true
+      if (process.platform === "win32") {
+        Bun.spawnSync(["taskkill", "/pid", String(proc.pid), "/t", "/f"], { stdout: "ignore", stderr: "ignore" })
+        proc.kill("SIGKILL")
+        return
+      }
+      try {
+        process.kill(-proc.pid, "SIGKILL")
+      } catch {
+        proc.kill("SIGKILL")
+      }
+    }, (check.timeout_s ?? DEFAULT_CHECK_TIMEOUT_S) * 1000)
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
@@ -166,7 +193,7 @@ const runCheck = (worktree: string, check: NonNullable<Guard["checks"]>[number])
       command: check.command,
       cwd: path.relative(worktree, cwd) || ".",
       exitCode,
-      timedOut: proc.signalCode === "SIGKILL",
+      timedOut,
       durationMs: Date.now() - started,
       outputTail: output.slice(-OUTPUT_TAIL_CHARS),
     }

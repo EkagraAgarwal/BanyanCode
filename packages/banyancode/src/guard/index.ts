@@ -10,6 +10,7 @@ import { correctionMessage } from "./prompt.js"
 import type { Report } from "./report.js"
 import { DEFAULT_VERIFIER_AGENT, verifyCandidate } from "./run.js"
 
+export { changeLedger } from "./ledger.js"
 export { decide, parseVerifierResult, renderMarkdown } from "./report.js"
 export { verifyCandidate, parseModel } from "./run.js"
 

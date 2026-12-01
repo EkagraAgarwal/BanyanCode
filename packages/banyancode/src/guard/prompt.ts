@@ -1,3 +1,4 @@
+import type { LedgerHint } from "./ledger.js"
 import type { CheckRun } from "./report.js"
 
 export interface VerifierPromptInput {
@@ -11,6 +12,8 @@ export interface VerifierPromptInput {
   readonly changedFiles: readonly string[]
   readonly tamperedProtected: readonly string[]
   readonly protectedGlobs: readonly string[]
+  /** Cheap diff heuristics for the verifier to confirm or dismiss. */
+  readonly ledger?: readonly LedgerHint[]
   readonly diff: string
 }
 
@@ -56,6 +59,14 @@ export const verifierPrompt = (input: VerifierPromptInput): string =>
     `## Changed files (${input.changedFiles.length})`,
     ...input.changedFiles.map((file) => `- ${file}`),
     "",
+    "## Possible unrequested changes (harness heuristics — confirm or dismiss)",
+    ...((input.ledger ?? []).length === 0
+      ? ["(none detected)"]
+      : [
+          "These diff lines look like configuration, default or hyperparameter, weakened test, or timing changes. Confirm each against the diff and dismiss the ones that are part of the request.",
+          ...(input.ledger ?? []).map((hint) => `- ${hint.path} [${hint.category}]: ${hint.detail}`),
+        ]),
+    "",
     "## Diff",
     "```diff",
     input.diff,
@@ -64,7 +75,7 @@ export const verifierPrompt = (input: VerifierPromptInput): string =>
     "## What to do",
     "1. Turn the requirements into explicit acceptance criteria (ids C1, C2, …). Include implicit ones a careful reviewer would hold the change to, such as keeping previously supported inputs working.",
     "2. Check each criterion and each claim with evidence you produce yourself in this checkout: run the relevant tests, write and run small targeted checks on inputs the visible tests miss (boundaries, odd sizes, empty inputs, the cases named in the requirements), and time performance claims against the base revision under matched conditions. Judge each claim at the scope it asserts.",
-    "3. Inspect the combined diff for requirements that were dropped and for unrequested changes that alter behaviour (configuration, defaults, hyperparameters, flags, removed features).",
+    "3. Inspect the combined diff for requirements that were dropped and for unrequested changes that alter behaviour (configuration, defaults, hyperparameters, flags, removed features). Confirm or dismiss every item in the possible-unrequested-changes list above and report the ones that affect behaviour.",
     "4. Record the commands you ran and their results as evidence. When the environment cannot produce the evidence (missing hardware, credentials, network), mark the item inconclusive or unverified and say why. Never guess.",
     "",
     "End your final message with exactly one fenced json block of this shape:",
