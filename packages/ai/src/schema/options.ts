@@ -358,7 +358,7 @@ export class CacheHint extends Schema.Class<CacheHint>("LLM.CacheHint")({
 // reads this and injects `CacheHint`s at the configured boundaries; the
 // per-protocol body builders then translate those hints into wire markers as
 // usual. `"auto"` is the default for agent loops — it places
-// breakpoints at the last tool definition, the first and last distinct system
+// breakpoints at the stable tool prefix, the first and last distinct system
 // parts, and the conversation tail so recent prefixes remain reusable during
 // tool loops.
 //

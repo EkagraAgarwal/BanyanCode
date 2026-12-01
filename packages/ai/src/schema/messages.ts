@@ -300,6 +300,7 @@ const toolDefinitionFields = {
   description: Schema.String,
   inputSchema: JsonSchema,
   outputSchema: Schema.optional(JsonSchema),
+  source: Schema.optional(Schema.Literal("mcp")),
   freeform: Schema.optional(Freeform),
   cache: Schema.optional(CacheHint),
   metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),

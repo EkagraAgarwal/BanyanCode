@@ -124,7 +124,12 @@ export function make(tools: readonly LanguageModelV3FunctionTool[]) {
       parts.push({
         type: "finish",
         finishReason: {
-          unified: message.stop_reason === "max_tokens" ? "length" : "stop",
+          unified:
+            message.stop_reason === "max_tokens"
+              ? "length"
+              : message.stop_reason === "refusal"
+                ? "content-filter"
+                : "stop",
           raw: message.stop_reason ?? undefined,
         },
         usage: usage.snapshot(),

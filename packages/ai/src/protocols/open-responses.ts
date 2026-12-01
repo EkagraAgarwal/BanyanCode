@@ -33,6 +33,7 @@ import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
 import { OpenAIFreeform } from "./openai-freeform.js"
+import { strictEligible } from "./utils/strict-tools.js"
 
 const ADAPTER = "open-responses"
 const NAME = "Open Responses"
@@ -399,6 +400,7 @@ const TypedEvent = Schema.StructWithRest(
       Schema.StructWithRest(
         Schema.Struct({
           id: optionalNullish(Schema.String),
+          model: optionalNullish(Schema.String),
           service_tier: optionalNull(Schema.String),
           incomplete_details: optionalNull(Schema.Struct({ reason: optionalNullish(Schema.String) })),
           output: optionalNullish(Schema.Array(StreamItem)),
@@ -446,6 +448,7 @@ export interface ParserState {
   readonly tools: ToolStream.State<string>
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
   readonly hasFunctionCall: boolean
+  readonly refused: boolean
   readonly lifecycle: Lifecycle.State
   readonly outputItems: Readonly<Record<number, string>>
   readonly message: { readonly id: string; readonly phase: MessagePhase | null | undefined } | undefined
@@ -469,7 +472,11 @@ interface ReasoningStreamItem {
 // =============================================================================
 // Request Lowering
 // =============================================================================
-export const lowerTool = Effect.fnUntraced(function* (protocolName: string, tool: ToolDefinition) {
+export const lowerTool = Effect.fnUntraced(function* (
+  protocolName: string,
+  tool: ToolDefinition,
+  strictSupported = true,
+) {
   if (tool.native !== undefined)
     return yield* ProviderShared.invalidRequest(`${protocolName} does not support provider-native tool ${tool.name}`)
   return {
@@ -477,8 +484,9 @@ export const lowerTool = Effect.fnUntraced(function* (protocolName: string, tool
     name: tool.name,
     description: tool.description,
     parameters: tool.inputSchema,
-    // The common tool definition does not currently express Responses strict-schema policy.
-    strict: false,
+    // MCP servers own their schemas, so only built-ins with a strict-compatible schema opt in. Everything else
+    // keeps best-effort function calling; enabling strict on an unsupported schema rejects the request.
+    strict: strictSupported && tool.source !== "mcp" && strictEligible(tool.inputSchema),
   }
 })
 
@@ -496,13 +504,16 @@ export const lowerTools = (
   tools: ReadonlyArray<ToolDefinition>,
   adapter: ProviderAdapter,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
+  strictSupported = true,
 ) =>
   Effect.forEach(
     tools,
     (tool): Effect.Effect<Schema.Schema.Type<typeof Tool | typeof CustomTool> | HostedTool, AIError> => {
       if (tool.native !== undefined && adapter.nativeTool) return adapter.nativeTool(tool.native)
       const definition = custom.get(tool.name)
-      return definition ? Effect.succeed(lowerCustomTool(tool, definition)) : lowerTool(adapter.name, tool)
+      return definition
+        ? Effect.succeed(lowerCustomTool(tool, definition))
+        : lowerTool(adapter.name, tool, strictSupported)
     },
   )
 
@@ -880,7 +891,10 @@ export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAd
   return {
     ...(yield* lowerConversation(projected.request, adapter)),
     ...lowerGeneration(request, options),
-    tools: projected.tools.length === 0 ? undefined : yield* lowerTools(projected.tools, adapter, custom),
+    tools:
+      projected.tools.length === 0
+        ? undefined
+        : yield* lowerTools(projected.tools, adapter, custom, request.model.compatibility?.supportsStrictMode === true),
     tool_choice:
       allowedToolChoice(options, custom) ??
       (request.toolChoice ? yield* lowerToolChoice(adapter.name, request.toolChoice, custom) : undefined),
@@ -915,7 +929,8 @@ export const mapUsage = (usage: OpenResponsesUsage | null | undefined, providerM
   })
 }
 
-const mapFinishReason = (event: Event, hasFunctionCall: boolean): FinishReason => {
+const mapFinishReason = (event: Event, hasFunctionCall: boolean, refused: boolean): FinishReason => {
+  if (refused && !hasFunctionCall) return "content-filter"
   const reason = event.response?.incomplete_details?.reason
   if (reason === undefined) {
     if (hasFunctionCall) return "tool-calls"
@@ -1407,10 +1422,19 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     }
     events.push(...pending.events)
   }
+  const refused =
+    current.refused ||
+    (event.response?.output ?? []).some(
+      (item) =>
+        Array.isArray(item.content) &&
+        item.content.some((part) => ProviderShared.isRecord(part) && part.type === "refusal"),
+    )
+  const servedModel = event.response?.model
   const lifecycle = Lifecycle.finish(current.lifecycle, events, {
     reason: {
-      normalized: mapFinishReason(event, current.hasFunctionCall),
+      normalized: mapFinishReason(event, current.hasFunctionCall, refused),
       raw: event.response?.incomplete_details?.reason,
+      ...(servedModel === undefined ? {} : { outcome: { servedModel } }),
     },
     usage: mapUsage(event.response?.usage, current.providerMetadataKey),
     providerMetadata:
@@ -1472,11 +1496,11 @@ export const step = (state: ParserState, event: NormalizedEvent) => {
     const value = event.type === "response.refusal.delta" ? event.delta : event.refusal
     if (event.item_id === undefined || typeof value !== "string")
       return ProviderShared.eventError(state.id, `${event.type} is malformed`)
-    return Effect.succeed(
+    const [next, events] =
       event.type === "response.refusal.delta"
         ? onOutputTextDelta(state, event, event.item_id)
-        : onOutputTextDone(state, { ...event, text: value }, event.item_id),
-    )
+        : onOutputTextDone(state, { ...event, text: value }, event.item_id)
+    return Effect.succeed([{ ...next, refused: true }, events] as const)
   }
   if (event.type === "response.reasoning.delta" || event.type === "response.reasoning_summary_text.delta") {
     if (event.item_id === undefined) return ProviderShared.eventError(state.id, `${event.type} is missing item_id`)
@@ -1547,6 +1571,7 @@ export const initial = (request: LLMRequest, adapter: ProviderAdapter = BASE_ADA
   name: adapter.name,
   providerMetadataKey: metadataKey(request.model),
   hasFunctionCall: false,
+  refused: false,
   tools: ToolStream.empty<string>(),
   custom: OpenAIFreeform.tools(request),
   lifecycle: Lifecycle.initial(),
