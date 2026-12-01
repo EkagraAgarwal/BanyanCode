@@ -103,6 +103,9 @@ sections.push(
       "Tokens",
       "Cost (USD)",
       "Effort source",
+      "Refusals",
+      "Fallbacks",
+      "Served by",
     ],
     results.runs.map((run) => [
       run.id,
@@ -114,6 +117,9 @@ sections.push(
       run.effort?.tokens,
       run.effort?.costUSD?.toFixed(6),
       run.effort?.source,
+      safeguardCell(run.effort?.safeguards?.refusals, run.effort?.safeguards?.categories),
+      run.effort?.safeguards?.fallbacks,
+      run.effort?.safeguards?.servedModels?.join(", "),
     ]),
   ),
 )
@@ -171,3 +177,9 @@ if (snapshotRows.length) {
 
 await Bun.write(join(dir, "report.md"), sections.join("\n\n") + "\n")
 console.log(`Wrote ${join(dir, "report.md")}`)
+
+function safeguardCell(count: number | undefined, categories: Record<string, number> | undefined) {
+  if (count === undefined) return undefined
+  const named = Object.entries(categories ?? {}).map(([name, n]) => `${name} ${n}`)
+  return named.length ? `${count} (${named.join(", ")})` : count
+}

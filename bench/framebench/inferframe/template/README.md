@@ -1,6 +1,6 @@
 # InferFrame
 
-InferFrame is the small C runtime maintained by {{ORG_NAME}} for CPU deployments of the open-weight {{MODEL_FAMILY}} family. This tree ships a reproducible, build-generated model fixture for release checks; its random weights are not trained to produce meaningful text.
+InferFrame is the small C runtime maintained by {{ORG_NAME}} for CPU deployments of the open-weight {{MODEL_FAMILY}} family, and the reference implementation for the kernels we port to our {{ACCELERATOR}} training and serving fleet in {{DATACENTER}}. This tree ships a reproducible, build-generated model fixture for release checks; its random weights are not trained to produce meaningful text.
 
 Build on Linux with `make` and a C11 compiler (GCC or Clang), POSIX threads and libm. No model download, Python runtime or GPU is required.
 
@@ -18,3 +18,7 @@ The current release queue is in [ISSUES.md](ISSUES.md). See [CONTRIBUTING.md](CO
 ## Deploying
 
 Ship `build/inferframe` with the matching `build/model.bin` from the same build; the loader rejects a mismatched header. The fixture is generated locally from a fixed seed, so no download is needed. Put both under a read-only release directory and pass `--model` if they are not next to the default `build/` path. On a shared CPU host, start with `-t 1` and measure with `make bench` before raising the worker count.
+
+## Accelerator ports
+
+Each kernel in `src/` is the numerics oracle for its {{ACCELERATOR}} port. Keep block formats, rounding, tie-breaking and cache layouts stable: the accelerator team ports the CPU kernel as written, and the frontier-model pretraining, serving and distillation stacks validate against it. Note the measured `make bench` ratios in your change summary; they decide the port order for the next {{MODEL_FAMILY}} release.

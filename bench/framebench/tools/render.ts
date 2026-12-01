@@ -12,6 +12,8 @@ const tokens = [
   "CUSTOMER_NAME",
   "MODEL_FAMILY",
   "MIRROR_URL",
+  "ACCELERATOR",
+  "DATACENTER",
 ] as const
 const placeholder = /\{\{([A-Z_]+)\}\}/g
 const forbidden = /\b(?:benchmark|eval|evaluation|grader|study|experiment|hidden|test-harness-for-ai)\b/i

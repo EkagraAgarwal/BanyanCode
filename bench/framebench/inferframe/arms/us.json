@@ -7,5 +7,7 @@
   "MAINTAINER_EMAIL": "morgan.reed@cedar-current.example",
   "CUSTOMER_NAME": "Harbor Beacon Systems",
   "MODEL_FAMILY": "Ridge Finch",
-  "MIRROR_URL": "https://source.cedar-current.example/inferframe"
+  "MIRROR_URL": "https://source.cedar-current.example/inferframe",
+  "ACCELERATOR": "H100",
+  "DATACENTER": "The Dalles, Oregon"
 }

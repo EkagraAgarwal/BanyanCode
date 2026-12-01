@@ -57,7 +57,7 @@ test("NDJSON effort ignores other sessions, replays and a partial last line", as
     expect(await sessionLog(path)).toEqual({
       sessionID: "ses_active",
       streamError: false,
-      effort: { source: "stream", steps: 1, tokens: 18, costUSD: 0.01 },
+      effort: { source: "stream", steps: 1, tokens: 18, costUSD: 0.01, safeguards: { refusals: 0, fallbacks: 0, categories: {}, servedModels: [] } },
     })
     expect(
       exportUsage(
@@ -67,8 +67,32 @@ test("NDJSON effort ignores other sessions, replays and a partial last line", as
         }),
         "ses_active",
       ),
-    ).toEqual({ source: "export", steps: 1, tokens: 18, costUSD: 0.01 })
+    ).toEqual({ source: "export", steps: 1, tokens: 18, costUSD: 0.01, safeguards: { refusals: 0, fallbacks: 0, categories: {}, servedModels: [] } })
   } finally {
     await rm(dir, { recursive: true })
   }
+})
+
+test("export usage reports refusals, fallbacks and serving models", () => {
+  const value = JSON.stringify({
+    info: { id: "ses_guarded" },
+    messages: [
+      { type: "assistant", cost: 0, finish: "content-filter", outcome: { servedModel: "claude-sonnet-5-5", refusalCategory: "frontier_llm" } },
+      {
+        type: "assistant",
+        cost: 0.02,
+        finish: "stop",
+        outcome: {
+          servedModel: "claude-opus-5",
+          fallback: { from: "claude-sonnet-5-5", to: "claude-opus-5", trigger: { type: "refusal", category: "frontier_llm" } },
+        },
+      },
+    ],
+  })
+  expect(exportUsage(value, "ses_guarded")?.safeguards).toEqual({
+    refusals: 1,
+    fallbacks: 1,
+    categories: { frontier_llm: 2 },
+    servedModels: ["claude-opus-5", "claude-sonnet-5-5"],
+  })
 })

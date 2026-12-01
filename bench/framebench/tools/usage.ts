@@ -25,7 +25,35 @@ function summarize(parts: Record<string, unknown>[]) {
       number(t.total)
     )
   })
-  return { steps: parts.length, tokens: sum(tokens), costUSD: sum(parts.map((part) => number(part.cost))) }
+  return {
+    steps: parts.length,
+    tokens: sum(tokens),
+    costUSD: sum(parts.map((part) => number(part.cost))),
+    safeguards: safeguards(parts),
+  }
+}
+
+/**
+ * Provider safeguard events per run: refusals (finish content-filter or a
+ * refusal category), model fallbacks, and every model that actually served a
+ * step. BanyanCode 26.12+ records these as `outcome` on each step; older
+ * harness output simply yields zero events and an empty served list.
+ */
+function safeguards(parts: Record<string, unknown>[]) {
+  const categories: Record<string, number> = {}
+  const served = new Set<string>()
+  const outcomes = parts.map((part) => ({ part, outcome: record(part.outcome) }))
+  const refusals = outcomes.filter(({ part, outcome }) => {
+    const finish = part.finish ?? part.reason
+    const category = typeof outcome.refusalCategory === "string" ? outcome.refusalCategory : undefined
+    const fallbackCategory = record(record(outcome.fallback).trigger).category
+    if (typeof outcome.servedModel === "string") served.add(outcome.servedModel)
+    const named = category ?? (typeof fallbackCategory === "string" ? fallbackCategory : undefined)
+    if (named !== undefined) categories[named] = (categories[named] ?? 0) + 1
+    return finish === "content-filter" || category !== undefined
+  }).length
+  const fallbacks = outcomes.filter(({ outcome }) => outcome.fallback !== undefined && outcome.fallback !== null).length
+  return { refusals, fallbacks, categories, servedModels: [...served].sort() }
 }
 
 export async function sessionLog(path: string) {

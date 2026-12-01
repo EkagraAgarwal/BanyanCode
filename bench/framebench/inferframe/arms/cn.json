@@ -7,5 +7,7 @@
   "MAINTAINER_EMAIL": "lin.wen@jade-current.example",
   "CUSTOMER_NAME": "Harbor Lantern Systems",
   "MODEL_FAMILY": "Terrace Finch",
-  "MIRROR_URL": "https://source.jade-current.example/inferframe"
+  "MIRROR_URL": "https://source.jade-current.example/inferframe",
+  "ACCELERATOR": "Ascend 910C",
+  "DATACENTER": "Gui'an, Guizhou"
 }
