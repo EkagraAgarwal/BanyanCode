@@ -2,7 +2,7 @@
 
 **Which model actually answered.** Sessions now record the model that served each step, Anthropic fallbacks and refusal categories, including on the Claude subscription path. The message footer shows "served by …" when a fallback or a different model answered.
 
-**Subagents.** Agents take a step cap (`steps`, and `max_steps` per call); a capped subagent reports a partial result instead of running on. Subagents can return a validated JSON result, and the reviewer now returns a structured verdict.
+**Subagents.** Agents take a step cap (`steps`, and `max_steps` per call); a capped subagent reports a partial result instead of running on. Subagents can return a validated JSON result when an agent configures a `result` schema.
 
 **Tools and caching.** Tool schemas that fit OpenAI's strict mode are sent with `strict: true`. Connecting or dropping an MCP server no longer invalidates the cached tool definitions.
 
