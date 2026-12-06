@@ -1,6 +1,7 @@
 import type { Agent } from "@opencode/schema/agent"
 import type { Permission } from "@opencode/schema/permission"
 import { DEFAULT_MAX_SUBAGENTS, MAX_SUBAGENTS_LIMIT } from "../config/index.js"
+import type { AgentProfile } from "./lean.js"
 import PROMPT_CODER from "./prompt/coder.txt"
 import PROMPT_EXPLORE from "./prompt/explore.txt"
 import PROMPT_ORCHESTRATOR from "./prompt/orchestrator.txt"
@@ -40,6 +41,8 @@ export interface AgentSpec {
   readonly steps?: number
   readonly result?: Agent.ResultSchema
   readonly color?: string
+  /** Prompt/tool profile; "lean" is rendered by `agents/lean.ts`. */
+  readonly profile?: AgentProfile
   readonly permissions: Permission.Ruleset
 }
 
@@ -101,6 +104,39 @@ export const clampSubagents = (value: number | undefined): number => {
   const raw = Number.isFinite(value) ? Math.trunc(value as number) : DEFAULT_MAX_SUBAGENTS_CAP
   return Math.min(MAX_SUBAGENTS_CAP, Math.max(1, raw))
 }
+
+const PROMPT_WORKER_LOCAL = [
+  "You are a lean worker for slow local models. Act only on the packet in your prompt: its paths, line ranges and excerpts are the whole task.",
+  "",
+  "- Prefer the excerpts you were given over reading anything.",
+  "- Read with offset and limit ranges, never a whole file.",
+  "- Do not search unless the packet says to.",
+  "- Make the smallest edit that meets the goal.",
+  "- Run the packet's check command if it names one.",
+  "",
+  "Finish with a short result: status, files changed, a one-paragraph summary, and the last lines of the check output.",
+].join("\n")
+
+/**
+ * Slow-local-model worker (Phase 2.1). No model: the config or the caller
+ * picks one. `deny("*")` first, then the five allows: v2 resolves permissions
+ * with `findLast`, so the allows win and no other tool schema goes inline.
+ */
+const WORKER_LOCAL: AgentSpec = {
+  id: "worker-local",
+  description:
+    "Lean worker for slow local models: does one small, fully specified edit or check from a packet of exact paths, line ranges and excerpts.",
+  mode: "subagent",
+  system: PROMPT_WORKER_LOCAL,
+  steps: 12,
+  profile: "lean",
+  permissions: [deny("*"), allow("read"), allow("edit"), allow("shell"), allow("grep"), allow("code_find")],
+}
+
+/** Built-in profile per agent. `agent.<id>.profile` in config wins over this. */
+export const builtinProfiles: ReadonlyMap<string, AgentProfile> = new Map(
+  [WORKER_LOCAL].flatMap((spec) => (spec.profile === undefined ? [] : [[spec.id, spec.profile] as const])),
+)
 
 /**
  * The BanyanCode agent set. Existing v2 agents (`build`, `plan`, `explore`,
@@ -177,6 +213,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         ...allows(MESH_TOOLS),
       ],
     },
+    WORKER_LOCAL,
     {
       id: "scout",
       description: "Fast reconnaissance agent. Single shot, return within 3 tool calls. Read-only exploration.",

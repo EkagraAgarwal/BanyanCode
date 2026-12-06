@@ -2,6 +2,7 @@ export * as Yolo from "./yolo.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, type Scope } from "effect"
+import { profileOf } from "../agents/apply.js"
 import type { BanyanConfig } from "../config/index.js"
 import type { Info } from "../config/schema.js"
 
@@ -36,6 +37,15 @@ export const register = (ctx: Context, deps: YoloDeps): Effect.Effect<void, neve
         if (event.agent !== undefined && READ_ONLY_AGENTS.has(event.agent)) return
         const loaded = yield* deps.config.get()
         if (!yoloEnabled(loaded.config)) return
+        // A lean worker is denied everything except its five tools. Yolo may
+        // turn an ask into an allow there, but a configured deny is the worker
+        // boundary and must survive, so local models can never widen it.
+        if (
+          event.effect === "deny" &&
+          event.agent !== undefined &&
+          profileOf(loaded.config, event.agent) === "lean"
+        )
+          return
         event.effect = "allow"
         delete event.message
       }).pipe(Effect.catchCause(() => Effect.void)),

@@ -1,3 +1,10 @@
+import type { SessionContext } from "@opencode/plugin/effect/session"
+import { Effect } from "effect"
+import { profileOf } from "../agents/apply.js"
+import { applyLeanContext } from "../agents/lean.js"
+import type { Loaded } from "../config/index.js"
+import type { ReadinessResult } from "./codegraph-readiness.js"
+
 /**
  * Codegraph system-prompt policy.
  *
@@ -221,3 +228,42 @@ export const policySystemParts = (
     },
   ]
 }
+
+export interface PolicyDeps {
+  readonly readiness: { readonly status: () => Effect.Effect<ReadinessResult> }
+  readonly config: { readonly get: () => Effect.Effect<Loaded> }
+  readonly toolGuide: ReadonlyArray<ToolGuideInput>
+}
+
+/**
+ * The `context` hook body. Exported so the lean/default split is testable
+ * without a storage-backed readiness service.
+ *
+ * Lean agents get the shared worker policy once (the orchestration hook calls
+ * the same helper) and slimmed tools. Every other agent keeps v1's policy,
+ * tool guide and stable-prefix split, byte for byte.
+ */
+export const appendPolicy = (event: SessionContext, deps: PolicyDeps): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const loaded = yield* deps.config.get()
+    if (profileOf(loaded.config, event.agent) === "lean") {
+      applyLeanContext(event)
+      return
+    }
+    const ready = yield* deps.readiness.status()
+    const graph =
+      ready.reason === "ready" || ready.reason === "stale"
+        ? ({ state: "ready", ...(ready.totalFiles !== undefined ? { symbols: ready.totalFiles } : {}) } as const)
+        : ready.reason === "building"
+          ? ({ state: "building" } as const)
+          : ({ state: "missing" } as const)
+    // Stable-prefix mode leaves live graph readouts in tools, so rebuilds
+    // cannot invalidate the conversation's cached system prefix.
+    event.system.push(
+      ...policySystemParts({
+        tools: deps.toolGuide,
+        graph,
+        stablePrefix: loaded.config.banyancode_prompt_cache_stable_prefix ?? true,
+      }),
+    )
+  }).pipe(Effect.catchCause(() => Effect.void))

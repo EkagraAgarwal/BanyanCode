@@ -104,6 +104,10 @@ const agentFields = {
   // Escape hatch: explicit variant id, wins over `thinking`.
   variant: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
   permission: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  // Prompt/tool profile. "lean" swaps the plugin's orchestration and
+  // repository-intelligence blocks for one short worker policy and trims the
+  // read/edit/shell/grep/code_find schemas, for slow local models.
+  profile: Schema.optional(Schema.Literals(["default", "lean"])),
   options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(50_000))),
   steps: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),

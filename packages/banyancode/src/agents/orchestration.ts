@@ -2,6 +2,8 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, type Scope } from "effect"
 import type { Loaded } from "../config/index.js"
 import { DEFAULT_MAX_SUBAGENTS, MAX_SUBAGENTS_LIMIT } from "../config/schema.js"
+import { profileOf } from "./apply.js"
+import { applyLeanContext } from "./lean.js"
 
 /**
  * v1 orchestration system block
@@ -123,6 +125,12 @@ export const register = (
     .hook("context", (event) =>
       Effect.gen(function* () {
         const loaded = yield* deps.config.get()
+        // Lean agents get the single worker policy instead of this block; the
+        // codegraph hook pushes the same policy once, so check before pushing.
+        if (profileOf(loaded.config, event.agent) === "lean") {
+          applyLeanContext(event)
+          return
+        }
         event.system.push({
           type: "text",
           text: orchestrationText(clampMaxSubagents(loaded.config.banyancode_max_subagents)),
