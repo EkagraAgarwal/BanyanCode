@@ -58,7 +58,7 @@ Findings:
 | Stock `coder` on Qwen4 | about 12.5K | about 10.5 min | today |
 | Phase 1 (config only) | about 4.5K | about 4 min | the hooks, env block and AGENTS.md stay |
 | Phase 2 (plugin) | ≤ 1.5K + brief | about 2–2.5 min | lean profile, slim tools |
-| Phase 2 + prefix reuse | brief only | about 1 min | only if Phase 0.1 passes |
+| Phase 2 + prefix reuse | brief only | about 1 min | Phase 0.1 passed: even the stock prefix is reused |
 
 A worker brief should be ≤ 1,500 tokens, and its answer ≤ 300 tokens (about 40 s of writing).
 
@@ -99,8 +99,24 @@ Prefer plugin changes. Core patches come last and only where measurement shows t
   agent, directory and day, but a different task, reuse the cached system prompt and tools?
 - **Method:** two back-to-back `explore` root runs with the title agent disabled. Read `prompt eval … tokens` for the
   second run.
-- **Result:** _see "Phase 0.1 result" below._
-- **Decides:** whether Phase 2.8 (prefix warm-up and stable ordering) is worth building.
+- **Result (2026-12-06): it passes.** Setup: two root `explore` runs, back to back, title agent disabled,
+  different tasks.
+
+  | Run | Prompt read | Time | Whole run |
+  | --- | --- | --- | --- |
+  | 1 (cold) | 11,967 tokens | 665 s | 16 min |
+  | 2 | 22 tokens | 5 s | 85 s |
+
+  llama-server restored the shared system-plus-tools prefix from its prompt cache (`--cache-ram`, default 8 GiB host
+  memory, plus `--ctx-checkpoints 16`). Small follow-up chunks still cost 5-15 s each, because of per-request
+  overhead on this CPU.
+- **Consequences:**
+  - A byte-stable worker prefix is worth more than a tiny one. Every worker task after the first pays only for its
+    brief.
+  - 2.8 (warm-up) drops in priority. It only helps after the cache is evicted, or after a server restart.
+  - 3.2 (stable-first ordering) rises in priority. The date in the env block changes daily and breaks the cached
+    prefix.
+  - Keep one prefix per worker agent. Watch `--cache-ram` against the VPS's RAM headroom.
 
 0.2 **llama-server behavior:**
 - Does it send response headers before prefill ends? `headerTimeout` defaults to 300 s, which is about 6K tokens.
