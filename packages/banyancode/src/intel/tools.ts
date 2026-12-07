@@ -7,7 +7,16 @@ import type { CodeFindGraph } from "./code-find.js"
 import { computeCodeFind, computeImpactEdges, renderCodeFind } from "./code-find.js"
 import type { CodegraphPort } from "./codegraph-port.js"
 import { makeEditPlanner } from "./edit-planner.js"
-import { formatArchitecturalSlice, formatNodesList, formatOwnership, formatRepositoryContext } from "./format.js"
+import {
+  buildFilePathMap,
+  formatArchitecturalSlice,
+  formatNodesList,
+  formatOutline,
+  formatOwnership,
+  formatRepositoryContext,
+  repoRelativePath,
+  type FilePathMap,
+} from "./format.js"
 import { computeOutline, computeRepoFiles } from "./outline.js"
 import { computePreflight } from "./preflight.js"
 import { resolveFileByPath, resolveGraphTarget } from "./resolve.js"
@@ -20,6 +29,7 @@ import {
   CODE_FIND_INTENTS,
   CodeFindOutput,
   EditPlanSchema,
+  ExcerptOutput,
   GraphMetaSchema,
   GraphNodeSchema,
   OutlineSchema,
@@ -96,6 +106,11 @@ const withMeta = (meta: GraphMeta | undefined) =>
       }
     : {}
 
+// Graph rows store an absolute path and refer to files by UUID; model-facing
+// text must use the repo-relative path an edit will see.
+const filePathMap = (deps: ToolDeps, meta: GraphMeta | undefined): Effect.Effect<FilePathMap> =>
+  deps.port.listFiles().pipe(Effect.map((files) => buildFilePathMap(files, meta?.indexedRoot)))
+
 const NodeSchema = GraphNodeSchema
 
 // ── code_find ───────────────────────────────────────────────────────────────
@@ -132,6 +147,7 @@ const RepoOp = Schema.Literals([
   "structural",
   "outline",
   "files",
+  "excerpt",
 ])
 
 const StructuralKind = Schema.Literals(["recursive", "async", "http_routes"])
@@ -139,7 +155,7 @@ const StructuralKind = Schema.Literals(["recursive", "async", "http_routes"])
 export const RepoToolInput = Schema.Struct({
   op: RepoOp.annotate({
     description:
-      "query semantic search; explain architecture of a symbol; impact of a file path (path) or graph target (target/nodeID); trace dependencies; tests; relationships; ownership; slice; structural queries (kind=recursive|async|http_routes); outline a file (path); files glob (pattern).",
+      "query semantic search; explain architecture of a symbol; impact of a file path (path) or graph target (target/nodeID); trace dependencies; tests; relationships; ownership; slice; structural queries (kind=recursive|async|http_routes); outline a file (path); files glob (pattern); excerpt source + callers for work packets (targets, budget_tokens, callers).",
   }),
   query: optionalString.annotate({ description: "Free-text query (query)." }),
   symbol: optionalString.annotate({ description: "Symbol name (explain, trace, tests, slice)." }),
@@ -148,6 +164,16 @@ export const RepoToolInput = Schema.Struct({
   }),
   nodeID: optionalString.annotate({ description: "Graph node ID (impact, relationships)." }),
   target: optionalString.annotate({ description: "Symbol name or node ID (impact graph form)." }),
+  targets: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "Excerpt targets (1-20): symbol name, qualified name, path, or path:start-end (excerpt).",
+  }),
+  budget_tokens: optionalNumber.annotate({
+    description: "Excerpt token budget, chars/4. Defaults to 1500; max 8000 (excerpt).",
+  }),
+  callers: optionalBoolean.annotate({
+    description: "Include up to 5 caller lines per excerpt target. Defaults to true (excerpt).",
+  }),
   kind: Schema.optional(StructuralKind).annotate({ description: "Structural query kind (structural)." }),
   pattern: optionalString.annotate({ description: "Glob over indexed paths, e.g. 'src/**/*.ts' (files)." }),
   language: optionalString.annotate({ description: "Language filter (structural)." }),
@@ -178,6 +204,7 @@ const RepoOutput = Schema.Struct({
   dependents: Schema.optional(Schema.Array(NodeSchema)),
   transitive: Schema.optional(Schema.Array(NodeSchema)),
   outline: Schema.optional(OutlineSchema),
+  excerpt: Schema.optional(ExcerptOutput),
   files: Schema.optional(Schema.Array(RepoFileSchema)),
   total: Schema.optional(Schema.Number),
   truncated: Schema.optional(Schema.Boolean),
@@ -231,19 +258,6 @@ const riskBlock = (risks: ReadonlyArray<{ severity: string; kind: string; messag
     ? risks.map((risk) => `- [${risk.severity.toUpperCase()}] ${risk.kind}: ${risk.message}`).join("\n")
     : "none."
 
-const renderOutline = (outline: typeof OutlineSchema.Type): string => {
-  const lines = [
-    outline.header,
-    `path=${outline.path}${outline.language ? ` language=${outline.language}` : ""}`,
-    `symbols (${outline.symbols.length}${outline.truncated ? ", truncated" : ""}):`,
-    ...outline.symbols.map(
-      (symbol) =>
-        `  ${symbol.kind} ${symbol.name} (${symbol.startLine}-${symbol.endLine})${symbol.signature ? ` ${symbol.signature}` : ""}`,
-    ),
-  ]
-  return lines.join("\n")
-}
-
 const renderFiles = (output: { files: ReadonlyArray<{ path: string; language?: string }>; total: number; truncated: boolean }, pattern: string): string =>
   [
     `pattern="${pattern}" files=${output.files.length}${output.truncated ? ` (of ${output.total})` : ""}`,
@@ -282,7 +296,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
   const repo: Tool.Info<typeof RepoToolInput, typeof RepoOutput> = {
     name: NAMES.repo,
     description:
-      "Repository intelligence over the indexed graph. op=query (semantic entry point), explain (architecture slice), impact (file path or graph target), trace, tests, relationships, ownership, slice, structural (kind=recursive|async|http_routes), outline (one file's symbols + caller/import summary), files (glob over indexed paths). Read-only.",
+      "Repository intelligence over the indexed graph. op=query (semantic entry point), explain (architecture slice), impact (file path or graph target), trace, tests, relationships, ownership, slice, structural (kind=recursive|async|http_routes), outline (one file's symbols + caller/import summary), files (glob over indexed paths), excerpt (source + callers for work packets). Read-only.",
     input: RepoToolInput,
     output: RepoOutput,
     options: { permission: NAMES.repo },
@@ -290,7 +304,14 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
       Effect.gen(function* () {
         const op = input.op
         const resource =
-          input.query ?? input.symbol ?? input.path ?? input.nodeID ?? input.target ?? input.pattern ?? op
+          input.query ??
+          input.symbol ??
+          input.path ??
+          input.nodeID ??
+          input.target ??
+          input.pattern ??
+          input.targets?.join(", ") ??
+          op
         yield* permission(deps, { action: NAMES.repo, resources: [resource], metadata: input, context })
 
         const finish = (output: RepoOutputType, content: string) => ({ output, content })
@@ -305,6 +326,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
               ...(ws ? { workspace: ws } : {}),
             })
             const meta = yield* deps.port.meta()
+            const pathByID = yield* filePathMap(deps, meta)
             const stale = isStale(meta ? { graphBuiltAt: meta.graphBuiltAt, graphCoverage: meta.graphCoverage } : undefined)
             const perFile = yield* countStaleFilesFor(deps.port, [
               ...result.files.map((file) => file.id),
@@ -320,7 +342,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
                 : {}),
               ...withMeta(meta),
             }
-            return finish({ op, context: output }, formatRepositoryContext(result))
+            return finish({ op, context: output }, formatRepositoryContext(result, pathByID))
           }
           case "explain": {
             if (!input.symbol) return yield* new Tool.Error({ message: "repo op=explain requires symbol" })
@@ -330,6 +352,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
               ...(ws ? { workspace: ws } : {}),
             })
             const meta = yield* deps.port.meta()
+            const pathByID = yield* filePathMap(deps, meta)
             const stale = isStale(meta ? { graphBuiltAt: meta.graphBuiltAt, graphCoverage: meta.graphCoverage } : undefined)
             const perFile = yield* countStaleFilesFor(deps.port, [
               ...result.entrypoints.map((node) => node.fileID),
@@ -345,7 +368,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
               ...(message ? { diagnostics: [...(result.diagnostics ?? []), { kind: "stale-graph", message }] } : {}),
               ...withMeta(meta),
             }
-            return finish({ op, slice: output }, formatArchitecturalSlice(output))
+            return finish({ op, slice: output }, formatArchitecturalSlice(output, pathByID))
           }
           case "impact": {
             // `path` keeps the architectural slice; `target`/`nodeID` keeps
@@ -357,6 +380,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
                 ...(input.depth === undefined ? {} : { maxDepth: input.depth }),
                 ...(input.limit === undefined ? {} : { limit: input.limit }),
               })
+              const pathByID = yield* filePathMap(deps, yield* deps.port.meta())
               return finish(
                 {
                   op,
@@ -367,7 +391,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
                   ...(result.resolutionDerivation ? { resolutionDerivation: result.resolutionDerivation } : {}),
                   ...(result.meta ? { meta: result.meta } : {}),
                 },
-                `${formatNodesList(result.dependents, "Direct dependents")}\n${formatNodesList(result.transitive, "Transitive dependents")}`,
+                `${formatNodesList(result.dependents, "Direct dependents", pathByID)}\n${formatNodesList(result.transitive, "Transitive dependents", pathByID)}`,
               )
             }
             if (!input.path) return yield* new Tool.Error({ message: "repo op=impact requires path or target" })
@@ -377,7 +401,8 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
               ...(ws ? { workspace: ws } : {}),
             })
             const meta = yield* deps.port.meta()
-            return finish({ op, slice: result, ...withMeta(meta) }, formatArchitecturalSlice(result))
+            const pathByID = yield* filePathMap(deps, meta)
+            return finish({ op, slice: result, ...withMeta(meta) }, formatArchitecturalSlice(result, pathByID))
           }
           case "trace": {
             if (!input.symbol) return yield* new Tool.Error({ message: "repo op=trace requires symbol" })
@@ -389,12 +414,14 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
               ...(ws ? { workspace: ws } : {}),
             })
             const meta = yield* deps.port.meta()
-            return finish({ op, slice: result, ...withMeta(meta) }, formatArchitecturalSlice(result))
+            const pathByID = yield* filePathMap(deps, meta)
+            return finish({ op, slice: result, ...withMeta(meta) }, formatArchitecturalSlice(result, pathByID))
           }
           case "tests": {
             if (!input.symbol) return yield* new Tool.Error({ message: "repo op=tests requires symbol" })
             const resolution = yield* resolveGraphTarget(deps.port, { target: input.symbol })
             const meta = yield* deps.port.meta()
+            const pathByID = yield* filePathMap(deps, meta)
             const result = yield* deps.intel.tests({
               symbol: input.symbol,
               ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -402,7 +429,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
             if (resolution._tag === "Miss") {
               return finish(
                 { op, tests: [], testsDetailed: [], notFound: true, ...withMeta(meta) },
-                formatNodesList([], "Tests"),
+                formatNodesList([], "Tests", pathByID),
               )
             }
             const testsDetailed = result.tests
@@ -416,7 +443,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
                 notFound: result.notFound && testsDetailed.length === 0,
                 ...withMeta(meta),
               },
-              formatNodesList(testsDetailed.map((entry) => entry.node), "Tests"),
+              formatNodesList(testsDetailed.map((entry) => entry.node), "Tests", pathByID),
             )
           }
           case "relationships": {
@@ -428,7 +455,8 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
               ...(input.path ? { path: input.path } : {}),
               ...(input.depth === undefined ? {} : { depth: input.depth }),
             })
-            return finish({ op, nodes: [...nodes] }, formatNodesList(nodes, "Related nodes"))
+            const pathByID = yield* filePathMap(deps, yield* deps.port.meta())
+            return finish({ op, nodes: [...nodes] }, formatNodesList(nodes, "Related nodes", pathByID))
           }
           case "ownership": {
             if (!input.path) return yield* new Tool.Error({ message: "repo op=ownership requires path" })
@@ -442,7 +470,8 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
             if (!input.symbol) return yield* new Tool.Error({ message: "repo op=slice requires symbol" })
             const result = yield* deps.intel.explain({ symbol: input.symbol })
             const meta = yield* deps.port.meta()
-            return finish({ op, slice: result, ...withMeta(meta) }, formatArchitecturalSlice(result))
+            const pathByID = yield* filePathMap(deps, meta)
+            return finish({ op, slice: result, ...withMeta(meta) }, formatArchitecturalSlice(result, pathByID))
           }
           case "structural": {
             if (!input.kind) return yield* new Tool.Error({ message: "repo op=structural requires kind" })
@@ -459,7 +488,8 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
                   ? yield* structural.findAsyncFunctions(filter)
                   : yield* structural.findHTTPRoutes(filter)
             const limited = input.limit === undefined ? nodes : nodes.slice(0, input.limit)
-            return finish({ op, nodes: [...limited] }, formatNodesList(limited, "Structural results"))
+            const pathByID = yield* filePathMap(deps, yield* deps.port.meta())
+            return finish({ op, nodes: [...limited] }, formatNodesList(limited, "Structural results", pathByID))
           }
           case "outline": {
             if (!input.path) return yield* new Tool.Error({ message: "repo op=outline requires path" })
@@ -468,7 +498,21 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
               ...(input.limit === undefined ? {} : { limit: input.limit }),
             })
             if (!outline) return yield* new Tool.Error({ message: `repo op=outline: ${input.path} is not indexed` })
-            return finish({ op, outline }, renderOutline(outline))
+            const meta = yield* deps.port.meta()
+            const pathByID = yield* filePathMap(deps, meta)
+            const displayPath = pathByID.get(outline.fileID) ?? repoRelativePath(outline.path, meta?.indexedRoot)
+            return finish({ op, outline }, formatOutline(outline, displayPath))
+          }
+          case "excerpt": {
+            if (!input.targets || input.targets.length === 0) {
+              return yield* new Tool.Error({ message: "repo op=excerpt requires targets" })
+            }
+            const result = yield* deps.intel.excerpt({
+              targets: input.targets,
+              ...(input.budget_tokens === undefined ? {} : { budget_tokens: input.budget_tokens }),
+              ...(input.callers === undefined ? {} : { callers: input.callers }),
+            })
+            return finish({ op, excerpt: result.output }, result.content)
           }
           case "files": {
             if (!input.pattern) return yield* new Tool.Error({ message: "repo op=files requires pattern" })

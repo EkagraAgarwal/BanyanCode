@@ -198,6 +198,87 @@ describe("MCP code tools", () => {
     }
   })
 
+  test("banyan_repo advertises excerpt and forwards the token budget without the code clamp", async () => {
+    const r = await rig({ outputMaxChars: 20_000 })
+    rigs.push(r)
+    const tools = await r.client.listTools()
+    const repo = tools.tools.find((tool) => tool.name === "banyan_repo")
+    const properties = (repo?.inputSchema as { properties?: { op?: { enum?: string[] } } } | undefined)?.properties
+    expect(properties?.op?.enum).toContain("excerpt")
+
+    const code = "const line = 1\n".repeat(200)
+    r.rpc.on("banyancode.intel.excerpt", () => ({
+      targets: [
+        {
+          target: "Foo",
+          resolved: true,
+          path: "src/a.ts",
+          startLine: 1,
+          endLine: 200,
+          kind: "function",
+          name: "Foo",
+          code,
+          source: "disk",
+          truncated: false,
+          callers: [],
+          candidates: [],
+        },
+      ],
+      budgetTokens: 1500,
+      usedTokens: 700,
+      truncated: false,
+    }))
+    const response = await r.client.callTool({
+      name: "banyan_repo",
+      arguments: { op: "excerpt", targets: ["Foo"], budget_tokens: 800 },
+    })
+    expect(response.isError).toBeFalsy()
+    expect(r.rpc.calls.at(-1)).toEqual({
+      rpcID: "banyancode.intel",
+      method: "excerpt",
+      input: { targets: ["Foo"], budget_tokens: 800 },
+    })
+    const body = structured(response)
+    expect(body["truncated"]).toBe(false)
+    const result = body["result"] as { targets: Array<{ code: string }> }
+    expect(result.targets[0]!.code.length).toBeGreaterThan(600)
+  })
+
+  test("banyan_repo excerpt still respects output_max_chars", async () => {
+    const r = await rig({ outputMaxChars: 1_200 })
+    rigs.push(r)
+    const code = "const line = 1\n".repeat(200)
+    r.rpc.on("banyancode.intel.excerpt", () => ({
+      targets: [
+        {
+          target: "Foo",
+          resolved: true,
+          path: "src/a.ts",
+          startLine: 1,
+          endLine: 200,
+          kind: "function",
+          name: "Foo",
+          code,
+          source: "disk",
+          truncated: false,
+          callers: [],
+          candidates: [],
+        },
+      ],
+      budgetTokens: 1500,
+      usedTokens: 700,
+      truncated: false,
+    }))
+    const response = await r.client.callTool({
+      name: "banyan_repo",
+      arguments: { op: "excerpt", targets: ["Foo"], budget_tokens: 800 },
+    })
+    expect(response.isError).toBeFalsy()
+    const body = structured(response)
+    expect(body["truncated"]).toBe(true)
+    expect(text(response).length).toBeLessThanOrEqual(2_400)
+  })
+
   test("banyan_change_check defaults preflight action to modify and forwards blast radius depth", async () => {
     const r = await rig()
     rigs.push(r)
