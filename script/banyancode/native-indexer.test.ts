@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { discoverCargo, withCargoOnPath } from "../../packages/cli/script/native-indexer"
+import { cargoEnv, discoverCargo, withCargoOnPath } from "../../packages/cli/script/native-indexer"
 
 const absent = () => false
 
@@ -99,5 +99,22 @@ describe("cargo PATH", () => {
 
   test("adds nothing when cargo is already on PATH", () => {
     expect(withCargoOnPath({ command: "cargo", origin: "PATH" }, { PATH: path.join("usr", "bin") })).toEqual({})
+  })
+})
+
+describe("cargo child environment", () => {
+  // Bun's `$.env()` replaces the environment, so the child env must carry
+  // everything: with only the override, CI's `cargo zigbuild` lost PATH and
+  // failed with "Failed to find zig" (26.12.1 release build).
+  test("keeps the whole environment when cargo is already on PATH", () => {
+    const base = { PATH: path.join("usr", "bin"), ZIG_HOME: path.join("opt", "zig"), HOME: path.join("home", "ci") }
+    expect(cargoEnv({ command: "cargo", origin: "PATH" }, base)).toEqual(base)
+  })
+
+  test("keeps the whole environment and prepends a discovered cargo directory", () => {
+    const base = { PATH: path.join("usr", "bin"), ZIG_HOME: path.join("opt", "zig") }
+    const env = cargoEnv({ command: path.join("opt", "rust", "cargo"), origin: "rustup", bin: path.join("opt", "rust") }, base)
+    expect(env.ZIG_HOME).toBe(base.ZIG_HOME)
+    expect(env.PATH).toBe(`${path.join("opt", "rust")}${path.delimiter}${path.join("usr", "bin")}`)
   })
 })
