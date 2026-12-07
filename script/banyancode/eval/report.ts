@@ -46,6 +46,10 @@ export type Summary = {
   medianTokens: number
   medianSteps: number
   medianMs: number
+  /** Runs that stayed within their task's max_steps (all runs when a task sets none). */
+  inBudget: number
+  /** Median fresh (non-cached) input tokens: the cost that grows with prompt size and steps. */
+  medianFreshInput: number
 }
 
 export type Meta = {
@@ -70,6 +74,8 @@ export function summarize(arm: ArmResult): Summary {
     medianTokens: median(tokens),
     medianSteps: median(runs.map((run) => run.steps)),
     medianMs: median(runs.map((run) => run.durationMs)),
+    inBudget: runs.filter((run) => run.maxSteps === null || run.steps <= run.maxSteps).length,
+    medianFreshInput: median(runs.map((run) => run.tokens.input ?? 0)),
   }
 }
 
@@ -82,7 +88,7 @@ export function formatTable(arms: readonly ArmResult[], meta: Meta): string {
   for (const arm of arms) {
     const summary = summarize(arm)
     lines.push(
-      `arm ${arm.name}  pass@1 ${summary.passed}/${summary.runs} (${(summary.passAt1 * 100).toFixed(1)}%)  median tokens ${grouped(summary.medianTokens)}  median ${(summary.medianMs / 1000).toFixed(1)}s`,
+      `arm ${arm.name}  pass@1 ${summary.passed}/${summary.runs} (${(summary.passAt1 * 100).toFixed(1)}%)  in budget ${summary.inBudget}/${summary.runs}  median steps ${summary.medianSteps}  median fresh input ${grouped(summary.medianFreshInput)}  median tokens ${grouped(summary.medianTokens)}  median ${(summary.medianMs / 1000).toFixed(1)}s`,
       `${pad("TASK", width)} ${pad("PASS", 6)} ${pad("STEPS", 6)} ${pad("TOKENS", 8)} ${pad("SEC", 7)} TOOLS`,
     )
     for (const task of arm.tasks) {

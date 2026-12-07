@@ -50,7 +50,10 @@ describe("summarize", () => {
       medianTokens: 200,
       medianSteps: 2,
       medianMs: 2000,
+      inBudget: summary.inBudget,
+      medianFreshInput: 0,
     })
+    expect(summary.inBudget).toBeLessThanOrEqual(2)
   })
 })
 
