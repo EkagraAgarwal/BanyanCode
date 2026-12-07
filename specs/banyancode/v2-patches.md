@@ -333,7 +333,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/src/tool/plugin/subagent.ts` | hook | max_steps input, partial output and experimental.subagent.start/stop hooks | — |
 | `packages/schema/src/agent.ts` | hook | Agent.ResultSchema and experimental.result | — |
 | `packages/schema/src/session-metadata.ts` | hook | subagent metadata keys for step caps and structured results | — |
-| `packages/ai/src/cache-policy.ts` | fix | auto cache policy marks the last stable built-in tool and orders MCP tools after it, so MCP inventory changes keep the cached tool prefix | — |
+| `packages/ai/src/cache-policy.ts` | fix | auto cache policy marks the last stable built-in tool and orders MCP tools after it, so MCP inventory changes keep the cached tool prefix; the last system breakpoint skips parts marked `metadata.system.volatility: "dynamic"` so the date/environment tail cannot move it | — |
 | `packages/ai/src/protocols/anthropic-messages.ts` | hook | parses the served `model`, `fallback` content blocks, sticky-routing `usage.iterations` and refusal categories into the step outcome; opt-in strict tools | — |
 | `packages/ai/src/protocols/open-responses.ts` | hook | served model and refusal parts into the step outcome; `strict: true` only for strict-eligible, non-MCP tools | — |
 | `packages/ai/src/protocols/openai-chat.ts` | hook | served model and refusal mapping into the step outcome | — |

@@ -140,6 +140,24 @@ describe("banyancode_tool_search_defer (v1 port)", () => {
     expect(plan.toolSearchDeferred).toEqual(["repository_query", "preflight"])
   })
 
+  test("graph entry points and delegation never defer", () => {
+    const names = ["repo", "code_find", "change_check", "subagent", "shared_memory"]
+    const plan = planBody({
+      config: config({ banyancode_tool_search_defer: true }),
+      providerID: "openai",
+      modelID: "gpt-6",
+      chatgpt: false,
+      sessionID: "ses_abc",
+      body: { tools: names.map((name) => ({ type: "function", name, parameters: {} })) },
+    })
+    const wire = plan.body.tools as { type: string; name?: string; defer_loading?: boolean }[]
+    for (const name of ["repo", "code_find", "change_check", "subagent"])
+      expect(wire.find((tool) => tool.name === name)!.defer_loading).toBeUndefined()
+    // Everything else still defers, so the eager list is the only reason these stay inline.
+    expect(wire.find((tool) => tool.name === "shared_memory")!.defer_loading).toBe(true)
+    expect(plan.toolSearchDeferred).toEqual(["shared_memory"])
+  })
+
   test("provider and model gates stay closed off-openai and pre-5.4", () => {
     const anthropic = planBody({
       config: config({ banyancode_tool_search_defer: true }),

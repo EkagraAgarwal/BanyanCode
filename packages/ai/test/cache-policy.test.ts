@@ -97,6 +97,77 @@ describe("applyCachePolicy", () => {
     }),
   )
 
+  it.effect("'auto' keeps the last system breakpoint on the last static part behind a volatile tail", () =>
+    Effect.gen(function* () {
+      const volatile = { system: { volatility: "dynamic" } }
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: anthropicModel,
+          system: [
+            { type: "text", text: "Base agent" },
+            { type: "text", text: "Graph state: ready", metadata: volatile },
+            { type: "text", text: "Project instructions" },
+            { type: "text", text: "Date: 2026-12-07", metadata: volatile },
+          ],
+          tools: [{ name: "t1", description: "t1", inputSchema: { type: "object", properties: {} } }],
+          messages: [Message.user("first user"), Message.assistant("assistant reply"), Message.user("latest user")],
+        }),
+      )
+
+      // The date and the graph readout move between turns, so the breakpoint stops at the last static
+      // part instead of following them; tools and the conversation tail keep their placements.
+      expect(prepared.body).toMatchObject({
+        tools: [{ name: "t1", cache_control: { type: "ephemeral" } }],
+        system: [
+          { type: "text", text: "Base agent", cache_control: { type: "ephemeral" } },
+          { type: "text", text: "Graph state: ready", cache_control: undefined },
+          { type: "text", text: "Project instructions", cache_control: { type: "ephemeral" } },
+          { type: "text", text: "Date: 2026-12-07", cache_control: undefined },
+        ],
+        messages: [
+          { role: "user", content: [{ type: "text", text: "first user" }] },
+          { role: "assistant", content: [{ type: "text", text: "assistant reply" }] },
+          { role: "user", content: [{ type: "text", text: "latest user", cache_control: { type: "ephemeral" } }] },
+        ],
+      })
+    }),
+  )
+
+  it.effect("'auto' reads only metadata.system.volatility, so other part metadata stays static", () =>
+    Effect.gen(function* () {
+      const request = ai.request({
+        model: anthropicModel,
+        system: [
+          { type: "text", text: "Base agent" },
+          { type: "text", text: "Project instructions" },
+          { type: "text", text: "Lean policy", metadata: { banyancode: { source: "lean" } } },
+        ],
+        messages: [Message.user("hi")],
+      })
+
+      const prepared = applyCachePolicy(request)
+      expect(prepared.system.map((part) => part.cache !== undefined)).toEqual([true, false, true])
+    }),
+  )
+
+  it.effect("'auto' keeps the last part when every part after part 0 is volatile", () =>
+    Effect.gen(function* () {
+      const volatile = { system: { volatility: "dynamic" } }
+      const request = ai.request({
+        model: anthropicModel,
+        system: [
+          { type: "text", text: "Base agent" },
+          { type: "text", text: "Graph state: ready", metadata: volatile },
+          { type: "text", text: "Date: 2026-12-07", metadata: volatile },
+        ],
+        messages: [Message.user("hi")],
+      })
+
+      const prepared = applyCachePolicy(request)
+      expect(prepared.system.map((part) => part.cache !== undefined)).toEqual([true, false, true])
+    }),
+  )
+
   it.effect("'auto' keeps a reusable Anthropic tool breakpoint when MCP definitions change", () =>
     Effect.gen(function* () {
       const inputSchema = { type: "object", properties: {} }
