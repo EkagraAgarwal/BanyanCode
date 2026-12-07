@@ -1747,22 +1747,38 @@ export class TaskEngine {
 
   private async allocateWorktree(requested: string): Promise<TaskWorktree> {
     const projects = await this.port.projects()
-    const project =
+    const rootProject =
       projects.find((item) => samePath(item.canonical, this.root)) ??
       (projects.length === 1 ? projects[0] : undefined)
-    if (project === undefined) {
-      throw new Error(
-        `worktree isolation needs a registered project for ${this.root}; open the project once (or pass worktree: "shared")`,
-      )
-    }
+
     // A concrete path runs the session there without creating or deleting a
     // checkout; only worktree: "new" allocates one.
     if (requested !== "new") {
       const directory = path.resolve(this.root, requested)
+      // The deepest project that is the directory or one of its ancestors owns
+      // the task; fall back to the server-root/sole project as before.
+      const project =
+        projects
+          .filter((item) => pathContains(item.canonical, directory))
+          .sort((a, b) => pathKey(b.canonical).length - pathKey(a.canonical).length)[0] ?? rootProject
+      if (project === undefined) {
+        throw new Error(
+          `worktree isolation needs a registered project for ${directory}; open that folder once in BanyanCode (or pass worktree: "shared")`,
+        )
+      }
       return { directory, projectID: project.id, created: false }
     }
-    const created = await this.port.createWorktree({ projectID: project.id, name: `mcp-${Date.now().toString(36)}` })
-    return { directory: created.directory, projectID: project.id, created: true }
+
+    if (rootProject === undefined) {
+      throw new Error(
+        `worktree isolation needs a registered project for ${this.root}; open the project once (or pass worktree: "shared")`,
+      )
+    }
+    const created = await this.port.createWorktree({
+      projectID: rootProject.id,
+      name: `mcp-${Date.now().toString(36)}`,
+    })
+    return { directory: created.directory, projectID: rootProject.id, created: true }
   }
 
   private async releaseWorktree(worktree: TaskWorktree): Promise<void> {
@@ -1937,6 +1953,17 @@ const statusFromSession = (session: SessionSummary): TaskStatus => {
 const samePath = (left: string, right: string): boolean => {
   const fold = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value)
   return fold(left.replace(/[/\\]+$/, "")) === fold(right.replace(/[/\\]+$/, ""))
+}
+
+const pathKey = (value: string): string => {
+  const trimmed = value.replace(/[/\\]+$/, "")
+  return process.platform === "win32" ? trimmed.toLowerCase().replace(/\\/g, "/") : trimmed
+}
+
+const pathContains = (parent: string, child: string): boolean => {
+  const base = pathKey(parent)
+  const target = pathKey(child)
+  return target === base || target.startsWith(`${base}/`)
 }
 
 const describePermission = (request: PermissionRequest): string => {
