@@ -6,7 +6,8 @@ import { Provider } from "@opencode/schema/provider"
 import { Effect, type Types } from "effect"
 import type { Loaded } from "../config/index.js"
 import type { AgentConfig } from "../config/index.js"
-import { clampSubagents, definitions } from "./definitions.js"
+import { builtinProfiles, clampSubagents, definitions } from "./definitions.js"
+import type { AgentProfile } from "./lean.js"
 import { resolveVariant } from "./thinking.js"
 
 /**
@@ -141,6 +142,15 @@ export const apply = (editor: AgentEditor, state: AgentState) => {
   }
   applyOverrides(editor, state)
 }
+
+/**
+ * The active profile for an agent: `agent.<id>.profile` in `banyancode.json`
+ * wins over a built-in declaration, and everything else is "default". The
+ * orchestration, codegraph and yolo hooks read it from the loaded config on
+ * every request, so a profile change needs no agent reload.
+ */
+export const profileOf = (config: Loaded["config"], agentID: string): AgentProfile =>
+  config.agent?.[agentID]?.profile ?? builtinProfiles.get(agentID) ?? "default"
 
 /** Build the state from a loaded `banyancode.json` plus the model catalog. */
 export const snapshot = (

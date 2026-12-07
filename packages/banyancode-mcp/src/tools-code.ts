@@ -48,6 +48,7 @@ export const RepoOps = [
   "relationships",
   "ownership",
   "slice",
+  "excerpt",
 ] as const
 export type RepoOp = (typeof RepoOps)[number]
 
@@ -90,9 +91,15 @@ const guardedPath = (cwd: string, input: string): { path: string } | { error: Mc
   }
 }
 
-const invoke = async (deps: CodeToolsDeps, namespace: string, run: () => Promise<unknown>): Promise<McpToolResult> => {
+const invoke = async (
+  deps: CodeToolsDeps,
+  namespace: string,
+  run: () => Promise<unknown>,
+  options: { clamp?: boolean } = {},
+): Promise<McpToolResult> => {
   try {
-    return okResult(clampCode(await run()), deps.outputChars)
+    const data = await run()
+    return okResult(options.clamp === false ? data : clampCode(data), deps.outputChars)
   } catch (error) {
     if (isRpcUnavailable(error)) {
       return errorResult(
@@ -123,8 +130,19 @@ type CodeFindArgs = z.infer<typeof CodeFindInput>
 
 const RepoInput = z.object({
   op: z
-    .enum(["query", "explain", "impact", "trace", "tests", "symbols", "relationships", "ownership", "slice"])
-    .describe("query|explain|impact|trace|tests|symbols|relationships|ownership|slice."),
+    .enum([
+      "query",
+      "explain",
+      "impact",
+      "trace",
+      "tests",
+      "symbols",
+      "relationships",
+      "ownership",
+      "slice",
+      "excerpt",
+    ])
+    .describe("query|explain|impact|trace|tests|symbols|relationships|ownership|slice|excerpt."),
   query: z.string().min(1).max(1024).optional().describe("Free-text query (query, symbols)."),
   symbol: z.string().min(1).max(512).optional().describe("Symbol name (explain, trace, tests)."),
   path: z
@@ -135,6 +153,20 @@ const RepoInput = z.object({
     .describe("File path inside the project root (impact, relationships, ownership)."),
   nodeID: z.string().min(1).max(512).optional().describe("Codegraph node ID (relationships)."),
   focus: z.string().min(1).max(512).optional().describe("Symbol to explain (slice)."),
+  targets: z
+    .array(z.string().min(1).max(512))
+    .min(1)
+    .max(20)
+    .optional()
+    .describe("Excerpt targets: symbol, qualified name, path, or path:start-end (excerpt)."),
+  budget_tokens: z
+    .number()
+    .int()
+    .min(1)
+    .max(8000)
+    .optional()
+    .describe("Excerpt token budget, chars/4. Defaults to 1500 (excerpt)."),
+  callers: z.boolean().optional().describe("Include up to 5 caller lines per excerpt target. Defaults to true."),
   depth: z.number().int().min(1).max(8).optional().describe("Traversal depth (trace, relationships)."),
   limit: z.number().int().min(1).max(500).optional().describe("Max results (query, trace, symbols)."),
 })
@@ -290,7 +322,7 @@ export function registerCodeTools(mcp: McpServer, deps: CodeToolsDeps): void {
     RepoToolName,
     {
       title: "Repository intelligence",
-      description: `Repository intelligence: query, explain, impact, trace, tests, symbols, relationships, ownership, and architectural slices (banyancode.intel.*, op-selected). ${UNTRUSTED_NOTE}`,
+      description: `Repository intelligence: query, explain, impact, trace, tests, symbols, relationships, ownership, architectural slices, and source excerpts with callers (banyancode.intel.*, op-selected). ${UNTRUSTED_NOTE}`,
       inputSchema: RepoInput,
       outputSchema: CodeToolOutputSchema,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -385,6 +417,30 @@ export function registerCodeTools(mcp: McpServer, deps: CodeToolsDeps): void {
           const focus = args.focus
           if (focus === undefined || focus === "") return invalidArguments(`banyan_repo op "slice" requires "focus".`)
           return invoke(deps, "banyancode.intel.slice", () => intel.slice({ focus }, location))
+        }
+        case "excerpt": {
+          const targets = args.targets
+          if (targets === undefined || targets.length === 0) {
+            return invalidArguments(`banyan_repo op "excerpt" requires "targets".`)
+          }
+          const budget = args.budget_tokens
+          const callers = args.callers
+          // The server renders to its own token budget; `code` must reach the
+          // client intact, so skip the generic 600-char code clamp here.
+          return invoke(
+            deps,
+            "banyancode.intel.excerpt",
+            () =>
+              intel.excerpt(
+                {
+                  targets,
+                  ...(budget !== undefined ? { budget_tokens: budget } : {}),
+                  ...(callers !== undefined ? { callers } : {}),
+                },
+                location,
+              ),
+            { clamp: false },
+          )
         }
         default:
           return invalidArguments(`unknown banyan_repo op: ${String((args as { op?: unknown }).op)}`)

@@ -67,7 +67,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/test/component/dialog-status.test.tsx` | hook | covers the status summary | — |
 | `packages/tui/test/fixture/tui-client.ts` | hook | answers BanyanCode plugin requests | — |
 | `packages/tui/test/stats.view.test.tsx` | branding | CLI name in the stats header | — |
-| `packages/cli/script/postinstall.mjs` | branding | user-visible install errors say BanyanCode; temp dir is banyancode-install-* | — |
+| `packages/cli/script/postinstall.mjs` | branding | user-visible install errors say BanyanCode; temp dir is banyancode-install-*; `--print-binary` resolves the platform binary for the script-free launcher and writes nothing | — |
+| `packages/cli/script/launcher.sh` | fix | npm 11, Bun and pnpm skip install scripts; the POSIX bin shim resolves the platform binary through `postinstall.mjs --print-binary` and execs it | — |
 | `packages/cli/src/brand-env.ts` | branding | maps BANYANCODE_* onto the internal OPENCODE_* namespace at CLI entry | — |
 | `packages/cli/src/commands/commands.ts` | branding | derives the name/path from Product instead of the opencode literal | — |
 | `packages/cli/src/commands/handlers/mcp/add.ts` | branding | derives the name/path from Product instead of the opencode literal | — |

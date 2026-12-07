@@ -538,6 +538,63 @@ export const RepoFileSchema = Schema.Struct({
   language: Schema.optional(Schema.String),
 })
 
+// `repo op=excerpt`: work-packet sized source plus callers. `code` holds only
+// the lines that fit the token budget; `omittedLines` says how many were cut.
+export const ExcerptCallerSchema = Schema.Struct({
+  path: Schema.String,
+  line: Schema.Number,
+  signature: Schema.String,
+})
+
+export type ExcerptCaller = typeof ExcerptCallerSchema.Type
+
+export const ExcerptCandidateSchema = Schema.Struct({
+  kind: Schema.optional(Schema.String),
+  name: Schema.String,
+  path: Schema.optional(Schema.String),
+  line: Schema.optional(Schema.Number),
+})
+
+export type ExcerptCandidate = typeof ExcerptCandidateSchema.Type
+
+export const ExcerptTargetSchema = Schema.Struct({
+  target: Schema.String,
+  resolved: Schema.Boolean,
+  path: Schema.optional(Schema.String),
+  startLine: Schema.optional(Schema.Number),
+  endLine: Schema.optional(Schema.Number),
+  kind: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  language: Schema.optional(Schema.String),
+  code: Schema.optional(Schema.String),
+  source: Schema.optional(Schema.Literals(["disk", "graph", "none"])),
+  truncated: Schema.Boolean,
+  omittedLines: Schema.optional(Schema.Number),
+  callers: Schema.Array(ExcerptCallerSchema),
+  candidates: Schema.Array(ExcerptCandidateSchema),
+  outline: Schema.optional(OutlineSchema),
+})
+
+export type ExcerptTarget = typeof ExcerptTargetSchema.Type
+
+export const ExcerptOutput = Schema.Struct({
+  targets: Schema.Array(ExcerptTargetSchema),
+  budgetTokens: Schema.Number,
+  usedTokens: Schema.Number,
+  truncated: Schema.Boolean,
+  meta: Schema.optional(GraphMetaSchema),
+})
+
+export type ExcerptOutput = typeof ExcerptOutput.Type
+
+export const ExcerptInput = Schema.Struct({
+  targets: Schema.Array(Schema.String),
+  budget_tokens: Schema.optional(Schema.Number),
+  callers: Schema.optional(Schema.Boolean),
+})
+
+export type ExcerptInput = typeof ExcerptInput.Type
+
 export const QueryInput = Schema.Struct({
   query: Schema.String,
   limit: Schema.optional(Schema.Number),

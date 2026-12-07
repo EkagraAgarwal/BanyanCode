@@ -2,6 +2,8 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, type Scope } from "effect"
 import type { Loaded } from "../config/index.js"
 import { DEFAULT_MAX_SUBAGENTS, MAX_SUBAGENTS_LIMIT } from "../config/schema.js"
+import { profileOf } from "./apply.js"
+import { applyLeanContext } from "./lean.js"
 
 /**
  * v1 orchestration system block
@@ -51,6 +53,14 @@ export function orchestrationText(maxSubagents: number): string {
     "- Before editing, decide which work stays with the lead and which is delegated. Do NOT execute a delegated work item yourself; synthesize its result. Sync (foreground) delegation is acceptable for a trivial single-tool lookup.",
     `- Delegation fan-out: the cap is ${maxSubagents}. Ask the user before exceeding 3.`,
     "- Keep your own context clean: delegate exploration and research instead of accumulating raw tool output.",
+    "",
+    "### Local workers (worker-local)",
+    "",
+    "`worker-local` runs on a slow local model. Use it for small, mechanical, checkable pieces: a known edit at known lines, a rename in one file, a test beside an existing one, or running a check and summarizing it. Do not send search-heavy work, multi-file refactors, or large output.",
+    "",
+    "- `delegate_local` packs exact excerpts from `targets` and returns `{status, files_changed, summary, check_tail}`.",
+    '- Or `repo op=excerpt` then `subagent(agent="worker-local", prompt=<packet>, max_steps≈12)`.',
+    "- Always verify the worker's diff; the orchestrator owns correctness.",
     "",
     "### Mesh discipline",
     "",
@@ -123,6 +133,12 @@ export const register = (
     .hook("context", (event) =>
       Effect.gen(function* () {
         const loaded = yield* deps.config.get()
+        // Lean agents get the single worker policy instead of this block; the
+        // codegraph hook pushes the same policy once, so check before pushing.
+        if (profileOf(loaded.config, event.agent) === "lean") {
+          applyLeanContext(event)
+          return
+        }
         event.system.push({
           type: "text",
           text: orchestrationText(clampMaxSubagents(loaded.config.banyancode_max_subagents)),

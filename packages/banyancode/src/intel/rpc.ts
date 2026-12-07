@@ -16,6 +16,8 @@ import {
   BlastRadiusOutput,
   CodeFindInput,
   CodeFindOutput,
+  ExcerptInput,
+  ExcerptOutput,
   ExplainInput,
   GraphNodeSchema,
   ImpactInput,
@@ -79,6 +81,7 @@ export const Definition = Rpc.define({
     relationships: { input: RelationshipsInput, output: Schema.Array(GraphNodeSchema) },
     ownership: { input: OwnershipInput, output: OwnershipOutputSchema },
     slice: { input: ArchitecturalSliceQuery, output: ArchitecturalSliceSchema },
+    excerpt: { input: ExcerptInput, output: ExcerptOutput },
     codeFind: { input: CodeFindRpcInput, output: CodeFindOutput },
     preflight: { input: PreflightInput, output: PreflightOutput },
     blastRadius: { input: BlastRadiusInput, output: BlastRadiusOutput },
@@ -118,6 +121,7 @@ export const handlers = (deps: HandlerDeps): RpcHandlers<typeof Definition> => (
       ...(input.workspace?.worktree ? { cwd: input.workspace.worktree } : {}),
     }),
   slice: (input: typeof ArchitecturalSliceQuery.Type) => deps.intel.explain({ symbol: input.focus }),
+  excerpt: (input: typeof ExcerptInput.Type) => deps.intel.excerpt(input).pipe(Effect.map((result) => result.output)),
   codeFind: (input: typeof CodeFindRpcInput.Type) =>
     computeCodeFind(deps.port, { ...input, includeKeywordFallback: input.includeKeywordFallback ?? true }, deps.graph),
   preflight: (input: typeof PreflightInput.Type) =>

@@ -38,7 +38,7 @@ import { make as makeRepo } from "./codegraph-repo.js"
 import { Definition } from "./rpc.js"
 import { makeService } from "./search/search.js"
 import { make as makeStructural } from "./structural-queries/structural-queries.js"
-import { policySystemParts, type ToolGuideInput } from "./system-policy.js"
+import { appendPolicy, type ToolGuideInput } from "./system-policy.js"
 import { name as codegraphName, tool as codegraphTool } from "./tools/codegraph.js"
 
 export * as CodegraphRpc from "./rpc.js"
@@ -341,27 +341,7 @@ export const register = (
     }))
     // ── system-prompt policy (v1 `codegraph-system-source.ts`) ─────────────
     yield* ctx.session
-      .hook("context", (event) =>
-        Effect.gen(function* () {
-          const ready = yield* readiness.status()
-          const graph =
-            ready.reason === "ready" || ready.reason === "stale"
-              ? ({ state: "ready", ...(ready.totalFiles !== undefined ? { symbols: ready.totalFiles } : {}) } as const)
-              : ready.reason === "building"
-                ? ({ state: "building" } as const)
-                : ({ state: "missing" } as const)
-          // Stable-prefix mode leaves live graph readouts in tools, so rebuilds
-          // cannot invalidate the conversation's cached system prefix.
-          const loaded = yield* deps.config.get()
-          event.system.push(
-            ...policySystemParts({
-              tools: toolGuide,
-              graph,
-              stablePrefix: loaded.config.banyancode_prompt_cache_stable_prefix ?? true,
-            }),
-          )
-        }).pipe(Effect.catchCause(() => Effect.void)),
-      )
+      .hook("context", (event) => appendPolicy(event, { readiness, config: deps.config, toolGuide }))
       .pipe(Effect.orDie)
 
     // ── slash commands ─────────────────────────────────────────────────────

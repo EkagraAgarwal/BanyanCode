@@ -4,11 +4,19 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Tool } from "@opencode/schema/tool"
 import type { Permission } from "@opencode/schema/permission"
 import { Cause, Effect, Option, type Scope } from "effect"
+import { profileOf } from "../agents/apply.js"
 import type { BanyanConfig } from "../config/index.js"
 import type { Info } from "../config/schema.js"
 import type { Storage } from "../storage/index.js"
 import { recordGatewayUsage } from "../telemetry/usage.js"
-import { decide, DEFAULT_READ_OUTLINE_LINES, GATEWAY_TOOLS, normalizePath, routeName } from "./routing.js"
+import {
+  decide,
+  DEFAULT_READ_OUTLINE_LINES,
+  GATEWAY_TOOLS,
+  LEAN_READ_LIMIT,
+  normalizePath,
+  routeName,
+} from "./routing.js"
 import { emitTrace, traceFor } from "./trace.js"
 import type { Decision, GatewayMetadata, GatewayProbe, ProbeResult } from "./types.js"
 import { UNPROBED } from "./types.js"
@@ -26,6 +34,11 @@ export { GATEWAY_TOOLS }
 /** `execute.before` probes the graph; past this the call runs unprobed. */
 export const PROBE_TIMEOUT_MS = 40
 
+/** A lean worker has no repeat escape hatch, so the note points to a ranged read. */
+export const LEAN_READ_CLAMP_NOTE =
+  "[gateway: read clamped to 200 lines for a lean worker; use offset/limit to continue]"
+const LEAN_OUTLINE_TAIL = "Use a ranged read (offset and limit) for raw lines.]"
+
 export interface GatewayDeps {
   readonly storage: Storage.Interface
   readonly config: BanyanConfig.Interface
@@ -41,6 +54,8 @@ interface PendingRoute {
   readonly decision: Decision
   readonly probe: ProbeResult
   readonly targetTool?: string
+  readonly lean: boolean
+  readonly clampedRead?: boolean
 }
 
 const MAX_PENDING = 1024
@@ -208,9 +223,12 @@ const resultBytes = (result: Tool.Result): number => {
   )
 }
 
-const swapNote = (from: string, to: string, op: string): string => {
+const swapNote = (from: string, to: string, op: string, lean: boolean): string => {
   const repeat = `Repeat this ${from} for raw text.]`
-  if (from === "read") return `[gateway: read -> ${to} (${op}). Symbols only, not the file body. ${repeat}`
+  if (from === "read") {
+    const tail = lean ? LEAN_OUTLINE_TAIL : repeat
+    return `[gateway: read -> ${to} (${op}). Symbols only, not the file body. ${tail}`
+  }
   if (from === "glob") return `[gateway: glob -> ${to} (${op}). Indexed files only. Repeat this glob for the filesystem list.]`
   return `[gateway: grep -> ${to} (${op}). Comments and strings are not included. ${repeat}`
 }
@@ -244,9 +262,13 @@ export const register = (ctx: Context, deps: GatewayDeps): Effect.Effect<void, n
         const from = event.tool
         const originalArguments = asRecord(event.input)
         const repeat = ledgers.has(event.sessionID, from, originalArguments)
+        const lean = profileOf(config, event.agent) === "lean"
+        // Lean workers have no repeat escape hatch, so a repeat still needs a
+        // fresh probe and the agent's real rules.
+        const escapeHatch = repeat && !lean
 
         const probe: ProbeResult =
-          repeat || deps.codegraph?.probe === undefined
+          escapeHatch || deps.codegraph?.probe === undefined
             ? UNPROBED
             : yield* deps.codegraph.probe({ tool: from, arguments: originalArguments, root }).pipe(
                 // A probe that cannot answer in time falls back; it never delays a tool call.
@@ -259,13 +281,14 @@ export const register = (ctx: Context, deps: GatewayDeps): Effect.Effect<void, n
                 ),
               )
 
-        const rules = repeat ? ([] as Permission.Ruleset) : yield* agentRules(ctx, event.agent)
+        const rules = escapeHatch ? ([] as Permission.Ruleset) : yield* agentRules(ctx, event.agent)
         const available = deps.availableTools
         const decision = decide({
           tool: from,
           arguments: originalArguments,
           probe,
           repeat,
+          lean,
           root,
           readOutlineLines: readOutlineLines(config),
           allows: (tool) => (available === undefined || available.has(tool)) && !toolDisabled(rules, tool),
@@ -289,6 +312,16 @@ export const register = (ctx: Context, deps: GatewayDeps): Effect.Effect<void, n
               ? { route: "direct", reason: "augment-disabled" }
               : decision
 
+        // A lean worker pays for every line it reads, so cap the page the real
+        // read tool returns. An outlined read never runs the read tool at all.
+        const limit = originalArguments.limit
+        const clampedRead =
+          lean &&
+          from === "read" &&
+          effective.target === undefined &&
+          (typeof limit !== "number" || limit > LEAN_READ_LIMIT)
+        if (clampedRead) event.input = { ...originalArguments, limit: LEAN_READ_LIMIT }
+
         if (pending.size >= MAX_PENDING) {
           const oldest = pending.keys().next().value
           if (oldest !== undefined) pending.delete(oldest)
@@ -298,6 +331,8 @@ export const register = (ctx: Context, deps: GatewayDeps): Effect.Effect<void, n
           arguments: originalArguments,
           decision: effective,
           probe,
+          lean,
+          ...(clampedRead ? { clampedRead: true } : {}),
           ...(effective.target === undefined ? {} : { targetTool: effective.target.tool }),
         })
 
@@ -397,9 +432,10 @@ export const register = (ctx: Context, deps: GatewayDeps): Effect.Effect<void, n
 
         if (header !== undefined && header !== "") event.result = prependHeader(event.result, header)
         if (gateway.route === "swapped" && gateway.to !== undefined) {
-          event.result = appendText(event.result, swapNote(route.from, gateway.to, gateway.op ?? ""))
+          event.result = appendText(event.result, swapNote(route.from, gateway.to, gateway.op ?? "", route.lean))
           ledgers.add(event.sessionID, route.from, route.arguments)
         }
+        if (route.clampedRead === true) event.result = appendText(event.result, LEAN_READ_CLAMP_NOTE)
         event.result = withGateway(event.result, gateway, gateway.route === "swapped" || gateway.route === "augmented")
 
         yield* recordGatewayUsage(deps.storage, {

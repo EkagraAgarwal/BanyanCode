@@ -21,14 +21,14 @@ import {
   type DurableEvent,
 } from "./digest"
 import { detectStuck, suggestCheckupSeconds } from "./stuck"
-import { evaluateBudget, type Budget } from "./budget"
+import { DEFAULT_MAX_STEPS, evaluateBudget, type Budget } from "./budget"
 import path from "node:path"
 import { newTaskHandle } from "./task-handle"
 import { BUILTIN_PROFILE_NAMES, autoDecision, decide, profileRules, resolveProfile } from "./autonomy"
 import type { EngineEvent } from "./events"
 import { SYNTHETIC_AGGREGATE, transcriptEvents, type TranscriptMessage } from "./transcript"
 import type { FormSummary, PermissionRequest, SessionPort, SessionSummary } from "./session-client"
-import type { ResolvedConfig } from "./config"
+import { DEFAULT_LOCAL_SLOTS, type LocalProvider, type ResolvedConfig } from "./config"
 
 export type TaskStatus = "queued" | "running" | "needs_input" | "done" | "failed" | "cancelled"
 
@@ -51,6 +51,13 @@ export type TaskWorktree = {
   created: boolean
 }
 
+/** Where a queued local task sits in its provider's FIFO line. */
+export type TaskQueue = {
+  provider: string
+  /** 1-based position among queued tasks for the same provider. */
+  position: number
+}
+
 export type TaskRecord = {
   handle: string
   sessionID: string
@@ -59,6 +66,12 @@ export type TaskRecord = {
   phase: TaskPhase
   agent?: string
   model?: string
+  /** Local provider whose slot this task holds or waits for; absent for cloud models. */
+  localProvider?: string
+  /** True when the task is local and no USD cap applies. */
+  costUncapped?: boolean
+  /** Derived, never stored: queue line for a queued local task. */
+  queue?: TaskQueue
   autonomy: string
   isolation: "shared" | "worktree"
   worktree?: TaskWorktree
@@ -128,6 +141,8 @@ export type CheckupTaskReport = {
   done_with_failures?: boolean
   cost: number
   tokens: { input: number; output: number }
+  /** Present only while the task waits for a local provider slot. */
+  queue?: TaskQueue
   stuck?: { kind: "no_progress" | "loop"; detail: string }
   next_checkup_in_s?: number
   budget: { max_steps: number; max_cost: number; timeout_s?: number; steps: number }
@@ -186,6 +201,7 @@ export type TaskTreeNode = {
   isolation: "shared" | "worktree"
   cost: number
   pending: number
+  queue?: TaskQueue
   last_text?: string
   children: TaskTreeNode[]
 }
@@ -207,6 +223,7 @@ const AUTONOMY_KEY = "banyan_autonomy"
 const STATE_KEY = "banyan_state"
 const BUDGET_KEY = "banyan_budget"
 const CLIENT_KEY = "mcp_client"
+const LOCAL_KEY = "banyan_local_provider"
 
 const DEFAULT_SWEEP_INTERVAL_MS = 7_500
 const MIN_SWEEP_INTERVAL_MS = 1_000
@@ -221,6 +238,10 @@ const TRANSCRIPT_PAGE_CAP = 10
 // queued at the server, so the start tool must answer within a few seconds and
 // let the launch finish in the background (its failure still lands on the record).
 const LAUNCH_READY_TIMEOUT_MS = 2_500
+// A local worker's default step cap. Its packet is small, and a slow model
+// burns minutes per step, so the cloud default of 200 is meaningless.
+export const DEFAULT_LOCAL_MAX_STEPS = 40
+const LOCAL_CHARS_PER_TOKEN = 4
 // A rehydrated session that is not active and has produced no assistant turn is
 // dead unless the host updated it very recently (restart recovery in progress).
 const REHYDRATE_LOST_GRACE_MS = 15_000
@@ -328,7 +349,13 @@ export class TaskEngine {
   get(handle: string): TaskRecord {
     const record = this.records.get(handle)
     if (!record) throw new UnknownTaskError(handle)
-    return { ...record, pending: [...record.pending], digest: { ...record.digest } }
+    const queue = this.queueOf(record)
+    return {
+      ...record,
+      pending: [...record.pending],
+      digest: { ...record.digest },
+      ...(queue !== undefined ? { queue } : {}),
+    }
   }
 
   has(handle: string): boolean {
@@ -336,15 +363,48 @@ export class TaskEngine {
   }
 
   list(): TaskRecord[] {
-    return [...this.records.values()].map((record) => ({
-      ...record,
-      pending: [...record.pending],
-      digest: { ...record.digest },
-    }))
+    return [...this.records.values()].map((record) => {
+      const queue = this.queueOf(record)
+      return {
+        ...record,
+        pending: [...record.pending],
+        digest: { ...record.digest },
+        ...(queue !== undefined ? { queue } : {}),
+      }
+    })
   }
 
   runningSlots(): number {
     return [...this.records.values()].filter((record) => record.status === "running" || record.status === "needs_input").length
+  }
+
+  // Local models hold a server slot while executing (including while a task
+  // waits for input); queued tasks do not.
+  private localRunning(provider: string): number {
+    return [...this.records.values()].filter(
+      (record) =>
+        record.localProvider === provider && (record.status === "running" || record.status === "needs_input"),
+    ).length
+  }
+
+  private localSlotFree(provider: string): boolean {
+    const slots = this.config.localProviders[provider]?.slots ?? DEFAULT_LOCAL_SLOTS
+    return this.localRunning(provider) < slots
+  }
+
+  private slotBlocked(record: TaskRecord): boolean {
+    if (this.runningSlots() >= this.config.maxConcurrentTasks) return true
+    if (record.localProvider === undefined) return false
+    return !this.localSlotFree(record.localProvider)
+  }
+
+  private queueOf(record: TaskRecord): TaskQueue | undefined {
+    if (record.status !== "queued" || record.localProvider === undefined) return undefined
+    const peers = [...this.records.values()]
+      .filter((item) => item.status === "queued" && item.localProvider === record.localProvider)
+      .sort((left, right) => left.createdAt - right.createdAt)
+    const index = peers.findIndex((item) => item.handle === record.handle)
+    return { provider: record.localProvider, position: index < 0 ? peers.length : index + 1 }
   }
 
   // --- start / spawn --------------------------------------------------------
@@ -385,10 +445,21 @@ export class TaskEngine {
     if (wantsWorktree) worktree = await this.allocateWorktree(requestedWorktree)
     const handle = newTaskHandle()
     const now = this.now()
-    const budget = {
-      maxSteps: parseMaxSteps(input.budget?.max_steps),
-      maxCost: input.budget?.max_cost ?? this.config.taskBudgetUsd,
-      timeoutMs: (input.budget?.timeout_s ?? 0) * 1000,
+    const local = localProviderFor(this.config.localProviders, input.model ?? this.config.defaultModel)
+    const localSettings = local !== undefined ? this.config.localProviders[local] : undefined
+    const maxSteps = parseMaxSteps(
+      input.budget?.max_steps,
+      localSettings !== undefined ? DEFAULT_LOCAL_MAX_STEPS : DEFAULT_MAX_STEPS,
+    )
+    // A local model is free, so it only gets a USD cap when the caller sets one,
+    // and the wall clock gets an estimate from prompt reading plus per-step time.
+    const timeoutS =
+      input.budget?.timeout_s ??
+      (localSettings !== undefined ? estimateLocalTimeoutS(input.prompt.length, localSettings, maxSteps) : 0)
+    const budget: Budget = {
+      maxSteps,
+      maxCost: input.budget?.max_cost ?? (localSettings !== undefined ? 0 : this.config.taskBudgetUsd),
+      timeoutMs: timeoutS * 1000,
     }
     let created: { id: string }
     try {
@@ -403,6 +474,7 @@ export class TaskEngine {
           [CLIENT_KEY]: input.mcpClient ?? "unknown",
           ...(parent !== undefined ? { [PARENT_KEY]: parent.handle } : {}),
           ...(worktree !== undefined ? { banyan_worktree: worktree.directory } : {}),
+          ...(local !== undefined ? { [LOCAL_KEY]: local } : {}),
           ...(input.budget !== undefined ? { [BUDGET_KEY]: JSON.stringify(input.budget) } : {}),
         },
         ...(input.agent !== undefined ? { agent: input.agent } : {}),
@@ -440,6 +512,10 @@ export class TaskEngine {
     if (parent !== undefined) record.parentHandle = parent.handle
     if (input.agent !== undefined) record.agent = input.agent
     if (input.model !== undefined) record.model = input.model
+    if (local !== undefined) {
+      record.localProvider = local
+      if (input.budget?.max_cost === undefined) record.costUncapped = true
+    }
     if (worktree !== undefined) record.worktree = worktree
     if (input.maxSubagents !== undefined) record.maxSubagents = input.maxSubagents
     this.records.set(handle, record)
@@ -450,14 +526,14 @@ export class TaskEngine {
       .updateMetadata({ sessionID: record.sessionID, metadata: { [HANDLE_KEY]: handle } })
       .catch(() => undefined)
 
-    if (this.runningSlots() >= this.config.maxConcurrentTasks) {
+    if (this.slotBlocked(record)) {
       this.queued.set(handle, { ...input, parentHandle: record.parentHandle, worktree: undefined })
       await this.port
         .updateMetadata({ sessionID: record.sessionID, metadata: { [STATE_KEY]: "queued" } })
         .catch(() => undefined)
       this.ensureSweepTimer()
       this.ensureBudgetTimer()
-      return this.patch(handle, {})
+      return this.get(handle)
     }
     await this.launch(handle)
     this.ensureSweepTimer()
@@ -530,6 +606,7 @@ export class TaskEngine {
         error: error instanceof Error ? error.message : String(error),
         errorCode: "LAUNCH_FAILED",
       })
+      await this.dequeueNext().catch(() => undefined)
       throw error
     }
   }
@@ -667,11 +744,12 @@ export class TaskEngine {
         ...(taskDoneWithFailures(final) ? { done_with_failures: true } : {}),
         cost: Math.round(final.cost * 10_000) / 10_000,
         tokens: { ...final.tokens },
+        ...(final.queue !== undefined ? { queue: final.queue } : {}),
         ...(stuck !== undefined ? { stuck: { kind: stuck.kind, detail: stuck.detail } } : {}),
         ...(nextCheckup !== undefined ? { next_checkup_in_s: nextCheckup } : {}),
         budget: {
           max_steps: final.budget.maxSteps,
-          max_cost: final.budget.maxCost,
+          max_cost: final.costUncapped === true ? 0 : final.budget.maxCost,
           ...(final.budget.timeoutMs > 0 ? { timeout_s: Math.round(final.budget.timeoutMs / 1000) } : {}),
           steps: final.digest.steps,
         },
@@ -1046,6 +1124,7 @@ export class TaskEngine {
   tree(): TaskTreeNode[] {
     const nodes = new Map<string, TaskTreeNode>()
     for (const record of this.records.values()) {
+      const queue = this.queueOf(record)
       const node: TaskTreeNode = {
         task_id: record.handle,
         status: record.status,
@@ -1055,6 +1134,7 @@ export class TaskEngine {
         isolation: record.isolation,
         cost: Math.round(record.cost * 10_000) / 10_000,
         pending: record.pending.length,
+        ...(queue !== undefined ? { queue } : {}),
         ...(record.digest.lastText !== undefined
           ? { last_text: clip(record.digest.lastText.trim(), 120) }
           : {}),
@@ -1139,6 +1219,13 @@ export class TaskEngine {
     }
     if (session.agent !== undefined) record.agent = session.agent
     if (session.model !== undefined) record.model = session.model
+    const local =
+      session.metadata[LOCAL_KEY] ??
+      localProviderFor(this.config.localProviders, session.model ?? this.config.defaultModel)
+    if (local !== undefined && this.config.localProviders[local] !== undefined) {
+      record.localProvider = local
+      if (!costCapDeclared(session.metadata[BUDGET_KEY])) record.costUncapped = true
+    }
     const worktree = session.metadata.banyan_worktree
     if (worktree !== undefined) {
       const project = await this.port
@@ -1151,6 +1238,12 @@ export class TaskEngine {
     this.sessionToHandle.set(session.id, handle)
     if (isTerminal(record.status)) await this.reconcileDiff(handle).catch(() => undefined)
     await this.refresh(handle).catch(() => undefined)
+    // A queued session has no process-local queue entry after a restart; put it
+    // back so a freed slot can start it instead of leaving it queued forever.
+    if (record.status === "queued") {
+      this.queued.set(handle, { prompt: record.prompt })
+      await this.dequeueNext().catch(() => undefined)
+    }
     this.ensureSweepTimer()
     this.ensureBudgetTimer()
     return this.get(handle)
@@ -1255,7 +1348,10 @@ export class TaskEngine {
     this.patch(handle, patch)
     if (patch.status === "needs_input") this.ensureNeedsInputTimer(handle)
     else this.clearNeedsInputTimer(handle)
-    if (patch.status !== undefined && isTerminal(patch.status)) await this.reconcileDiff(handle).catch(() => undefined)
+    if (patch.status !== undefined && isTerminal(patch.status)) {
+      await this.reconcileDiff(handle).catch(() => undefined)
+      await this.maybeSettle(handle).catch(() => undefined)
+    }
   }
 
   // The session diff is the only honest `files_changed` once a task is over:
@@ -1490,15 +1586,22 @@ export class TaskEngine {
   }
 
   private budgetTrip(record: TaskRecord): { errorCode: string; error: string } | undefined {
+    // A queued local task has not launched, spent nothing and its clock has not
+    // started; a slot wait must not burn its timeout.
+    if (record.status === "queued" && record.localProvider !== undefined) return undefined
     const childCost = [...this.records.values()]
       .filter((item) => item.parentHandle === record.handle)
       .reduce((total, item) => total + item.cost, 0)
-    const trip = evaluateBudget(record.budget, {
-      steps: record.digest.steps,
-      cost: record.cost + childCost,
-      startedAt: record.launchedAt ?? record.createdAt,
-      now: this.now(),
-    })
+    const trip = evaluateBudget(
+      // A free local model has no USD cap unless the caller set one.
+      record.costUncapped === true ? { ...record.budget, maxCost: Number.POSITIVE_INFINITY } : record.budget,
+      {
+        steps: record.digest.steps,
+        cost: record.cost + childCost,
+        startedAt: record.launchedAt ?? record.createdAt,
+        now: this.now(),
+      },
+    )
     if (trip === undefined) return undefined
     return { errorCode: `BUDGET_${trip.reason.toUpperCase()}`, error: trip.detail }
   }
@@ -1621,16 +1724,22 @@ export class TaskEngine {
   }
 
   private async dequeueNext(): Promise<void> {
-    if (this.runningSlots() >= this.config.maxConcurrentTasks) return
-    for (const [handle] of this.records) {
-      const queued = this.queued.get(handle)
-      if (queued === undefined) continue
+    if (this.closed) return
+    for (const [handle] of [...this.queued]) {
+      if (this.runningSlots() >= this.config.maxConcurrentTasks) return
+      const record = this.records.get(handle)
+      if (record === undefined || record.status !== "queued") {
+        this.queued.delete(handle)
+        continue
+      }
+      // FIFO per provider: a full local provider skips its own entries but must
+      // not block another provider that still has a free slot.
+      if (record.localProvider !== undefined && !this.localSlotFree(record.localProvider)) continue
       this.queued.delete(handle)
       await this.port
-        .updateMetadata({ sessionID: this.require(handle).sessionID, metadata: { [STATE_KEY]: "running" } })
+        .updateMetadata({ sessionID: record.sessionID, metadata: { [STATE_KEY]: "running" } })
         .catch(() => undefined)
       await this.launch(handle).catch(() => undefined)
-      return
     }
   }
 
@@ -1638,22 +1747,38 @@ export class TaskEngine {
 
   private async allocateWorktree(requested: string): Promise<TaskWorktree> {
     const projects = await this.port.projects()
-    const project =
+    const rootProject =
       projects.find((item) => samePath(item.canonical, this.root)) ??
       (projects.length === 1 ? projects[0] : undefined)
-    if (project === undefined) {
-      throw new Error(
-        `worktree isolation needs a registered project for ${this.root}; open the project once (or pass worktree: "shared")`,
-      )
-    }
+
     // A concrete path runs the session there without creating or deleting a
     // checkout; only worktree: "new" allocates one.
     if (requested !== "new") {
       const directory = path.resolve(this.root, requested)
+      // The deepest project that is the directory or one of its ancestors owns
+      // the task; fall back to the server-root/sole project as before.
+      const project =
+        projects
+          .filter((item) => pathContains(item.canonical, directory))
+          .sort((a, b) => pathKey(b.canonical).length - pathKey(a.canonical).length)[0] ?? rootProject
+      if (project === undefined) {
+        throw new Error(
+          `worktree isolation needs a registered project for ${directory}; open that folder once in BanyanCode (or pass worktree: "shared")`,
+        )
+      }
       return { directory, projectID: project.id, created: false }
     }
-    const created = await this.port.createWorktree({ projectID: project.id, name: `mcp-${Date.now().toString(36)}` })
-    return { directory: created.directory, projectID: project.id, created: true }
+
+    if (rootProject === undefined) {
+      throw new Error(
+        `worktree isolation needs a registered project for ${this.root}; open the project once (or pass worktree: "shared")`,
+      )
+    }
+    const created = await this.port.createWorktree({
+      projectID: rootProject.id,
+      name: `mcp-${Date.now().toString(36)}`,
+    })
+    return { directory: created.directory, projectID: rootProject.id, created: true }
   }
 
   private async releaseWorktree(worktree: TaskWorktree): Promise<void> {
@@ -1694,9 +1819,9 @@ export class TaskEngine {
     if (!record) throw new UnknownTaskError(handle)
     const next: TaskRecord = { ...record, ...patch, updatedAt: this.now() }
     this.records.set(handle, next)
-    this.notifyWaiters(handle, next)
+    const snapshot = this.snapshot(next)
+    this.notifyWaiters(handle, snapshot)
     this.updateSweepTimer()
-    const snapshot = { ...next, pending: [...next.pending] }
     for (const listener of [...this.transitions]) {
       try {
         listener(snapshot)
@@ -1707,14 +1832,25 @@ export class TaskEngine {
     return snapshot
   }
 
-  private notifyWaiters(handle: string, next: TaskRecord): void {
+  // Copies leave the engine with derived queue info attached; stored records
+  // never carry it so it cannot go stale.
+  private snapshot(record: TaskRecord): TaskRecord {
+    const queue = this.queueOf(record)
+    return {
+      ...record,
+      pending: [...record.pending],
+      ...(queue !== undefined ? { queue } : {}),
+    }
+  }
+
+  private notifyWaiters(handle: string, snapshot: TaskRecord): void {
     const owned = this.waiters.get(handle)
     if (owned === undefined || owned.size === 0) return
     for (const waiter of [...owned]) {
-      if (waiter.fromStatus !== undefined && next.status === waiter.fromStatus) continue
+      if (waiter.fromStatus !== undefined && snapshot.status === waiter.fromStatus) continue
       clearTimeout(waiter.timer)
       owned.delete(waiter)
-      waiter.resolve({ ...next, pending: [...next.pending] })
+      waiter.resolve({ ...snapshot, pending: [...snapshot.pending] })
     }
     if (owned.size === 0) this.waiters.delete(handle)
   }
@@ -1745,13 +1881,41 @@ const assertAllowed = (config: ResolvedConfig, input: TaskStartInput): void => {
   }
 }
 
-const parseMaxSteps = (value: number | undefined): number => {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) return 200
+const parseMaxSteps = (value: number | undefined, fallback = DEFAULT_MAX_STEPS): number => {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback
   return Math.floor(value)
 }
 
+// "provider/model" or "provider/model#variant": the provider is the first
+// segment, and it is local only when banyancode.json lists it.
+const localProviderFor = (providers: Record<string, LocalProvider>, model: string | undefined): string | undefined => {
+  if (model === undefined) return undefined
+  const slash = model.indexOf("/")
+  if (slash <= 0) return undefined
+  const provider = model.slice(0, slash)
+  return providers[provider] !== undefined ? provider : undefined
+}
+
+// llama.cpp reads the prompt at roughly prefill_tok_s tokens per second, then
+// every step costs its own time; chars/4 is the usual offline token guess.
+const estimateLocalTimeoutS = (promptChars: number, provider: LocalProvider, maxSteps: number): number =>
+  Math.max(
+    1,
+    Math.ceil(promptChars / LOCAL_CHARS_PER_TOKEN / provider.prefillTokS + maxSteps * provider.stepS),
+  )
+
+const costCapDeclared = (raw: string | undefined): boolean => {
+  if (raw === undefined) return false
+  try {
+    const parsed = JSON.parse(raw) as { max_cost?: unknown }
+    return parsed.max_cost !== undefined
+  } catch {
+    return false
+  }
+}
+
 const budgetFromMetadata = (raw: string | undefined, fallbackCost: number): Budget => {
-  if (raw === undefined) return { maxSteps: 200, maxCost: fallbackCost, timeoutMs: 0 }
+  if (raw === undefined) return { maxSteps: DEFAULT_MAX_STEPS, maxCost: fallbackCost, timeoutMs: 0 }
   try {
     const parsed = JSON.parse(raw) as { max_steps?: number; max_cost?: number; timeout_s?: number }
     return {
@@ -1764,7 +1928,7 @@ const budgetFromMetadata = (raw: string | undefined, fallbackCost: number): Budg
           : 0,
     }
   } catch {
-    return { maxSteps: 200, maxCost: fallbackCost, timeoutMs: 0 }
+    return { maxSteps: DEFAULT_MAX_STEPS, maxCost: fallbackCost, timeoutMs: 0 }
   }
 }
 
@@ -1789,6 +1953,17 @@ const statusFromSession = (session: SessionSummary): TaskStatus => {
 const samePath = (left: string, right: string): boolean => {
   const fold = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value)
   return fold(left.replace(/[/\\]+$/, "")) === fold(right.replace(/[/\\]+$/, ""))
+}
+
+const pathKey = (value: string): string => {
+  const trimmed = value.replace(/[/\\]+$/, "")
+  return process.platform === "win32" ? trimmed.toLowerCase().replace(/\\/g, "/") : trimmed
+}
+
+const pathContains = (parent: string, child: string): boolean => {
+  const base = pathKey(parent)
+  const target = pathKey(child)
+  return target === base || target.startsWith(`${base}/`)
 }
 
 const describePermission = (request: PermissionRequest): string => {

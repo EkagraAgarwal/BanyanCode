@@ -187,6 +187,34 @@ describe("MCP task tools", () => {
     expect((roots[0]?.["children"] as unknown[]).length).toBe(2)
   }, 15_000)
 
+  test("a queued local task reports queue provider and position", async () => {
+    const r = await rig({
+      defaultModel: "qwen4-local/qwen4-35b-a3b",
+      localProviders: { "qwen4-local": { slots: 1, prefillTokS: 20, stepS: 60 } },
+    })
+    rigs.push(r)
+    const first = structured(await r.client.callTool({ name: "banyan_task_start", arguments: { prompt: "one" } }))
+    expect(first["status"]).toBe("running")
+    const second = structured(await r.client.callTool({ name: "banyan_task_start", arguments: { prompt: "two" } }))
+    expect(second["status"]).toBe("queued")
+    expect(second["queue"]).toEqual({ provider: "qwen4-local", position: 1 })
+    const taskID = second["task_id"] as string
+
+    const status = structured(await r.client.callTool({ name: "banyan_task_status", arguments: { task_id: taskID } }))
+    expect(status["status"]).toBe("queued")
+    expect(status["queue"]).toEqual({ provider: "qwen4-local", position: 1 })
+
+    const checkup = structured(await r.client.callTool({ name: "banyan_checkup", arguments: {} }))
+    const task = (checkup["tasks"] as Array<Record<string, unknown>>).find((item) => item["task_id"] === taskID)!
+    expect(task["status"]).toBe("queued")
+    expect(task["queue"]).toEqual({ provider: "qwen4-local", position: 1 })
+    expect(task["stuck"]).toBeUndefined()
+
+    const list = structured(await r.client.callTool({ name: "banyan_task_list", arguments: {} }))
+    const nodes = list["tasks"] as Array<Record<string, unknown>>
+    expect(nodes[1]?.["queue"]).toEqual({ provider: "qwen4-local", position: 1 })
+  }, 15_000)
+
   test("kill switch: banyan_kill cancels everything and BANYANCODE_MCP_KILL gates calls", async () => {
     const r = await rig()
     rigs.push(r)

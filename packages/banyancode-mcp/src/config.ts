@@ -36,12 +36,32 @@ export const AutonomyConfigSchema = z.object({
 })
 export type AutonomyConfig = z.infer<typeof AutonomyConfigSchema>
 
+// A local model provider (llama.cpp and similar) serves a free model behind
+// few server slots, so its tasks get no USD cap, an estimated timeout, and a
+// per-provider queue instead of the cloud defaults.
+export const LocalProviderSchema = z.object({
+  /** Tasks that may run at once on this provider. llama.cpp usually serves one. */
+  slots: z.number().int().min(1).max(8).optional(),
+  /** Prompt reading speed in tokens per second, for the timeout estimate. */
+  prefill_tok_s: z.number().positive().max(100_000).optional(),
+  /** Seconds per model step added to the timeout estimate. */
+  step_s: z.number().positive().max(86_400).optional(),
+})
+export type LocalProviderConfig = z.infer<typeof LocalProviderSchema>
+
+export type LocalProvider = {
+  slots: number
+  prefillTokS: number
+  stepS: number
+}
+
 export const McpServerSchema = z.object({
   default_agent: z.string().min(1).max(64).optional(),
   default_model: z.string().min(1).max(256).optional(),
   permission: z.enum(["reject", "edits"]).optional(),
   max_concurrent_tasks: z.number().int().min(1).max(32).optional(),
   task_budget_usd: z.number().min(0).max(1000).optional(),
+  local_providers: z.record(z.string().min(1).max(128), LocalProviderSchema).optional(),
   result_max_tokens: z.number().int().min(100).max(32_000).optional(),
   needs_input_timeout_seconds: z.number().int().min(60).max(86_400).optional(),
   output_max_chars: z.number().int().min(1000).max(500_000).optional(),
@@ -70,6 +90,7 @@ export type ResolvedConfig = {
   needsInputTimeoutSeconds: number
   outputMaxChars: number
   taskBudgetUsd: number
+  localProviders: Record<string, LocalProvider>
   worktree: "new" | "shared"
   defaultAgent?: string
   defaultModel?: string
@@ -84,6 +105,9 @@ export const DEFAULT_NEEDS_INPUT_TIMEOUT_SECONDS = 600
 export const DEFAULT_OUTPUT_MAX_CHARS = 8_000
 export const DEFAULT_TASK_BUDGET_USD = 5
 export const DEFAULT_AUTO_ANSWER_AFTER_SECONDS = 120
+export const DEFAULT_LOCAL_SLOTS = 1
+export const DEFAULT_LOCAL_PREFILL_TOK_S = 20
+export const DEFAULT_LOCAL_STEP_S = 60
 
 export const TOOL_GROUPS = ["task", "code"] as const
 export type ToolGroup = (typeof TOOL_GROUPS)[number]
@@ -270,6 +294,16 @@ export function resolveConfig(overrides: ConfigOverrides): ResolvedConfig {
     DEFAULT_MAX_CONCURRENT_TASKS
   const outputMaxChars =
     positiveInt(env["BANYANCODE_MCP_OUTPUT_CHARS"]) ?? stored.output_max_chars ?? DEFAULT_OUTPUT_MAX_CHARS
+  const localProviders = Object.fromEntries(
+    Object.entries(stored.local_providers ?? {}).map(([provider, settings]) => [
+      provider,
+      {
+        slots: settings.slots ?? DEFAULT_LOCAL_SLOTS,
+        prefillTokS: settings.prefill_tok_s ?? DEFAULT_LOCAL_PREFILL_TOK_S,
+        stepS: settings.step_s ?? DEFAULT_LOCAL_STEP_S,
+      },
+    ]),
+  )
   const resolved: ResolvedConfig = {
     ...(file !== undefined ? { configPath: file } : {}),
     mcp: stored,
@@ -280,6 +314,7 @@ export function resolveConfig(overrides: ConfigOverrides): ResolvedConfig {
     needsInputTimeoutSeconds: stored.needs_input_timeout_seconds ?? DEFAULT_NEEDS_INPUT_TIMEOUT_SECONDS,
     outputMaxChars: Math.max(1000, outputMaxChars),
     taskBudgetUsd: stored.task_budget_usd ?? DEFAULT_TASK_BUDGET_USD,
+    localProviders,
     worktree: stored.worktree ?? "shared",
   }
   const defaultAgent = overrides.defaultAgent ?? stored.default_agent

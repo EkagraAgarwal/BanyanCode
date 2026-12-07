@@ -17,6 +17,7 @@ describe("workstream 3c public surface", () => {
       [
         "blastRadius",
         "codeFind",
+        "excerpt",
         "explain",
         "impact",
         "ownership",

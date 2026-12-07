@@ -1,6 +1,7 @@
 import { Effect } from "effect"
 import { bfs } from "./bfs.js"
 import type { CodegraphPort } from "./codegraph-port.js"
+import { computeExcerpt, type ExcerptResult } from "./excerpt.js"
 import { makeGit, type GitPort } from "./git.js"
 import { isConfigPath, isDocPath, isTestFilePath } from "./paths.js"
 import { CALLER_EDGE_KINDS, DEPENDENCY_EDGE_KINDS, resolveFileByPath, resolveGraphTarget } from "./resolve.js"
@@ -15,6 +16,7 @@ import type {
   RepositoryContext,
   TestDerivation,
   WorkspaceContext,
+  ExcerptInput,
 } from "./types.js"
 
 /**
@@ -64,6 +66,7 @@ export interface Interface {
   readonly symbols: (input: { query: string; limit?: number }) => Effect.Effect<readonly GraphNode[]>
   readonly relationships: (input: { nodeID?: string; path?: string; depth?: number }) => Effect.Effect<readonly GraphNode[]>
   readonly findOwner: (input: { path: string; cwd?: string }) => Effect.Effect<{ owner?: string; count: number }>
+  readonly excerpt: (input: ExcerptInput) => Effect.Effect<ExcerptResult>
   readonly meta: () => Effect.Effect<GraphMeta | undefined>
 }
 
@@ -798,6 +801,8 @@ export const make = (port: CodegraphPort, options: Options = {}): Interface => {
 
   const findOwner = (input: { path: string; cwd?: string }) => git.owners(input)
 
+  const excerpt = (input: ExcerptInput): Effect.Effect<ExcerptResult> => computeExcerpt(port, input)
+
   return {
     query,
     slice,
@@ -808,6 +813,7 @@ export const make = (port: CodegraphPort, options: Options = {}): Interface => {
     symbols,
     relationships,
     findOwner,
+    excerpt,
     meta: () => port.meta(),
   }
 }

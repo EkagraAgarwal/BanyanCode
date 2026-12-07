@@ -1,11 +1,27 @@
-**Guard mode (experimental).** Turn on `guard.enabled` and, when a top-level session goes idle with changes, a separate verifier checks the exact candidate in a clean worktree before the work counts as accepted. It runs your mandatory checks, restores any protected test or benchmark file the agent changed, judges each claim the agent made with its own evidence, and returns the work for correction when a requirement fails. Reports are saved per run and available through `guard_report`. See `packages/banyancode/docs/guard.md`.
+**Local workers for slow local models.** A cloud orchestrator can now hand small, well-defined edits to a local model (for example llama.cpp on a CPU) without the local model reading BanyanCode's full prompt.
+- **`worker-local`:** a lean built-in subagent with a short worker policy and five trimmed tools. Its fixed prompt is about 1.6K tokens, against about 12K for `build`.
+- **`delegate_local`:** packs exact code excerpts, a check command and a result schema into a brief, runs `worker-local`, and returns a structured result for the orchestrator to verify.
+- **Setup:** point the worker at your local model with `agent.worker-local.model`. Mark one-slot local servers in `banyancode_local_providers`, so subagent calls to them wait in a queue instead of evicting each other's prompt cache.
+- **Measured:** on a 4-core ARM server running Qwen4-35B-A3B, a one-line fix took 3 minutes instead of 12–16.
+- **Lean read limits:** reads are capped at 200 lines, code files over 80 lines come back as an outline, and repeating a read no longer returns the whole file.
 
-**Which model actually answered.** Sessions now record the model that served each step, Anthropic fallbacks and refusal categories, including on the Claude subscription path. The message footer shows "served by …" when a fallback or a different model answered.
+**Exact code excerpts.** `repo op=excerpt` returns the exact source of symbols or `path:start-end` ranges, plus the code that calls them, trimmed to a token budget. It is also a `banyan_repo` operation over MCP. `repo` text output now shows file paths instead of internal file IDs.
 
-**Subagents.** Agents take a step cap (`steps`, and `max_steps` per call); a capped subagent reports a partial result instead of running on. Subagents can return a validated JSON result when an agent configures a `result` schema.
+**MCP tasks on local models.** List providers in `banyancode_mcp_server.local_providers`. Their tasks then:
+- have no dollar cap unless you set one;
+- get a timeout estimated from the prompt size;
+- run one at a time per server slot, showing as `queued` instead of stuck.
 
-**Tools and caching.** Tool schemas that fit OpenAI's strict mode are sent with `strict: true`. Connecting or dropping an MCP server no longer invalidates the cached tool definitions.
+`banyan_task_start` with a folder path now runs in that folder's project even when the MCP server was started somewhere else.
 
-**ChatGPT model availability.** GPT-6.2 Astra and Sol, including their fast variants, are available through ChatGPT sign-in when present in the model catalog.
+**Installing on Linux and macOS.** `npm i -g banyancode` now works when install scripts are blocked: npm 11 blocks them unless allow-listed, and Bun and pnpm skip them by default. The installed command finds and runs the right platform binary itself. Windows still needs install scripts enabled.
 
-**Known limits:** Guard mode is off by default and experimental; shell writes to protected paths are caught at verification, not blocked. Model access depends on your provider account and plan. Windows release binaries may be unsigned. Close BanyanCode before upgrading so an older background service does not keep serving requests.
+**Building BanyanCode.** Source builds find cargo in `~/.cargo/bin` even when it is not on `PATH`, so Linux builds over ssh keep the native indexer. `script/banyancode/dev-build.ts --target <os-arch>` builds other platforms, for example the Linux arm64 binary from Windows.
+
+**Prompt budget.** `bun script/banyancode/prompt-budget.ts --agent <name>` reports how many tokens each part of an agent's prompt costs.
+
+**Known limits:**
+- Local workers suit small, fully specified edits. They are not meant for searching or multi-file refactors.
+- Model access depends on your provider account and plan.
+- Windows release binaries may be unsigned.
+- Close BanyanCode before upgrading so an older background service does not keep serving requests.

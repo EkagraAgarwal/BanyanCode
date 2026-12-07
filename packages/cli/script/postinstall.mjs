@@ -5,7 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { createRequire } from "node:module"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
@@ -31,8 +31,6 @@ const sidecarName = platform === "windows" ? "banyan-indexer.exe" : "banyan-inde
 const targetBinary = path.resolve(directory, packageJson.bin[command])
 const targetSidecar = path.join(path.dirname(targetBinary), sidecarName)
 const dependencies = packageJson.optionalDependencies ?? {}
-const base = Object.keys(dependencies).find((name) => name.endsWith(`-${platform}-${arch}`))
-if (!base) throw new Error(`BanyanCode does not provide a binary for ${platform}-${arch}`)
 
 function supportsAvx2() {
   if (arch !== "x64") return false
@@ -87,30 +85,78 @@ function isMusl() {
   }
 }
 
-function packageNames() {
-  const baseline = arch === "x64" && !supportsAvx2()
+/**
+ * Platform packages to try, best first. Exported so the test suite can pin the
+ * glibc/musl and AVX2/baseline order without running an install.
+ */
+export function packageNamesFor(input) {
+  const base = Object.keys(input.dependencies).find((name) => name.endsWith(`-${input.platform}-${input.arch}`))
+  if (!base) {
+    throw new Error(
+      `BanyanCode does not provide a binary for ${input.platform}-${input.arch}. ` +
+        `Expected a banyancode-${input.platform}-${input.arch} optional dependency; ` +
+        `reinstall with optional dependencies enabled: npm install -g banyancode`,
+    )
+  }
+  const baseline = input.arch === "x64" && !input.avx2
   const names =
-    platform === "linux"
-      ? isMusl()
-        ? arch === "x64"
+    input.platform === "linux"
+      ? input.musl
+        ? input.arch === "x64"
           ? baseline
             ? [`${base}-baseline-musl`, `${base}-musl`, `${base}-baseline`, base]
             : [`${base}-musl`, `${base}-baseline-musl`, base, `${base}-baseline`]
           : [`${base}-musl`, base]
-        : arch === "x64"
+        : input.arch === "x64"
           ? baseline
             ? [`${base}-baseline`, base, `${base}-baseline-musl`, `${base}-musl`]
             : [base, `${base}-baseline`, `${base}-musl`, `${base}-baseline-musl`]
           : [base, `${base}-musl`]
-      : arch === "x64"
+      : input.arch === "x64"
         ? baseline
           ? [`${base}-baseline`, base]
           : [base, `${base}-baseline`]
         : [base]
   // Windows 11 on ARM64 can still run the x64 binary under emulation when the native one fails.
   const x64 = base.replace(/-arm64$/, "-x64")
-  const emulated = platform === "windows" && arch === "arm64" ? [`${x64}-baseline`, x64] : []
-  return [...names, ...emulated].filter((name) => dependencies[name])
+  const emulated = input.platform === "windows" && input.arch === "arm64" ? [`${x64}-baseline`, x64] : []
+  return [...names, ...emulated].filter((name) => input.dependencies[name])
+}
+
+export function packageNames() {
+  return packageNamesFor({
+    platform,
+    arch,
+    dependencies,
+    musl: platform === "linux" && isMusl(),
+    avx2: arch === "x64" && supportsAvx2(),
+  })
+}
+
+/**
+ * The platform binary a script-blocked install should run. Unlike `main()` this
+ * writes nothing: it only resolves an already installed package, so the npm
+ * launcher can use it without write access to a root-owned prefix.
+ */
+function resolveInstalledBinary() {
+  const names = packageNames()
+  const reasons = []
+  for (const name of names) {
+    try {
+      const binary = resolveBinary(name)
+      if (fs.existsSync(binary)) return binary
+      reasons.push(`${name} has no bin/${sourceBinary}`)
+    } catch (error) {
+      // Module resolution appends a multi-line require stack; only the reason matters.
+      reasons.push((error instanceof Error ? error.message : String(error)).split("\n")[0])
+    }
+  }
+  throw new Error(
+    `BanyanCode has no installed binary for ${platform}-${arch}. ` +
+      `Expected ${names.map((name) => JSON.stringify(name)).join(" or ")} as an optional dependency` +
+      `${reasons.length > 0 ? ` (${reasons.join("; ")})` : ""}. ` +
+      `Reinstall with optional dependencies enabled: npm install -g banyancode`,
+  )
 }
 
 function linkOrCopy(source, destination) {
@@ -202,9 +248,24 @@ function main() {
   )
 }
 
-try {
-  main()
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error))
-  process.exit(1)
+function invokedDirectly() {
+  const entry = process.argv[1]
+  if (entry === undefined) return false
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(entry)).href
+  } catch {
+    return false
+  }
+}
+
+// `--print-binary` is the no-write mode the packaged launcher uses when npm,
+// Bun or pnpm skipped this script: print the platform binary's path and stop.
+if (invokedDirectly()) {
+  try {
+    if (process.argv.includes("--print-binary")) console.log(resolveInstalledBinary())
+    else main()
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  }
 }

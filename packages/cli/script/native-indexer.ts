@@ -9,6 +9,11 @@
  *
  * Cross-compilation goes through `cargo-zigbuild` (zig ships a libc and a
  * linker per target, so musl and glibc both work without a per-target sysroot).
+ *
+ * cargo is looked up on PATH first, then in `$CARGO_HOME/bin` and rustup's
+ * default `~/.cargo/bin`, because rustup only adds that directory to PATH from
+ * `~/.bashrc`/`~/.profile`; a non-interactive build (a CI step, an `ssh host
+ * 'bun …'`) never sources them and would otherwise silently ship no sidecar.
  */
 import { $ } from "bun"
 import { copyFile, mkdir, stat } from "node:fs/promises"
@@ -64,13 +69,85 @@ const exists = async (file: string): Promise<boolean> => {
   }
 }
 
-const commandAvailable = (command: string, args: string[]): boolean => {
+const commandAvailable = (command: string, args: string[], env?: Record<string, string>): boolean => {
   try {
-    const result = Bun.spawnSync({ cmd: [command, ...args], stdout: "ignore", stderr: "ignore" })
+    const result = Bun.spawnSync({
+      cmd: [command, ...args],
+      stdout: "ignore",
+      stderr: "ignore",
+      ...(env === undefined ? {} : { env: { ...process.env, ...env } }),
+    })
     return result.exitCode === 0
   } catch {
     return false
   }
+}
+
+/** A cargo executable and the directory its rustc, rustup and cargo-zigbuild live in. */
+export interface CargoToolchain {
+  /** `cargo` when it is on PATH, otherwise the absolute path that was found. */
+  readonly command: string
+  /** Where the executable came from, for the build log. */
+  readonly origin: "PATH" | "CARGO_HOME" | "rustup"
+  /**
+   * Directory to prepend to PATH for cargo's children. Absent when cargo is
+   * already on PATH. A cargo outside PATH needs it because cargo runs `rustc`
+   * and the `rustup` shim beside itself, and a non-interactive shell never
+   * sourced `~/.cargo/env`.
+   */
+  readonly bin?: string
+}
+
+export interface CargoDiscovery {
+  readonly env?: Record<string, string | undefined>
+  readonly platform?: NodeJS.Platform
+  /** Whether `cargo --version` succeeds on PATH. */
+  readonly onPath?: (command: string) => boolean
+  readonly exists?: (file: string) => boolean
+}
+
+/**
+ * Find cargo without relying on an interactive shell. rustup installs it into
+ * `$CARGO_HOME/bin` (default `~/.cargo/bin`) and only `~/.bashrc` and
+ * `~/.profile` add that directory to PATH, so `ssh host 'bun
+ * script/banyancode/dev-build.ts'` cannot see it. Look on PATH first, then in
+ * `$CARGO_HOME/bin`, then in rustup's default `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin`
+ * on Windows).
+ */
+export const discoverCargo = (options: CargoDiscovery = {}): CargoToolchain | undefined => {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const exists = options.exists ?? existsSync
+  const onPath = options.onPath ?? ((command: string) => commandAvailable(command, ["--version"]))
+  if (onPath("cargo")) return { command: "cargo", origin: "PATH" }
+
+  const executable = platform === "win32" ? "cargo.exe" : "cargo"
+  const home = platform === "win32" ? env.USERPROFILE ?? env.HOME : env.HOME ?? env.USERPROFILE
+  const candidates: { origin: "CARGO_HOME" | "rustup"; file: string }[] = []
+  if (env.CARGO_HOME) candidates.push({ origin: "CARGO_HOME", file: path.join(env.CARGO_HOME, "bin", executable) })
+  if (home) candidates.push({ origin: "rustup", file: path.join(home, ".cargo", "bin", executable) })
+  const found = candidates.find((candidate) => exists(candidate.file))
+  if (!found) return undefined
+  return { command: found.file, origin: found.origin, bin: path.dirname(found.file) }
+}
+
+/** The environment override that puts a discovered cargo's directory first on PATH. */
+export const withCargoOnPath = (
+  toolchain: CargoToolchain,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, string> => {
+  if (!toolchain.bin) return {}
+  // Keep the existing spelling of the variable (`Path` on most Windows systems).
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
+  const current = env[key]
+  return { [key]: current ? `${toolchain.bin}${path.delimiter}${current}` : toolchain.bin }
+}
+
+/** rustup next to a cargo that is not on PATH, else the PATH lookup. */
+const rustupCommand = (toolchain: CargoToolchain): string => {
+  if (!toolchain.bin) return "rustup"
+  const adjacent = path.join(toolchain.bin, process.platform === "win32" ? "rustup.exe" : "rustup")
+  return existsSync(adjacent) ? adjacent : "rustup"
 }
 
 export interface BuildSidecarOptions {
@@ -107,34 +184,49 @@ export const buildNativeIndexer = async (
 
   if (await exists(out)) return out
 
-  if (!commandAvailable("cargo", ["--version"])) {
+  const cargo = discoverCargo()
+  if (!cargo) {
     if (options.required) {
       throw new Error(
-        `banyan-indexer is required for the ${item.os}-${item.arch}${item.abi ? `-${item.abi}` : ""} package but cargo is not on PATH.\n` +
+        `banyan-indexer is required for the ${item.os}-${item.arch}${item.abi ? `-${item.abi}` : ""} package but cargo was not found on PATH, in $CARGO_HOME/bin or in ~/.cargo/bin.\n` +
           "Install Rust (https://rustup.rs) and rerun the build, or use --single for a local build that falls back to the TypeScript parser.",
       )
     }
-    console.warn("[native-indexer] cargo not found, shipping without the sidecar (TypeScript fallback)")
+    console.warn(
+      "[native-indexer] cargo not found on PATH, in $CARGO_HOME/bin or in ~/.cargo/bin; shipping without the sidecar: the binary will index with the TypeScript parser instead of the native one. Install Rust (https://rustup.rs) to build it.",
+    )
     return undefined
   }
+  const pathEnv = withCargoOnPath(cargo)
+  const env = { ...process.env, ...pathEnv }
+  const rustup = rustupCommand(cargo)
+  console.log(
+    `[native-indexer] cargo: ${cargo.command}${cargo.origin === "PATH" ? " (PATH)" : ` (${cargo.origin}, ${cargo.bin} added to PATH)`}`,
+  )
 
   if (host) {
     console.log(`[native-indexer] cargo build --release (${triple})`)
-    await $`cargo build --release`.cwd(NATIVE_DIR)
-  } else if (item.os === "linux" && commandAvailable("cargo", ["zigbuild", "--help"])) {
+    await $`${cargo.command} build --release`.cwd(NATIVE_DIR).env(pathEnv)
+  } else if (item.os === "linux" && commandAvailable(cargo.command, ["zigbuild", "--help"], pathEnv)) {
     // zigbuild has no --version flag, so probe with --help. Only Linux targets use it:
     // macOS cross-builds with the system clang, and zig cannot emit the MSVC ABI.
     console.log(`[native-indexer] cargo zigbuild --release --target ${triple}`)
-    await $`rustup target add ${triple}`
-    await $`cargo zigbuild --release --target ${triple}`.cwd(NATIVE_DIR)
+    await $`${rustup} target add ${triple}`.env(pathEnv)
+    await $`${cargo.command} zigbuild --release --target ${triple}`.cwd(NATIVE_DIR).env(pathEnv)
   } else {
     // No zigbuild: a native toolchain for the target may still exist (a Windows
     // x64 runner cross-building windows-arm64 with the MSVC ARM64 toolset, for
     // example). Try it, and only then fail.
     console.warn(`[native-indexer] cargo-zigbuild not found, trying cargo build --target ${triple}`)
-    const added = Bun.spawnSync({ cmd: ["rustup", "target", "add", triple], stdout: "ignore", stderr: "ignore" })
+    const added = Bun.spawnSync({ cmd: [rustup, "target", "add", triple], env, stdout: "ignore", stderr: "ignore" })
     const built = added.exitCode === 0
-      ? Bun.spawnSync({ cmd: ["cargo", "build", "--release", "--target", triple], cwd: NATIVE_DIR, stdout: "inherit", stderr: "inherit" })
+      ? Bun.spawnSync({
+          cmd: [cargo.command, "build", "--release", "--target", triple],
+          cwd: NATIVE_DIR,
+          env,
+          stdout: "inherit",
+          stderr: "inherit",
+        })
       : undefined
     if (built?.exitCode !== 0) {
       if (options.required) {
@@ -144,7 +236,10 @@ export const buildNativeIndexer = async (
             "Release builds must ship the sidecar for every target.",
         )
       }
-      console.warn(`[native-indexer] cannot build the sidecar for ${triple}, shipping without it (TypeScript fallback)`)
+      console.warn(
+        `[native-indexer] cannot cross-compile the sidecar for ${triple} on this host; shipping without it: the ${item.os}-${item.arch} binary will index with the TypeScript parser instead of the native one.\n` +
+          "[native-indexer] to get the sidecar, build this target on its own platform, or install cargo-zigbuild and zig (cargo install cargo-zigbuild, https://ziglang.org/download).",
+      )
       return undefined
     }
   }

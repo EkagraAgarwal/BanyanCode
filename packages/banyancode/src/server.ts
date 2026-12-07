@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Cause, Effect, Schema, type Scope } from "effect"
 import { register as registerAgents } from "./agents/index.js"
+import { register as registerDelegateLocal } from "./agents/delegate-local.js"
 import { register as registerCache } from "./cache/index.js"
 import { makeServices as makeCodegraphServices, register as registerCodegraph } from "./codegraph/index.js"
 import { BanyanConfig, setConfigUpdatedListener, summarize, updateConfig, type Loaded } from "./config/index.js"
@@ -15,6 +16,7 @@ import { isHomeOrAbove } from "./codegraph/workspace-identity.js"
 import { register as registerIntel } from "./intel/index.js"
 import { register as registerLsp } from "./lsp/index.js"
 import { register as registerMesh } from "./mesh/index.js"
+import { makeLocalSlotScheduler } from "./mesh/local-slots.js"
 import { Definition, Status } from "./rpc.js"
 import { Storage } from "./storage/index.js"
 import { register as registerSystem } from "./system/index.js"
@@ -190,6 +192,10 @@ export default Plugin.define({
     )
     yield* isolated("verify", registerVerify(ctx, { ...deps, codegraph: port }))
     yield* isolated("agents", registerAgents(ctx, { config }))
+    // One queue for both spawn paths: the mesh `subagent` gate and
+    // `delegate_local`'s child-session run.
+    const localSlots = yield* makeLocalSlotScheduler()
+    yield* isolated("delegate-local", registerDelegateLocal(ctx, { codegraph: port, config, localSlots }))
     yield* isolated("websearch", registerWebsearch(ctx, { config }))
 
     // 3e — the gateway may only rewrite onto tools that are actually registered,
@@ -213,7 +219,7 @@ export default Plugin.define({
     // After yolo: guard's protected-path deny must win over yolo's allow.
     yield* isolated("guard", registerGuard(ctx, deps))
     yield* isolated("cache", registerCache(ctx, deps))
-    yield* isolated("mesh", registerMesh(ctx, deps))
+    yield* isolated("mesh", registerMesh(ctx, { ...deps, localSlots }))
     // After mesh: the persisted /max-subagents command replaces the in-memory one.
     yield* isolated("system", registerSystem(ctx, deps))
     yield* isolated("lsp", registerLsp(ctx, deps))

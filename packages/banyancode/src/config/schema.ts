@@ -89,6 +89,22 @@ export const McpServer = Schema.Struct({
 
 export type McpServer = typeof McpServer.Type
 
+// Per-provider concurrency for providers that serve one request at a time,
+// such as a local llama.cpp server (`-np 1`). Subagents targeting a provider
+// listed here queue for a slot instead of running in parallel.
+export const LocalProvider = Schema.Struct({
+  slots: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8 }))).annotate({
+    description: "Requests this provider runs at once. A llama.cpp server with `-np 1` serializes at 1. Defaults to 1.",
+  }),
+  queue_timeout_s: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 86400 })),
+  ).annotate({
+    description: "Seconds a subagent waits for a free slot before the spawn is denied. Defaults to 3600.",
+  }),
+}).annotate({ identifier: "BanyanLocalProvider" })
+
+export type LocalProvider = typeof LocalProvider.Type
+
 const AgentName = Schema.String.check(
   Schema.isPattern(/^[a-zA-Z0-9._-]+$/),
   Schema.isMinLength(1),
@@ -104,6 +120,10 @@ const agentFields = {
   // Escape hatch: explicit variant id, wins over `thinking`.
   variant: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
   permission: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  // Prompt/tool profile. "lean" swaps the plugin's orchestration and
+  // repository-intelligence blocks for one short worker policy and trims the
+  // read/edit/shell/grep/code_find schemas, for slow local models.
+  profile: Schema.optional(Schema.Literals(["default", "lean"])),
   options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(50_000))),
   steps: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
@@ -145,6 +165,10 @@ const infoFields = {
   banyancode_telegram_webhook_secret: Schema.optional(Schema.String),
   banyancode_telegram_default_session: Schema.optional(Schema.String),
   banyancode_max_subagents: Schema.optional(Schema.Number),
+  banyancode_local_providers: Schema.optional(Schema.Record(Schema.String, LocalProvider)).annotate({
+    description:
+      "Providers that run a limited number of requests at once, such as a local llama.cpp server. A subagent whose resolved model targets one of these providers waits for a slot instead of being denied, and the spawn is denied only if queue_timeout_s passes first. Other providers are unaffected.",
+  }),
   banyancode_router: Schema.optional(Schema.Literals(["off", "rules"])),
   banyancode_route_grep: Schema.optional(Schema.Boolean),
   banyancode_route_read: Schema.optional(Schema.Boolean),
