@@ -190,6 +190,11 @@ const PendingSchema = z.object({
   age_s: z.number().int().min(0),
 })
 
+const QueueSchema = z.object({
+  provider: z.string(),
+  position: z.number().int().min(1),
+})
+
 const TaskStartOutput = z.object({
   task_id: z.string(),
   status: z.string(),
@@ -198,6 +203,7 @@ const TaskStartOutput = z.object({
   isolation: z.enum(["shared", "worktree"]),
   next_checkup_in_s: z.number().int().min(0).optional(),
   pending: z.array(PendingSchema).optional(),
+  queue: QueueSchema.optional(),
   error: z.string().optional(),
   error_code: z.string().optional(),
 })
@@ -209,6 +215,7 @@ const StatusOutput = z.object({
   agent: z.string().optional(),
   model: z.string().optional(),
   pending: z.array(PendingSchema),
+  queue: QueueSchema.optional(),
   cost: z.number(),
   tokens: z.object({ input: z.number(), output: z.number() }),
   files_changed: z.number().int().min(0),
@@ -259,6 +266,7 @@ const CheckupOutput = z.object({
       done_with_failures: z.boolean().optional(),
       cost: z.number(),
       tokens: z.object({ input: z.number(), output: z.number() }),
+      queue: QueueSchema.optional(),
       stuck: z.object({ kind: z.enum(["no_progress", "loop"]), detail: z.string() }).optional(),
       next_checkup_in_s: z.number().int().min(0).optional(),
       budget: z.object({
@@ -428,6 +436,7 @@ const statusOut = (record: TaskRecord) => ({
   ...(record.agent !== undefined ? { agent: record.agent } : {}),
   ...(record.model !== undefined ? { model: record.model } : {}),
   pending: pendingOut(record),
+  ...(record.queue !== undefined ? { queue: record.queue } : {}),
   cost: Math.round(record.cost * 10_000) / 10_000,
   tokens: { ...record.tokens },
   files_changed: taskFilesChanged(record),
@@ -456,6 +465,7 @@ const startOut = (record: TaskRecord) => ({
   autonomy: record.autonomy,
   isolation: record.isolation,
   ...(record.pending.length > 0 ? { pending: pendingOut(record) } : {}),
+  ...(record.queue !== undefined ? { queue: record.queue } : {}),
   ...(record.error !== undefined ? { error: record.error } : {}),
   ...(record.errorCode !== undefined ? { error_code: record.errorCode } : {}),
 })
@@ -488,6 +498,7 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
         "Delegate work to BanyanCode and return an opaque task handle. BanyanCode runs the task on its own " +
         "(with its own subagents) and keeps running after this client disconnects. " +
         "Then supervise cheaply with banyan_checkup instead of polling. " +
+        "A local_providers model gets no USD cap, an estimated timeout and a per-provider queue. " +
         HANDLE_LIFETIME,
       inputSchema: StartInput,
       outputSchema: TaskStartOutput,
@@ -577,6 +588,7 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
         "One cheap supervision call for every active task: status, progress digest of new durable events " +
         "since the cursor (steps, tool calls, files, last assistant text), pending questions and permission " +
         "asks, cost/tokens, stuck or loop detection, a suggested next checkup interval, and a new cursor. " +
+        "A local task waiting for a provider slot is queued with its queue provider and position. " +
         "Prefer this over repeated banyan_task_status calls.",
       inputSchema: CheckupInput,
       outputSchema: CheckupOutput,
@@ -612,6 +624,7 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
       title: "Task status",
       description:
         "Poll one task: status, phase, pending asks, cost, tokens, files changed, last assistant text. " +
+        "A local task waiting for a provider slot reports status queued with its queue position. " +
         "wait_seconds long-polls for a state change. For many tasks use banyan_checkup. " +
         HANDLE_LIFETIME,
       inputSchema: StatusInput,

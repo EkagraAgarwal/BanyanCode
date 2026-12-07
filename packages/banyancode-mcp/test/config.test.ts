@@ -94,6 +94,32 @@ describe("resolveConfig", () => {
     expect(config.autonomy.profiles["trusted"]?.rules[0]?.effect).toBe("allow")
   })
 
+  test("reads local_providers and applies the per-provider defaults", () => {
+    const root = temp()
+    writeFileSync(
+      path.join(root, "banyancode.json"),
+      JSON.stringify({
+        banyancode_mcp_server: {
+          local_providers: {
+            "qwen4-local": {},
+            llama: { slots: 2, prefill_tok_s: 45, step_s: 90 },
+          },
+        },
+      }),
+    )
+    const config = resolveConfig({ cwd: root, env: {} })
+    expect(config.localProviders).toEqual({
+      "qwen4-local": { slots: 1, prefillTokS: 20, stepS: 60 },
+      llama: { slots: 2, prefillTokS: 45, stepS: 90 },
+    })
+  })
+
+  test("no local_providers means no local providers", () => {
+    const root = temp()
+    const config = resolveConfig({ cwd: root, configPath: path.join(root, "missing.json"), env: {} })
+    expect(config.localProviders).toEqual({})
+  })
+
   test("stored config can never express yolo; --allow-yolo selects it", () => {
     const root = temp()
     writeFileSync(
