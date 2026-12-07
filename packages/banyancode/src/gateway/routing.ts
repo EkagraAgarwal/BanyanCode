@@ -12,6 +12,10 @@ export const GATEWAY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "glob
 
 export const DEFAULT_READ_OUTLINE_LINES = 400
 
+/** Lean workers read on a slow local model: outline early and cap the page. */
+export const LEAN_READ_OUTLINE_LINES = 80
+export const LEAN_READ_LIMIT = 200
+
 /** Files whose extension identifies code; kept in sync with `isCodePath`. */
 const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs",
@@ -132,11 +136,14 @@ const fallback = (reason: string): Decision => ({ route: "fallback", reason })
 const augment = (reason: string): Decision => ({ route: "augment", reason })
 const swap = (reason: string, to: GatewayTarget): Decision => ({ route: "swap", reason, target: to })
 
+/** `lean` is opt-in: every caller without it gets exactly today's decisions. */
+type LeanDecideInput = DecideInput & { readonly lean?: boolean }
+
 /**
  * The decision for one call. `decide` never throws: an unexpected argument
  * shape is "direct", not a failed tool call.
  */
-export const decide = (input: DecideInput): Decision => {
+export const decide = (input: LeanDecideInput): Decision => {
   try {
     return decideUnsafe(input)
   } catch {
@@ -144,16 +151,17 @@ export const decide = (input: DecideInput): Decision => {
   }
 }
 
-const decideUnsafe = (input: DecideInput): Decision => {
+const decideUnsafe = (input: LeanDecideInput): Decision => {
   if (!GATEWAY_TOOLS.has(input.tool)) return direct("not-gateway-tool")
-  // The escape hatch: an identical call that already swapped runs the real tool.
-  if (input.repeat) return direct("repeat")
+  // The escape hatch is for default agents only: a lean worker that repeats a
+  // swapped call must get the outline again, never the whole file.
+  if (input.repeat && input.lean !== true) return direct("repeat")
   if (input.tool === "read") return decideRead(input)
   if (input.tool === "grep") return decideGrep(input)
   return decideGlob(input)
 }
 
-const decideRead = (input: DecideInput): Decision => {
+const decideRead = (input: LeanDecideInput): Decision => {
   const path = scopePath(input.arguments.path ?? input.arguments.filePath)
   if (path === undefined) return direct("no-path")
   if (isExternalPath(path, input.root)) return direct("outside-project")
@@ -170,7 +178,8 @@ const decideRead = (input: DecideInput): Decision => {
   if (!input.probe.graphBuilt) return fallback("graph-unbuilt")
   if (input.probe.indexed !== true) return fallback("not-indexed")
   if (input.probe.fileStale === true) return fallback("file-stale")
-  if ((input.probe.lines ?? 0) <= input.readOutlineLines) return augment("small-file")
+  const threshold = input.lean === true ? LEAN_READ_OUTLINE_LINES : input.readOutlineLines
+  if ((input.probe.lines ?? 0) <= threshold) return augment("small-file")
   if (!input.allows("repo")) return fallback("tool-unavailable")
   return swap("outline", target("repo", { op: "outline", path }, "outline"))
 }
