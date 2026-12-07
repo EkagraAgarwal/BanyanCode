@@ -18,6 +18,10 @@ import { fileDiff } from "./file-diff.js"
 
 export const name = "patch"
 
+// OpenAI models are trained on a tool named apply_patch. Keep one executor and one V4A
+// description, and let the per-model hook advertise the name those models expect.
+const DESCRIPTION_APPLY_PATCH = DESCRIPTION.replace("`patch`", "`apply_patch`")
+
 export const Input = Schema.Struct({
   patchText: Schema.String.annotate({
     description: "The full patch text describing add, update, and delete operations",
@@ -320,11 +324,19 @@ export const Plugin = {
       Effect.sync(() => {
         const usePatch =
           event.model.id.includes("gpt-") && !event.model.id.includes("oss") && !event.model.id.includes("gpt-4")
-        if (usePatch) {
-          delete event.tools.edit
-          delete event.tools.write
+        if (!usePatch) {
+          delete event.tools.patch
+          delete event.tools.apply_patch
           return
         }
+        delete event.tools.edit
+        delete event.tools.write
+        const tool = event.tools.patch
+        if (!tool) return
+        // Move the existing definition rather than copying it: request preparation maps a renamed
+        // key back to this tool by object identity, and the executor keeps its `patch` id.
+        tool.description = DESCRIPTION_APPLY_PATCH
+        event.tools.apply_patch = tool
         delete event.tools.patch
       })
     yield* ctx.session.hook("context", hook)

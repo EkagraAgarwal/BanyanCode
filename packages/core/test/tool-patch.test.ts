@@ -1,6 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
+import type { ToolDefinition } from "@opencode/ai/effect"
 import { Effect, Exit, Layer, Schema } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -148,6 +149,23 @@ const call = (patchText: string, id = "call-patch") => ({
   call: { type: "tool-call" as const, id, name: "patch", input: { patchText } },
 })
 
+const applyCall = (patchText: string, definitions: ReadonlyMap<string, ToolDefinition>, id = "call-apply-patch") => {
+  const base = call(patchText, id)
+  return { ...base, call: { ...base.call, name: "apply_patch" }, definitions }
+}
+
+const contextEvent = (id: string): SessionHooks["context"] => ({
+  sessionID,
+  agent: toolIdentity.agent,
+  model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make(id) }),
+  system: [],
+  messages: [],
+  tools: Object.fromEntries(
+    ["patch", "edit", "write", "read"].map((name) => [name, { description: name, input: { type: "object" } }]),
+  ),
+  options: {},
+})
+
 const exists = (target: string) =>
   Effect.promise(() =>
     fs.stat(target).then(
@@ -170,27 +188,122 @@ describe("PatchTool", () => {
   it.live("selects the same edit tools for compaction and generate requests as the agent loop", () =>
     withTempTool(() =>
       Effect.gen(function* () {
-        const event = (id: string): SessionHooks["context"] => ({
-          sessionID,
-          agent: toolIdentity.agent,
-          model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make(id) }),
-          system: [],
-          messages: [],
-          tools: Object.fromEntries(
-            ["patch", "edit", "write", "read"].map((name) => [name, { description: name, input: { type: "object" } }]),
-          ),
-          options: {},
-        })
+        const cases = [
+          ["claude-sonnet-4", ["edit", "read", "write"]],
+          ["qwen3-coder", ["edit", "read", "write"]],
+          ["gpt-4.1", ["edit", "read", "write"]],
+          ["gpt-oss-120b", ["edit", "read", "write"]],
+          ["gpt-5", ["apply_patch", "read"]],
+          ["gpt-6.2", ["apply_patch", "read"]],
+        ] as const
         for (const name of ["context", "compaction", "generate"]) {
           const hook = sessionHooks.get(name)
           expect(hook).toBeDefined()
-          const claude = event("claude-sonnet-4")
-          yield* hook!(claude)
-          expect(Object.keys(claude.tools)).toEqual(["edit", "write", "read"])
-          const gpt = event("gpt-5")
-          yield* hook!(gpt)
-          expect(Object.keys(gpt.tools)).toEqual(["patch", "read"])
+          for (const [id, tools] of cases) {
+            const event = contextEvent(id)
+            yield* hook!(event)
+            expect(Object.keys(event.tools).sort()).toEqual([...tools])
+            if (tools[0] === "apply_patch") {
+              expect(event.tools.apply_patch?.description.startsWith("Use the `apply_patch` tool")).toBe(true)
+              expect(event.tools.patch).toBeUndefined()
+            }
+          }
         }
+      }),
+    ),
+  )
+
+  it.live("advertises apply_patch for gpt-6.2 only after the context hook renames the patch definition", () =>
+    withTempTool((_directory, registry) =>
+      Effect.gen(function* () {
+        const definitions = yield* toolDefinitions(registry)
+        const patch = definitions.find((tool) => tool.name === "patch")
+        expect(patch).toBeDefined()
+        if (!patch) return
+        const event = {
+          ...contextEvent("gpt-6.2"),
+          tools: Object.fromEntries(
+            definitions.map((tool) => [tool.name, { description: tool.description, input: tool.inputSchema }]),
+          ),
+        }
+        yield* sessionHooks.get("context")!(event)
+        expect(event.tools).toHaveProperty("apply_patch")
+        expect(event.tools).not.toHaveProperty("patch")
+        expect(event.tools).not.toHaveProperty("edit")
+        expect(event.tools).not.toHaveProperty("write")
+        expect(event.tools.apply_patch?.description.startsWith("Use the `apply_patch` tool")).toBe(true)
+        expect(event.tools.apply_patch?.input).toEqual(patch.inputSchema)
+      }),
+    ),
+  )
+
+  it.live("executes a V4A patch when an OpenAI model calls apply_patch", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        const patch = (yield* toolDefinitions(registry)).find((tool) => tool.name === "patch")
+        expect(patch).toBeDefined()
+        if (!patch) return
+        const definitions = new Map([["apply_patch", patch]])
+        const settled = yield* executeTool(
+          registry,
+          applyCall("*** Begin Patch\n*** Add File: applied.txt\n+applied\n*** End Patch", definitions),
+        )
+        expect(settled).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: "Success. Updated the following files:\nA applied.txt" }],
+        })
+        expect(assertions).toMatchObject([{ action: "edit", resources: ["applied.txt"] }])
+        expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "applied.txt"), "utf8"))).toBe("applied\n")
+      }),
+    ),
+  )
+
+  it.live("returns the patch recovery output when an apply_patch call fails", () =>
+    withTempTool((_directory, registry) =>
+      Effect.gen(function* () {
+        const patch = (yield* toolDefinitions(registry)).find((tool) => tool.name === "patch")
+        expect(patch).toBeDefined()
+        if (!patch) return
+        expect(yield* executeTool(registry, applyCall("invalid patch", new Map([["apply_patch", patch]])))).toEqual({
+          status: "error",
+          error: {
+            type: "tool.execution",
+            message: "patch verification failed: The first line of the patch must be '*** Begin Patch'",
+          },
+        })
+      }),
+    ),
+  )
+
+  it.live("keeps the edit permission action for the renamed apply_patch definition", () =>
+    withTempTool((_directory, registry) =>
+      Effect.gen(function* () {
+        const permissions: Permission.Ruleset = [{ action: "edit", resource: "*", effect: "deny" }]
+        const denied = yield* toolDefinitions(registry, permissions)
+        expect(denied.map((tool) => tool.name)).not.toContain("patch")
+        const event = {
+          ...contextEvent("gpt-6.2"),
+          tools: Object.fromEntries(
+            denied.map((tool) => [tool.name, { description: tool.description, input: tool.inputSchema }]),
+          ),
+        }
+        yield* sessionHooks.get("context")!(event)
+        expect(event.tools).not.toHaveProperty("apply_patch")
+        expect(event.tools).not.toHaveProperty("patch")
+        expect(event.tools).not.toHaveProperty("edit")
+        expect(event.tools).not.toHaveProperty("write")
+
+        const patch = (yield* toolDefinitions(registry)).find((tool) => tool.name === "patch")
+        expect(patch).toBeDefined()
+        if (!patch) return
+        yield* executeTool(
+          registry,
+          applyCall(
+            "*** Begin Patch\n*** Add File: permitted.txt\n+permitted\n*** End Patch",
+            new Map([["apply_patch", patch]]),
+          ),
+        )
+        expect(assertions).toMatchObject([{ action: "edit", resources: ["permitted.txt"] }])
       }),
     ),
   )
