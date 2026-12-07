@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
-import { LanguageModel } from "@opencode/ai/effect"
+import { LanguageModel, type LLMRequest } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM, compileRequest } from "@opencode/ai/testing"
 import path from "path"
 import { Money } from "@opencode/schema/money"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -58,6 +58,12 @@ const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 }
 
 const outputSessionID = (value: unknown) =>
   Schema.decodeUnknownSync(Schema.Struct({ sessionID: Session.ID }))(value).sessionID
+
+/** Each Step's tool list as the provider body carries it, so Steps can be compared byte for byte. */
+const providerTools = (requests: ReadonlyArray<LLMRequest>) =>
+  Effect.forEach(requests, (request) =>
+    compileRequest(request).pipe(Effect.map((compiled) => JSON.stringify(compiled.body.tools))),
+  )
 
 const executionNode = makeGlobalNode({
   service: SessionExecution.Service,
@@ -595,6 +601,158 @@ describe("SubagentTool", () => {
         output: { partial: true, structured: { verdict: "fail", summary: "cut short" } },
       })
       expect((yield* llm.requests())[0]?.toolChoice?.name).toBe("structured_output")
+    }))),
+  )
+
+  completionIt.live("keeps one advertised tool list across the Steps of a capped structured child", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Stable capped tools parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const agents = yield* Agent.Service.pipe(Effect.provide(locations.get(parent.location)))
+      yield* agents.transform((editor) => editor.update(Agent.ID.make("reviewer"), (agent) => { agent.steps = 3 }))
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const llm = yield* TestLLM.Test
+      // Two ordinary Steps, then the capped Step that must answer with the result tool.
+      yield* llm.push(
+        TestLLM.toolCall("stable-cap-1", "unavailable_tool", {}),
+        TestLLM.toolCall("stable-cap-2", "unavailable_tool", {}),
+        TestLLM.toolCall("stable-cap-result", "structured_output", { verdict: "fail", summary: "cut short" }),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-stable-capped-tools",
+          name: SubagentTool.name,
+          input: {
+            agent: "reviewer",
+            description: "stable capped review",
+            prompt: "review",
+            max_steps: 3,
+            result: reviewResult,
+          },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        output: { partial: true, structured: { verdict: "fail", summary: "cut short" } },
+      })
+      const requests = yield* llm.requests()
+      expect(requests.map((request) => request.toolChoice?.name)).toEqual([undefined, undefined, "structured_output"])
+      // The capped Step must keep every tool, in the same order, with identical bytes: tools come
+      // before the messages in the provider's prompt, so any change re-reads the whole conversation.
+      expect(new Set(yield* providerTools(requests)).size).toBe(1)
+      expect(requests[0]?.tools.map((tool) => tool.name)).toContain("subagent")
+      expect(requests[0]?.tools.filter((tool) => tool.name === "structured_output")).toHaveLength(1)
+      expect(requests[0]?.tools.at(-1)?.name).toBe("structured_output")
+      expect(requests.at(-1)?.tools.map((tool) => tool.name)).toEqual(requests[0]?.tools.map((tool) => tool.name))
+    }))),
+  )
+
+  completionIt.live("keeps one advertised tool list across a normal Step and the forced result Step", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Stable forced tools parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const llm = yield* TestLLM.Test
+      // The model stops on Step 2, so Step 3 is the forced result Step rather than the cap.
+      yield* llm.push(
+        TestLLM.toolCall("stable-forced-1", "unavailable_tool", {}),
+        TestLLM.text("review complete", "stable-forced-text"),
+        TestLLM.toolCall("stable-forced-result", "structured_output", { verdict: "pass", summary: "ok" }),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-stable-forced-tools",
+          name: SubagentTool.name,
+          input: {
+            agent: "reviewer",
+            description: "stable forced review",
+            prompt: "review",
+            max_steps: 5,
+            result: reviewResult,
+          },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        output: { structured: { verdict: "pass", summary: "ok" } },
+      })
+      const requests = yield* llm.requests()
+      expect(requests.map((request) => request.toolChoice?.name)).toEqual([undefined, undefined, "structured_output"])
+      expect(new Set(yield* providerTools(requests)).size).toBe(1)
+    }))),
+  )
+
+  completionIt.live("accepts an early structured result and ends without a forced Step", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((dir) => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        title: "Early structured parent",
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const llm = yield* TestLLM.Test
+      // The result tool is advertised from Step 1, so a model may answer with it before the cap.
+      yield* llm.push(
+        TestLLM.toolCall("early-work", "unavailable_tool", {}),
+        TestLLM.toolCall("early-result", "structured_output", { verdict: "pass", summary: "answered early" }),
+      )
+      const result = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-early-structured",
+          name: SubagentTool.name,
+          input: {
+            agent: "reviewer",
+            description: "early structured review",
+            prompt: "review",
+            max_steps: 5,
+            result: reviewResult,
+          },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        output: { structured: { verdict: "pass", summary: "answered early" } },
+      })
+      expect(result).not.toMatchObject({ output: { partial: true } })
+      const requests = yield* llm.requests()
+      expect(requests).toHaveLength(2)
+      expect(requests.map((request) => request.toolChoice?.name)).toEqual([undefined, undefined])
+      expect(new Set(yield* providerTools(requests)).size).toBe(1)
+      const childID = outputSessionID(result.metadata)
+      expect((yield* sessions.get(childID)).metadata?.["opencode.subagent.structured"]).toEqual({
+        verdict: "pass",
+        summary: "answered early",
+      })
     }))),
   )
 

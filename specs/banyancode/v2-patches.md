@@ -322,6 +322,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `.github/ISSUE_TEMPLATE/*` | branding | BanyanCode issue forms | — |
 | `packages/core/src/agent.ts` | hook | exposes the agent result schema to the subagent runner | — |
 | `packages/core/src/session/runner/llm.ts` | hook | enforces min(agent steps, call max_steps), marks capped children partial, and runs the forced structured-result step | — |
+| `packages/core/src/session/runner/llm.ts` | fix | subagent steps keep one byte-identical tool list: `structured_output` is advertised from the first step and forced steps steer with `toolChoice`, so the provider prompt cache survives the capped and forced-result steps | — |
 | `packages/core/src/session/runner/max-steps.ts` | hook | per-call step cap stored in child session metadata | — |
 | `packages/core/src/session/subagent-completion.ts` | hook | returns structured and partial results to the parent | — |
 | `packages/core/src/session/subagent-result.ts` | hook | JSON Schema result validation (Ajv, lazy-loaded) and the structured_output tool | — |
