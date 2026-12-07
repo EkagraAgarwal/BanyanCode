@@ -69,7 +69,7 @@ const exists = async (file: string): Promise<boolean> => {
   }
 }
 
-const commandAvailable = (command: string, args: string[], env?: Record<string, string>): boolean => {
+const commandAvailable = (command: string, args: string[], env?: Record<string, string | undefined>): boolean => {
   try {
     const result = Bun.spawnSync({
       cmd: [command, ...args],
@@ -143,6 +143,17 @@ export const withCargoOnPath = (
   return { [key]: current ? `${toolchain.bin}${path.delimiter}${current}` : toolchain.bin }
 }
 
+/**
+ * The complete child environment for cargo, rustup and zig: everything in
+ * `env` plus the cargo directory on PATH. Bun's `$.env()` and `spawnSync({ env })`
+ * replace the environment rather than merging into it, so an override alone
+ * would drop PATH and break `cargo zigbuild` (it could not find zig).
+ */
+export const cargoEnv = (
+  toolchain: CargoToolchain,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, string | undefined> => ({ ...env, ...withCargoOnPath(toolchain, env) })
+
 /** rustup next to a cargo that is not on PATH, else the PATH lookup. */
 const rustupCommand = (toolchain: CargoToolchain): string => {
   if (!toolchain.bin) return "rustup"
@@ -197,8 +208,7 @@ export const buildNativeIndexer = async (
     )
     return undefined
   }
-  const pathEnv = withCargoOnPath(cargo)
-  const env = { ...process.env, ...pathEnv }
+  const env = cargoEnv(cargo)
   const rustup = rustupCommand(cargo)
   console.log(
     `[native-indexer] cargo: ${cargo.command}${cargo.origin === "PATH" ? " (PATH)" : ` (${cargo.origin}, ${cargo.bin} added to PATH)`}`,
@@ -206,13 +216,13 @@ export const buildNativeIndexer = async (
 
   if (host) {
     console.log(`[native-indexer] cargo build --release (${triple})`)
-    await $`${cargo.command} build --release`.cwd(NATIVE_DIR).env(pathEnv)
-  } else if (item.os === "linux" && commandAvailable(cargo.command, ["zigbuild", "--help"], pathEnv)) {
+    await $`${cargo.command} build --release`.cwd(NATIVE_DIR).env(env)
+  } else if (item.os === "linux" && commandAvailable(cargo.command, ["zigbuild", "--help"], env)) {
     // zigbuild has no --version flag, so probe with --help. Only Linux targets use it:
     // macOS cross-builds with the system clang, and zig cannot emit the MSVC ABI.
     console.log(`[native-indexer] cargo zigbuild --release --target ${triple}`)
-    await $`${rustup} target add ${triple}`.env(pathEnv)
-    await $`${cargo.command} zigbuild --release --target ${triple}`.cwd(NATIVE_DIR).env(pathEnv)
+    await $`${rustup} target add ${triple}`.env(env)
+    await $`${cargo.command} zigbuild --release --target ${triple}`.cwd(NATIVE_DIR).env(env)
   } else {
     // No zigbuild: a native toolchain for the target may still exist (a Windows
     // x64 runner cross-building windows-arm64 with the MSVC ARM64 toolset, for
