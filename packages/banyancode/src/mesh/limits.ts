@@ -7,6 +7,18 @@ import { countRunningDescendants, descendantsOf, rootOf, stateOf, type LiveState
 export const DEFAULT_MAX_SUBAGENTS = 5
 export const MAX_SUBAGENTS_LIMIT = 20
 
+/** Local provider defaults: one request at a time (llama.cpp `-np 1`), an hour of waiting. */
+export const DEFAULT_LOCAL_SLOTS = 1
+export const MAX_LOCAL_SLOTS = 8
+export const DEFAULT_LOCAL_QUEUE_TIMEOUT_S = 3600
+export const MIN_LOCAL_QUEUE_TIMEOUT_S = 10
+export const MAX_LOCAL_QUEUE_TIMEOUT_S = 86400
+
+export interface LocalProviderLimit {
+  readonly slots: number
+  readonly queueTimeoutS: number
+}
+
 /** v1 nested explore budget: one concurrent, five per coder per hour. */
 export const MAX_NESTED_EXPLORE_PER_CODER = 1
 export const MAX_NESTED_EXPLORE_LIFETIME_PER_CODER = 5
@@ -16,12 +28,36 @@ export interface LimitsConfigSnapshot {
   readonly maxSubagents: number
   readonly backgroundSubagents: boolean
   readonly swarmMode: boolean
+  readonly localProviders: ReadonlyMap<string, LocalProviderLimit>
 }
 
 export interface LimitsState {
   maxSubagents?: number
   swarmMode?: boolean
 }
+
+const clampInt = (value: number | undefined, minimum: number, maximum: number, fallback: number): number =>
+  value !== undefined && Number.isFinite(value) ? Math.min(maximum, Math.max(minimum, Math.trunc(value))) : fallback
+
+/**
+ * `banyancode_local_providers` as a map. The schema already bounds the values;
+ * clamping here keeps a hand-written config or a future schema change honest.
+ */
+export const readLocalProviders = (config: BanyanConfigInfo): ReadonlyMap<string, LocalProviderLimit> =>
+  new Map(
+    Object.entries(config.banyancode_local_providers ?? {}).map(([providerID, value]) => [
+      providerID,
+      {
+        slots: clampInt(value.slots, 1, MAX_LOCAL_SLOTS, DEFAULT_LOCAL_SLOTS),
+        queueTimeoutS: clampInt(
+          value.queue_timeout_s,
+          MIN_LOCAL_QUEUE_TIMEOUT_S,
+          MAX_LOCAL_QUEUE_TIMEOUT_S,
+          DEFAULT_LOCAL_QUEUE_TIMEOUT_S,
+        ),
+      },
+    ]),
+  )
 
 export const readLimits = (config: BanyanConfigInfo, state: LimitsState = {}): LimitsConfigSnapshot => {
   const raw = state.maxSubagents ?? config.banyancode_max_subagents ?? DEFAULT_MAX_SUBAGENTS
@@ -32,6 +68,7 @@ export const readLimits = (config: BanyanConfigInfo, state: LimitsState = {}): L
     maxSubagents,
     backgroundSubagents: config.banyancode_background_subagents !== false,
     swarmMode: state.swarmMode ?? config.banyancode_swarm_mode === true,
+    localProviders: readLocalProviders(config),
   }
 }
 
@@ -272,6 +309,15 @@ export interface ToolGuardDecision {
 }
 
 /**
+ * Background gate for the `subagent` tool, shared by the guard and the local
+ * provider queue so a disabled background spawn is denied before it waits.
+ */
+export const backgroundSubagentDenial = (background: boolean, backgroundEnabled: boolean): string | undefined =>
+  background && !backgroundEnabled
+    ? "Background subagents are disabled by banyancode_background_subagents=false. Spawn this subagent in the foreground (background omitted or false)."
+    : undefined
+
+/**
  * `tool` hook `execute.before` decision for the v2 `subagent` tool. The
  * permission hook cannot see `background` or nested-spawn intent (v2 passes
  * only resources/source), so the background gate and the coder→explore budget
@@ -295,13 +341,8 @@ export const subagentToolGuard = (input: {
   // Follow-ups continue an existing child; they consume no new slot and carry
   // no background intent, so neither limit applies.
   if (input.followUpSessionID !== undefined) return { deny: false }
-  if (input.background && !input.backgroundEnabled) {
-    return {
-      deny: true,
-      message:
-        "Background subagents are disabled by banyancode_background_subagents=false. Spawn this subagent in the foreground (background omitted or false).",
-    }
-  }
+  const backgroundDenial = backgroundSubagentDenial(input.background, input.backgroundEnabled)
+  if (backgroundDenial !== undefined) return { deny: true, message: backgroundDenial }
   const limit = subagentLimitDecision({
     sessions: input.sessions,
     live: input.live,

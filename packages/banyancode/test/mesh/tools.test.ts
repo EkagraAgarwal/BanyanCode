@@ -2,12 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Exit } from "effect"
+import { Duration, Effect, Exit, Fiber } from "effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { SubagentMetadata } from "@opencode/schema/session-metadata"
 import { BanyanConfig } from "../../src/config/index.js"
 import { makeMesh, type MeshService } from "../../src/mesh/service.js"
 import type { SessionPort } from "../../src/mesh/session-port.js"
+import { makeLocalSlotScheduler, type LocalSlotScheduler } from "../../src/mesh/local-slots.js"
 import { buildMeshTools } from "../../src/mesh/tools.js"
 import { makeSharedMemoryTool } from "../../src/mesh/shared-memory.js"
 import { Definition, handlers } from "../../src/mesh/rpc.js"
@@ -29,6 +30,7 @@ interface Harness {
   readonly storage: StorageInterface
   readonly mesh: MeshService
   readonly sessions: SessionPort
+  readonly localSlots: LocalSlotScheduler
   readonly ctx: Context
   readonly prompts: Array<{ sessionID: string; text: string; delivery?: string; resume?: boolean }>
   readonly synthetics: Array<{ sessionID: string; text: string }>
@@ -111,9 +113,10 @@ const withHarness = async (
             },
           } as unknown as Context
           const mesh = yield* makeMesh({ storage, config, sessions })
+          const localSlots = yield* makeLocalSlotScheduler()
 
           yield* Effect.promise(() =>
-            fn({ storage, mesh, sessions, ctx, prompts: promptEvents, synthetics: syntheticEvents, interrupted }),
+            fn({ storage, mesh, sessions, localSlots, ctx, prompts: promptEvents, synthetics: syntheticEvents, interrupted }),
           )
         }),
       ),
@@ -133,7 +136,12 @@ const context = (sessionID: string, agent: string) =>
   }) as never
 
 const tool = (harness: Harness, name: string) => {
-  const found = buildMeshTools({ ctx: harness.ctx, mesh: harness.mesh, sessions: harness.sessions }).find(
+  const found = buildMeshTools({
+    ctx: harness.ctx,
+    mesh: harness.mesh,
+    sessions: harness.sessions,
+    localSlots: harness.localSlots,
+  }).find(
     (candidate) => candidate.name === name,
   )
   if (found === undefined) throw new Error(`tool not found: ${name}`)
@@ -414,6 +422,52 @@ describe("mesh tools on a real plugin database", () => {
       expect(steered.delivered).toBe(1)
       expect(killed.killed).toBe(1)
       expect(calls).toEqual(["steer:coder:focus", "kill:coder:done"])
+    })
+  })
+
+  test("mesh_status shows a child waiting for a local provider slot", async () => {
+    await withHarness(async (harness) => {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* harness.localSlots.acquire({
+            toolCallID: "holder",
+            providerID: "qwen4-local",
+            slots: 1,
+            timeout: Duration.seconds(60),
+            sessionID: "root",
+            agent: "coder",
+          })
+          const waiter = yield* harness.localSlots
+            .acquire({
+              toolCallID: "waiting",
+              providerID: "qwen4-local",
+              slots: 1,
+              timeout: Duration.seconds(60),
+              sessionID: "root",
+              agent: "worker-local",
+              label: "fix calc",
+            })
+            .pipe(Effect.forkChild({ startImmediately: true }))
+          for (let attempt = 0; attempt < 200; attempt += 1) {
+            const providers = yield* harness.localSlots.status()
+            if (providers.some((provider) => provider.queue.length > 0)) break
+            yield* Effect.yieldNow
+          }
+
+          const result = yield* tool(harness, "mesh_status").execute({} as never, context("root", "orchestrator"))
+          const queued = (result.output as { queued: Array<Record<string, unknown>> }).queued
+          expect(queued).toHaveLength(1)
+          expect(queued[0]).toMatchObject({
+            agent: "worker-local",
+            provider: "qwen4-local",
+            position: 1,
+          })
+          expect(queued[0]?.waiting_s as number).toBeGreaterThanOrEqual(0)
+
+          yield* Fiber.interrupt(waiter)
+          yield* harness.localSlots.release("holder")
+        }),
+      )
     })
   })
 })

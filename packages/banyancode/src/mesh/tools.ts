@@ -1,7 +1,8 @@
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Schema } from "effect"
-import { descendantsOf, flattenTree } from "./status.js"
+import { descendantsOf, flattenTree, rootOf } from "./status.js"
+import type { LocalSlotScheduler } from "./local-slots.js"
 import type { MeshService, ReviewSpec } from "./service.js"
 import type { SessionPort } from "./session-port.js"
 import { idempotencyKeyFor } from "./payload.js"
@@ -448,6 +449,15 @@ export const MeshStatusOutput = Schema.Struct({
       status: Schema.String,
     }),
   ),
+  /** Subagents waiting for a local provider slot, oldest first. */
+  queued: Schema.Array(
+    Schema.Struct({
+      agent: Schema.String,
+      provider: Schema.String,
+      position: Schema.Number,
+      waiting_s: Schema.Number,
+    }),
+  ),
   recentActivity: Schema.Array(
     Schema.Struct({
       at: Schema.Number,
@@ -456,23 +466,26 @@ export const MeshStatusOutput = Schema.Struct({
   ),
 })
 
-const EMPTY_STATUS = { agents: [], recentActivity: [] }
+const EMPTY_STATUS = { agents: [], queued: [], recentActivity: [] }
 
 const makeMeshStatusTool = (deps: {
   readonly ctx: Context
   readonly mesh: MeshService
+  readonly localSlots: LocalSlotScheduler
 }): Tool.Info<typeof MeshStatusInput, typeof MeshStatusOutput> => ({
   name: "mesh_status",
   description:
     "Use when:\n" +
     "  you need a snapshot of the subagent mesh: which peer agents are " +
-    "  active/idle/disconnected for the current orchestration tree and what " +
-    "  recent peer activity looks like.\n" +
+    "  active/idle/disconnected for the current orchestration tree, which " +
+    "  children are queued for a local model provider, and what recent peer " +
+    "  activity looks like.\n" +
     "Examples\n" +
     '  - "What\'s the state of the mesh?"\n' +
     '  - "Are any subagents still running?"\n' +
+    '  - "Is a local worker queued?"\n' +
     "Returns\n" +
-    "  { agents: [{ agent, status }], recentActivity: [{ at, from }] }\n" +
+    "  { agents: [{ agent, status }], queued: [{ agent, provider, position, waiting_s }], recentActivity: [{ at, from }] }\n" +
     "Avoid when\n" +
     "  you need to control subagents — use mesh_control.\n" +
     "Note\n" +
@@ -490,6 +503,22 @@ const makeMeshStatusTool = (deps: {
       const root = yield* deps.mesh.resolveRoot(context.sessionID)
       const recent = yield* deps.mesh.messages.listByParent(root)
       const cutoff = Date.now() - 5 * 60 * 1000
+      const map = yield* deps.mesh.snapshotMap()
+      const queued = (yield* deps.localSlots.status())
+        .flatMap((provider) =>
+          provider.queue.map((waiter) => ({
+            ...waiter,
+            provider: provider.providerID,
+          })),
+        )
+        .filter((waiter) => (rootOf(map, waiter.sessionID) ?? waiter.sessionID) === root)
+        .sort((left, right) => left.queuedAt - right.queuedAt)
+        .map((waiter) => ({
+          agent: waiter.agent,
+          provider: waiter.provider,
+          position: waiter.position,
+          waiting_s: Math.round(waiter.waitingMs / 1000),
+        }))
       return {
         output: {
           agents: peers.map((node) => ({
@@ -501,11 +530,12 @@ const makeMeshStatusTool = (deps: {
                   ? "failed"
                   : "idle",
           })),
+          queued,
           recentActivity: recent
             .filter((message) => message.createdAt >= cutoff)
             .map((message) => ({ at: message.createdAt, from: message.fromAgent })),
         },
-        content: `agents=${peers.length}`,
+        content: queued.length === 0 ? `agents=${peers.length}` : `agents=${peers.length}, queued=${queued.length}`,
       }
     }).pipe(
       // Diagnostic tool: never fail (v1 behaviour), including a permission
@@ -518,6 +548,7 @@ export const buildMeshTools = (deps: {
   readonly ctx: Context
   readonly mesh: MeshService
   readonly sessions: SessionPort
+  readonly localSlots: LocalSlotScheduler
 }): readonly Tool.Info[] => [
   makeSubagentMessageTool(deps),
   makeMeshControlTool(deps),

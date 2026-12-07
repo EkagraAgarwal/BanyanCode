@@ -1,7 +1,7 @@
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { RpcRegistration } from "@opencode/plugin/effect/rpc"
 import { Tool } from "@opencode/schema/tool"
-import { Cause, Effect, Option, Ref, Stream, type Scope } from "effect"
+import { Cause, Duration, Effect, Option, Ref, Stream, type Scope } from "effect"
 import type { Interface as ConfigInterface } from "../config/service.js"
 import { update as updateConfig } from "../config/writer.js"
 import type { Interface as StorageInterface } from "../storage/service.js"
@@ -9,10 +9,12 @@ import { makeKeyCoalescer } from "./coalesce.js"
 import { checkGoalCommand, registerCommands } from "./commands.js"
 import {
   applySubagentPermissionDecision,
+  backgroundSubagentDenial,
   makeSubagentSlotLedger,
   subagentToolGuard,
   type NestedBudgetEntry,
 } from "./limits.js"
+import { makeLocalSlotScheduler, localProviderFor, resolveSubagentModel } from "./local-slots.js"
 import { makeMesh, type MeshService } from "./service.js"
 import type { SessionPort } from "./session-port.js"
 import { pluginSessionPort } from "./session-port.js"
@@ -43,10 +45,21 @@ export {
   MAX_SUBAGENTS_LIMIT,
   MAX_NESTED_EXPLORE_PER_CODER,
   MAX_NESTED_EXPLORE_LIFETIME_PER_CODER,
+  backgroundSubagentDenial,
+  readLocalProviders,
   subagentLimitDecision,
   subagentToolGuard,
   validateMaxSubagents,
 } from "./limits.js"
+export type { LocalProviderLimit } from "./limits.js"
+export { makeLocalSlotScheduler, localProviderFor, parseModelRef, resolveSubagentModel } from "./local-slots.js"
+export type {
+  LocalProviderStatus,
+  LocalSlotAcquisition,
+  LocalSlotScheduler,
+  LocalSlotWaiter,
+  ModelRef,
+} from "./local-slots.js"
 export { buildForest, buildStatus, countRunningDescendants, stateOf, treeFor } from "./status.js"
 export type { MeshNode, MeshSessionSnapshot, MeshStatus, SubagentMessage, SubagentPlan, SubagentReviewRequest } from "./types.js"
 export { AGENT } from "./types.js"
@@ -113,10 +126,24 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
       )
     const mesh = yield* makeMesh({ storage: deps.storage, config: deps.config, sessions, modelForAgent })
     const slots = yield* makeSubagentSlotLedger()
+    const localSlots = yield* makeLocalSlotScheduler()
+
+    // ── local provider lifecycle: bind and release around the child ────────
+    // `execute.after` covers foreground completion and spawn errors. Background
+    // children finish after their tool call returned, so the stop hook (which
+    // waits on the job) and the host's session events below are what free their
+    // slot. A start event has no tool call id, so it binds the oldest held slot
+    // of the parent; the pairing only has to keep the count right.
+    yield* ctx.session.hook("experimental.subagent.start", (event) =>
+      localSlots.bindOldestChild(event.parentSessionID, event.childSessionID),
+    )
+    yield* ctx.session.hook("experimental.subagent.stop", (event) =>
+      localSlots.releaseChild(event.childSessionID),
+    )
 
     // ── tools ──────────────────────────────────────────────────────────────
     const tools = [
-      ...buildMeshTools({ ctx, mesh, sessions }),
+      ...buildMeshTools({ ctx, mesh, sessions, localSlots }),
       makeSharedMemoryTool({ ctx, sessions, projectID: ctx.location.project.id }),
     ]
     yield* ctx.tool
@@ -165,21 +192,26 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
         if (event.tool !== SUBAGENT_TOOL) return
         if (event.status === "error") {
           yield* slots.release(event.id)
+          yield* localSlots.release(event.id)
           return
         }
         const output = inputRecord(event.result.output)
         const childSessionID = typeof output?.sessionID === "string" ? output.sessionID : undefined
         if (childSessionID === undefined) {
           yield* slots.release(event.id)
+          yield* localSlots.release(event.id)
           return
         }
         if (output?.status === "completed") {
           yield* slots.release(event.id)
+          yield* localSlots.release(event.id)
           return
         }
         yield* slots.bind(event.id, childSessionID)
+        yield* localSlots.bindChild(event.id, childSessionID)
         if ((yield* Ref.get(mesh.live)).get(childSessionID) === "idle") {
           yield* slots.releaseChild(childSessionID)
+          yield* localSlots.releaseChild(childSessionID)
         }
       }).pipe(Effect.catchCause(() => Effect.void)),
     )
@@ -196,13 +228,58 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
         const nested = (yield* Ref.get(nestedBudget)).get(event.sessionID)
         const followUp =
           typeof input.sessionID === "string" && input.sessionID.length > 0 ? input.sessionID : undefined
+        const background = input.background === true
+        // Cheap gates run before the local provider queue: a spawn that is
+        // denied outright must not wait an hour for a slot it cannot use.
+        // Follow-ups bypass both gates in the guard, so they bypass this one too.
+        const backgroundDenial =
+          followUp === undefined ? backgroundSubagentDenial(background, limits.backgroundSubagents) : undefined
+        if (backgroundDenial !== undefined) {
+          return yield* Effect.fail(new Tool.Error({ message: backgroundDenial }))
+        }
+        const targetModel = yield* modelForAgent(targetAgent)
+        const parent = yield* sessions.get(event.sessionID)
+        const model = resolveSubagentModel({
+          ...(typeof input.model === "string" && input.model.length > 0 ? { callModel: input.model } : {}),
+          ...(targetModel === undefined ? {} : { agentModel: targetModel }),
+          ...(parent?.model === undefined ? {} : { parentModel: parent.model }),
+        })
+        const local = localProviderFor(model, limits.localProviders)
+        if (local !== undefined && model !== undefined) {
+          // A follow-up to a child that is still running is a steer: the child
+          // already holds its provider slot for that turn, so waiting for one
+          // would deadlock the queue. Every other call, including a follow-up
+          // to an idle child that starts a new turn, needs its own slot.
+          const alreadyHeld = followUp !== undefined && (yield* localSlots.holdsChild(followUp))
+          if (!alreadyHeld) {
+            const acquired = yield* localSlots.acquire({
+              toolCallID: event.id,
+              providerID: model.providerID,
+              slots: local.slots,
+              timeout: Duration.seconds(local.queueTimeoutS),
+              sessionID: event.sessionID,
+              agent: targetAgent,
+              ...(typeof input.description === "string" ? { label: input.description } : {}),
+            })
+            if (!acquired.ok) {
+              return yield* Effect.fail(
+                new Tool.Error({
+                  message: `No free slot on local provider "${model.providerID}" after ${Math.round(acquired.waitedMs / 1000)}s (position ${acquired.position}, ${local.slots} slot${local.slots === 1 ? "" : "s"}). The subagent was not started. Wait for a local worker to finish or raise banyancode_local_providers["${model.providerID}"].queue_timeout_s.`,
+                }),
+              )
+            }
+            // A follow-up reuses an existing child session, so bind now; the
+            // child's terminal event releases the slot for a background turn.
+            if (followUp !== undefined) yield* localSlots.bindChild(event.id, followUp)
+          }
+        }
         const decision = subagentToolGuard({
           tool: event.tool,
           callerSessionID: event.sessionID,
           callerAgent: event.agent,
           targetAgent,
           followUpSessionID: followUp,
-          background: input.background === true,
+          background,
           backgroundEnabled: limits.backgroundSubagents,
           sessions: map,
           live,
@@ -215,16 +292,20 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
             sessionID: event.sessionID,
             callerAgent: event.agent,
             targetAgent,
+            provider: model?.providerID,
             nested: nested?.lifetimeCount ?? 0,
             deny: decision.deny,
           })
         }
         if (decision.deny) {
+          yield* localSlots.release(event.id)
           return yield* Effect.fail(new Tool.Error({ message: decision.message ?? "Subagent spawn denied" }))
         }
         if (followUp === undefined) {
           // Reserve under one Ref.modify so a second spawn in the same turn
-          // sees this slot even before the child session exists.
+          // sees this slot even before the child session exists. Waiting
+          // children hold no reservation, so they are not counted against
+          // `banyancode_max_subagents` until a provider slot frees.
           const root = rootOf(map, event.sessionID) ?? event.sessionID
           const reservation = yield* slots.reserve({
             toolCallID: event.id,
@@ -233,6 +314,7 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
             maxSubagents: limits.maxSubagents,
           })
           if (reservation.deny) {
+            yield* localSlots.release(event.id)
             return yield* Effect.fail(
               new Tool.Error({ message: reservation.message ?? "Subagent spawn denied" }),
             )
@@ -282,7 +364,9 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
             ).pipe(Effect.asVoid),
           changed: (sessionID) =>
             Effect.gen(function* () {
-              yield* Effect.forEach(yield* Ref.get(mesh.killed), slots.releaseChild, { discard: true })
+              const killed = yield* Ref.get(mesh.killed)
+              yield* Effect.forEach(killed, slots.releaseChild, { discard: true })
+              yield* Effect.forEach(killed, localSlots.releaseChild, { discard: true })
               const emit = yield* Ref.get(emitter)
               if (emit !== undefined) yield* emit(sessionID)
             }),
@@ -330,6 +414,8 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
               const next = removeSnapshot(current, sessionID)
               yield* Ref.set(cache, next)
               yield* slots.releaseChild(sessionID)
+              yield* localSlots.releaseChild(sessionID)
+              yield* localSlots.releaseUnbound(sessionID)
               // A deletion can never be undone, and the surviving tree is small:
               // send it now instead of waiting for the coalescing window.
               yield* emitStatus(rpc, next, root, yield* Ref.get(mesh.live), yield* Ref.get(mesh.killed))
@@ -361,6 +447,10 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
                 return next
               })
               yield* slots.releaseChild(sessionID)
+              yield* localSlots.releaseChild(sessionID)
+              // A tool call interrupted before its child existed never reaches
+              // `execute.after`; the session's terminal event releases it.
+              yield* localSlots.releaseUnbound(sessionID)
             }
             yield* statuses.mark(sessionID)
           })
