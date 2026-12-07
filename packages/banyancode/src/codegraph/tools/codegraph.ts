@@ -38,8 +38,7 @@ export interface Deps {
 
 export const Input = Schema.Struct({
   op: Schema.Literals(["status", "build", "remove", "staleness"]).annotate({
-    description:
-      "status reads build/readiness/watcher state; build indexes the workspace (force rebuids from scratch); remove clears the index; staleness reports drift from the working tree.",
+    description: "status, build, remove or staleness (see the description for each).",
   }),
   root: optionalString.annotate({
     description: "Workspace root. Defaults to the open project's root; a path outside it is refused (build) or ignored (staleness).",
@@ -187,7 +186,7 @@ const renderStatus = (output: NonNullable<OutputType["status"]>): string => {
 export const tool = (deps: Deps): Tool.Info<typeof Input, typeof Output> => ({
   name,
   description:
-    "Code graph index lifecycle. op=status (build/readiness/watcher state), build (index the workspace; force re-indexes from scratch), remove (clear the index, keep the database file), staleness (drift from the working tree). build and remove change state.",
+    "Code graph index lifecycle. Use when: you need to build or rebuild the index, check build/readiness/watcher state, or measure drift after edits. op=status (build/readiness/watcher state), build (index the workspace; force re-indexes from scratch), remove (clear the index, keep the database file), staleness (drift from the working tree). build and remove change state.\nReturns: { op, status?, build? ({ indexed, skipped, symbolsIndexed, parseErrors? }), remove? ({ freedBytes }), staleness? ({ staleFiles, missingFiles, topStale }) }.",
   input: Input,
   output: Output,
   options: { permission: name, codemode: true },

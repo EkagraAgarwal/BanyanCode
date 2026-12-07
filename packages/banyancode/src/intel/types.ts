@@ -130,8 +130,8 @@ export const GraphMetaSchema = Schema.Struct({
 // an HTTP/RPC body field corrupts single-element array decoding (AGENTS.md,
 // `focusDirs: ["packages"]` regression).
 export const WorkspaceContextSchema = Schema.Struct({
-  worktree: Schema.String,
-  focusDirs: Schema.Array(Schema.String),
+  worktree: Schema.String.annotate({ description: "Worktree root, repo-relative." }),
+  focusDirs: Schema.Array(Schema.String).annotate({ description: "Directories to bias ranking toward." }),
 })
 
 export type WorkspaceContextInput = typeof WorkspaceContextSchema.Type

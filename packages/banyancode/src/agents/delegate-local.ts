@@ -256,7 +256,7 @@ export const makeDelegateLocalTool = (deps: ToolDeps): Tool.Info<typeof Input, t
   return {
     name: DELEGATE_LOCAL_TOOL,
     description:
-      "Hand one small, mechanical, checkable piece of work to the lean local worker. Packs exact excerpts from `targets` (same syntax as repo op=excerpt) into a fixed packet, runs worker-local in the foreground with max_steps and a structured result schema, and returns status, files_changed, summary, check_tail and the packet's token estimate. The orchestrator must verify the worker's diff. Foreground only.",
+      "Hand one small, mechanical, checkable piece of work to the lean local worker. Use when: the task is a narrow edit with known files and a check command, and a slow local model can do it from exact excerpts. Packs excerpts from `targets` (same syntax as repo op=excerpt) into a fixed packet, runs worker-local in the foreground with max_steps and a structured result schema. Foreground only; the orchestrator must verify the worker's diff.\nReturns: { status: done|partial|failed, files_changed, summary, check_tail, packet_tokens, sessionID? }.",
     input: Input,
     output: Output,
     options: { permission: DELEGATE_LOCAL_TOOL },

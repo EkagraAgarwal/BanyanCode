@@ -151,7 +151,7 @@ export default Plugin.define({
         editor.add({
           name: "banyan_status",
           description:
-            "Report BanyanCode plugin status: version, project database path and schema version, and the effective banyancode.json sources.",
+            "Report BanyanCode plugin status. Use when: BanyanCode behaves unexpectedly, a config change seems ignored, or you need the plugin version, project database path/schema version, or which banyancode.json files loaded.\nReturns: { plugin, version, host, database, config: { sources, unknownKeys, errors, summary } }.",
           input: Schema.Struct({}),
           output: Status,
           options: { permission: "banyan_status" },

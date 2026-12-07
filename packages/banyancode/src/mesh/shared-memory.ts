@@ -19,16 +19,36 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
 export const Input = Schema.Struct({
-  op: Schema.optional(Schema.Literals(OP_LITERALS)),
-  key: Schema.optional(Schema.String),
-  id: Schema.optional(Schema.String),
-  payload: Schema.optional(Schema.Unknown),
-  value: Schema.optional(Schema.Unknown),
-  tags: Schema.optional(Schema.Array(Schema.String)),
-  scope: Schema.optional(Schema.Literals(["global", "session"])),
-  sessionID: Schema.optional(Schema.String),
-  expectedVersion: Schema.optional(Schema.Number),
-  agentID: Schema.optional(Schema.String),
+  op: Schema.optional(Schema.Literals(OP_LITERALS)).annotate({
+    description: "read, write, list or delete. Required.",
+  }),
+  key: Schema.optional(Schema.String).annotate({
+    description: "Entry key; required for write/delete.",
+  }),
+  id: Schema.optional(Schema.String).annotate({
+    description: "Entry ID; defaults to key.",
+  }),
+  payload: Schema.optional(Schema.Unknown).annotate({
+    description: "Value to store on write.",
+  }),
+  value: Schema.optional(Schema.Unknown).annotate({
+    description: "Alias for payload.",
+  }),
+  tags: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: "Tags stored with the entry.",
+  }),
+  scope: Schema.optional(Schema.Literals(["global", "session"])).annotate({
+    description: "session (default) or global.",
+  }),
+  sessionID: Schema.optional(Schema.String).annotate({
+    description: "Owner session; defaults to root.",
+  }),
+  expectedVersion: Schema.optional(Schema.Number).annotate({
+    description: "Write guard; fails as staleWrite.",
+  }),
+  agentID: Schema.optional(Schema.String).annotate({
+    description: "Author; defaults to caller.",
+  }),
 })
 
 export const Output = Schema.Struct({
@@ -120,7 +140,7 @@ export const makeSharedMemoryTool = (deps: {
   return {
     name: SHARED_MEMORY_TOOL,
     description:
-      "Read, write, list, or delete entries in shared memory — the key-value store shared across subagents and the lead agent. Use to exchange findings between agents instead of re-searching: write results under a namespaced key (e.g. 'research:topic:name') and let peers read that key rather than duplicating the work. Writes are session-scoped and inherited to the root (lead) session, so a subagent's write is immediately visible to the lead and to peers. Retries are idempotent: re-writing the same key with the same value updates the entry instead of duplicating it.\n\nCALL SHAPE: pass op, key, tags, scope, and payload as TOP-LEVEL parameters. op is REQUIRED: 'read' | 'write' | 'list' | 'delete'. The value to store on write goes in the payload parameter. Do NOT nest the call inside the payload/value parameter — a call like shared_memory(value={op: 'write', key: ...}) is auto-recovered but is an error pattern.",
+      "Read, write, list, or delete entries in shared memory — the key-value store shared across subagents and the lead agent. Use to exchange findings between agents instead of re-searching: write results under a namespaced key (e.g. 'research:topic:name') and let peers read that key rather than duplicating the work. Writes are session-scoped and inherited to the root (lead) session, so a subagent's write is visible to the lead and peers. Retries are idempotent: re-writing a key updates the entry.\n\nCALL SHAPE: pass op, key, tags, scope, and payload as TOP-LEVEL parameters. op is REQUIRED: 'read' | 'write' | 'list' | 'delete'. The value to store on write goes in the payload parameter. Do NOT nest the call inside the payload/value parameter — a call like shared_memory(value={op: 'write', key: ...}) is auto-recovered but is an error pattern.\n\nReturns: { ok, entries, error?, version?, updatedAt?, deleted?, staleWrite? } — write: version/updatedAt; read: the matching entry; list: sorted entries; delete: deleted count.",
     input: Input,
     output: Output,
     options: { permission: SHARED_MEMORY_TOOL },

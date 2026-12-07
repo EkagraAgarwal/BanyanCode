@@ -50,7 +50,7 @@ describe("system tools", () => {
     })
     expect(tools.map((tool) => tool.name)).toEqual([NAME_SYSTEM_STATUS, NAME_SYSTEMINFO, NAME_TOOL_SEARCH])
     expect(tools[0]!.description).toBe(
-      "Get current system health: CPU usage, memory used/total, GPU usage (if available), and platform. Call proactively before resource-intensive operations like code indexing, embedding, or LLM queries to make informed decisions.",
+      "Get current system health: CPU usage, memory used/total, GPU usage (if available), and platform. Use when: a resource-intensive operation (code graph build, embedding, many parallel subagents) may need more CPU, memory or GPU than the machine has, so lower parallelism or wait first.\nReturns: { cpuPercent?, memoryUsedBytes, memoryTotalBytes, gpuPercent?, vramUsedBytes?, gpuTotalBytes?, platform }.",
     )
     expect(tools[1]!.description).toContain("# systeminfo")
     expect(tools[1]!.description).toContain("Use this tool when:")

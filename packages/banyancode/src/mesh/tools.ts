@@ -38,11 +38,21 @@ const fail = (message: string) => new Tool.Error({ message })
 // ── subagent_message ────────────────────────────────────────────────────────
 
 export const SubagentMessageInput = Schema.Struct({
-  to: Schema.optional(Schema.String),
-  kind: Schema.Literals(["request", "inform", "answer", "poll", "steer", "checkpoint", "plan", "kill"]),
-  payload: Schema.Unknown,
-  idempotencyKey: Schema.optional(Schema.String),
-  createdAt: Schema.optional(Schema.Number),
+  to: Schema.optional(Schema.String).annotate({
+    description: "Target agent; omit for the root mailbox.",
+  }),
+  kind: Schema.Literals(["request", "inform", "answer", "poll", "steer", "checkpoint", "plan", "kill"]).annotate({
+    description: "request, inform, answer, poll, steer, checkpoint, plan or kill.",
+  }),
+  payload: Schema.Json.annotate({
+    description: "Kind-specific body; see the tool description.",
+  }),
+  idempotencyKey: Schema.optional(Schema.String).annotate({
+    description: "Stable retry key; derived when omitted.",
+  }),
+  createdAt: Schema.optional(Schema.Number).annotate({
+    description: "Epoch ms; echo it on a retry.",
+  }),
 })
 
 export const SubagentMessageOutput = Schema.Struct({
@@ -81,23 +91,7 @@ const makeSubagentMessageTool = (deps: {
 }): Tool.Info<typeof SubagentMessageInput, typeof SubagentMessageOutput> => ({
   name: "subagent_message",
   description:
-    `Send a message to a peer subagent or the orchestrator. Kinds:
-- "request" — ask a peer to perform an action. payload: { action: string, ...args }
-- "inform" — notify a peer of something. payload: { ... }
-- "answer" — respond to a request. payload: { result: any }
-- "poll" — check peer status. payload: {}
-- "steer" — orchestrator injects an instruction into a subagent's current plan. payload: { instruction: string, priority?: "low"|"normal"|"high" }
-- "checkpoint" — subagent reports its current state. payload: { summary: string, todos: Array<{content, status}>, blockers?: string[] }
-- "plan" — orchestrator hands a subagent its initial plan at spawn time. payload: { title: string, steps: Array<{content, status}>, exitCriteria: string }
-- "kill" — orchestrator terminates a subagent gracefully. payload: { reason: string }
-
-Retry contract: if this tool is called again with the same \`idempotencyKey\` (and
-\`createdAt\` if it was set on the first call), the server returns the original
-\`id\` and \`createdAt\` without creating a duplicate row. If \`idempotencyKey\` is
-omitted, the tool derives a STABLE fallback key from the message content
-(sessionID, kind, to, payload), so retries of the same logical message
-deduplicate even with a fresh tool call id. For any retry, you MUST echo back both
-\`idempotencyKey\` and \`createdAt\` from the first call's response.`,
+    "Send a message to a peer subagent or the orchestrator. Use when: you must hand over a plan, steer or kill a child, ask a peer for work, return an answer, report a checkpoint, or leave a note another agent will read; use mesh_status or mesh_subscribe to observe instead.\nKinds: request {action, ...args}; inform {...}; answer {result}; poll {}; steer {instruction, priority?}; checkpoint {summary, todos, blockers?}; plan {title, steps, exitCriteria}; kill {reason}.\nReturns: { delivered, pending, idempotencyKey, createdAt }. Retries deduplicate by idempotencyKey (derived from session, kind, to and payload when omitted); echo idempotencyKey and createdAt from the first response.",
   input: SubagentMessageInput,
   output: SubagentMessageOutput,
   options: { permission: "subagent_message" },
@@ -210,35 +204,53 @@ deduplicate even with a fresh tool call id. For any retry, you MUST echo back bo
 // ── mesh_control ────────────────────────────────────────────────────────────
 
 export const MeshControlInput = Schema.Struct({
-  action: Schema.Literals(["checkin", "steer", "kill", "plan_for", "review"]),
-  targetAgent: Schema.optional(Schema.String),
+  action: Schema.Literals(["checkin", "steer", "kill", "plan_for", "review"]).annotate({
+    description: "checkin, steer, kill, plan_for or review.",
+  }),
+  targetAgent: Schema.optional(Schema.String).annotate({
+    description: "Agent to address (steer, kill, plan_for, review).",
+  }),
   /** Steers or kills exactly this session; wins over `targetAgent` when both are present. */
-  targetSessionID: Schema.optional(Schema.String),
-  instruction: Schema.optional(Schema.String),
-  priority: Schema.optional(Schema.Literals(["low", "normal", "high"])),
-  reason: Schema.optional(Schema.String),
+  targetSessionID: Schema.optional(Schema.String).annotate({
+    description: "Exact child session; wins over targetAgent.",
+  }),
+  instruction: Schema.optional(Schema.String).annotate({
+    description: "Instruction for the target's plan (steer).",
+  }),
+  priority: Schema.optional(Schema.Literals(["low", "normal", "high"])).annotate({
+    description: "Steering priority. Default normal.",
+  }),
+  reason: Schema.optional(Schema.String).annotate({
+    description: "Kill reason, or why review is requested.",
+  }),
   plan: Schema.optional(
     Schema.Struct({
-      title: Schema.String,
+      title: Schema.String.annotate({ description: "Short plan title." }),
       steps: Schema.Array(
         Schema.Struct({
-          content: Schema.String,
-          status: Schema.Literals(["pending", "in_progress", "completed", "cancelled"]),
+          content: Schema.String.annotate({ description: "One step." }),
+          status: Schema.Literals(["pending", "in_progress", "completed", "cancelled"]).annotate({
+            description: "pending, in_progress, completed or cancelled.",
+          }),
         }),
-      ),
-      exitCriteria: Schema.String,
+      ).annotate({ description: "Ordered steps." }),
+      exitCriteria: Schema.String.annotate({
+        description: "Condition proving the plan is done.",
+      }),
     }),
-  ),
+  ).annotate({ description: "Initial plan (plan_for)." }),
   reviewSpec: Schema.optional(
     Schema.Struct({
-      targetAgent: Schema.Literals(["reviewer"]),
-      diff: Schema.optional(Schema.String),
-      description: Schema.optional(Schema.String),
-      paths: Schema.optional(Schema.Array(Schema.String)),
-      priority: Schema.optional(Schema.Literals(["low", "normal", "high"])),
-      reason: Schema.optional(Schema.String),
+      targetAgent: Schema.Literals(["reviewer"]).annotate({ description: "Only 'reviewer'." }),
+      diff: Schema.optional(Schema.String).annotate({ description: "Diff to review; defaults to working tree." }),
+      description: Schema.optional(Schema.String).annotate({ description: "What to review and why." }),
+      paths: Schema.optional(Schema.Array(Schema.String)).annotate({ description: "Limit the review to these paths." }),
+      priority: Schema.optional(Schema.Literals(["low", "normal", "high"])).annotate({
+        description: "Review priority. Default normal.",
+      }),
+      reason: Schema.optional(Schema.String).annotate({ description: "Why review is requested." }),
     }),
-  ),
+  ).annotate({ description: "Review request." }),
 })
 
 export const MeshControlOutput = Schema.Struct({
@@ -251,7 +263,7 @@ const makeMeshControlTool = (deps: {
 }): Tool.Info<typeof MeshControlInput, typeof MeshControlOutput> => ({
   name: "mesh_control",
   description:
-    "Control subagents in the orchestrator's mesh. Actions: checkin (get status of all subagents), steer (inject an instruction into a subagent's current plan), kill (terminate a subagent gracefully), plan_for (hand a subagent its initial plan), review (dispatch the reviewer subagent with paths/description/reason — returns reviewID). steer and kill take targetAgent, targetSessionID (exactly that child; wins over targetAgent), or both.",
+    "Control subagents in the orchestrator's mesh. Use when: you need subagent status (checkin), must redirect (steer) or stop (kill) a child, hand it its initial plan (plan_for), or dispatch the reviewer (review). steer and kill take targetAgent, targetSessionID (exactly that child; wins over targetAgent), or both.\nReturns: { result } — checkin: the mesh snapshot; steer, kill and plan_for: a confirmation string; review: the review record ({ reviewID, ... }) as JSON.",
   input: MeshControlInput,
   output: MeshControlOutput,
   options: { permission: "mesh_control" },
@@ -357,10 +369,10 @@ const SubagentMessageSchema = Schema.Struct({
 })
 
 export const MeshSubscribeInput = Schema.Struct({
-  parentSessionID: Schema.String,
-  agentName: Schema.optional(Schema.String),
-  maxMessages: Schema.optional(Schema.Number),
-  timeoutMs: Schema.optional(Schema.Number),
+  parentSessionID: Schema.String.annotate({ description: "Parent session to watch." }),
+  agentName: Schema.optional(Schema.String).annotate({ description: "Filter to this agent's traffic." }),
+  maxMessages: Schema.optional(Schema.Number).annotate({ description: "Batch size. Default 10." }),
+  timeoutMs: Schema.optional(Schema.Number).annotate({ description: "Wait limit in ms. Default 30000." }),
 })
 
 export const MeshSubscribeOutput = Schema.Struct({
@@ -378,12 +390,7 @@ const makeMeshSubscribeTool = (deps: {
 }): Tool.Info<typeof MeshSubscribeInput, typeof MeshSubscribeOutput> => ({
   name: "mesh_subscribe",
   description:
-    "Subscribe to peer subagent activity for this parent session. " +
-    "Returns the first N messages as an initial batch; the stream " +
-    "remains active for the session lifetime. Use this in place of " +
-    "polling mesh_control.status to wait for specific subagent results. " +
-    "If the parent session does not exist, the tool fails fast with a " +
-    "ToolFailure rather than blocking indefinitely.",
+    "Subscribe to peer subagent activity for this parent session. Use when: waiting for a subagent's result, answer or checkpoint instead of polling mesh_control. Returns the first N pending messages as an initial batch after at most timeoutMs; streamActive=false with timedOut=true means nothing arrived, and the remaining messages stay pending for the next call. Fails fast if the parent session does not exist.",
   input: MeshSubscribeInput,
   output: MeshSubscribeOutput,
   options: { permission: "mesh_subscribe" },
