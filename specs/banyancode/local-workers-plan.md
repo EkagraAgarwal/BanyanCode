@@ -17,7 +17,32 @@ Not done yet:
 - Phase 3 (core patches).
 - Phase 4 (evaluation).
 
-Known gap: `delegate_local` and `worker-local` were tested with fakes only, never against a live local model.
+### Live results (2026-12-07)
+
+Setup: VPS, dev build `26.12.0-dev.dc476be`, Qwen4 lossy mix, and a small Python fixture with a cart module and a
+unittest file.
+
+| Measurement | Tokens |
+| --- | ---: |
+| `worker-local` fixed prompt (budget harness, Qwen4 tokenizer) | 1,624 |
+| `explore` fixed prompt | 10,256 |
+| `build` fixed prompt | 12,179 |
+
+The worker figure includes 354 tokens of global AGENTS.md and about 260 tokens of tools that leaked through. The leak
+is fixed in 42547f10fc.
+
+| Run | First prompt read | Whole task | Result |
+| --- | --- | --- | --- |
+| Stock `build` on Qwen4 | 12,806 tokens, 649 s | 12-16 min | correct |
+| `worker-local` with a hand-written packet (cold cache) | 2,256 tokens, 125 s | 184 s | correct one-line fix, tests pass |
+| Cloud `build` (DeepSeek V4.1 Flash) calling `delegate_local` | worker's first request 389 tokens (prefix reused) | 885 s | both edits correct; orchestrator reviewed the diff |
+
+Follow-ups from the delegated run:
+- **The re-read near the end.** One 3,956-token re-read (270 s) happened late in the run. Most likely the
+  structured-result step changes the tool list, which invalidates the cached prefix. Keep the worker's tool list
+  identical on every step.
+- **Generation dominates.** The worker spent most of its time writing (about 2,800 tokens at 7.6 tok/s). Ask for
+  shorter results, or lower thinking effort for the worker.
 
 ## Test bed and numbers
 
