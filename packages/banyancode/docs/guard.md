@@ -20,6 +20,7 @@ Guard mode is off unless `guard.enabled` is `true`.
    the system temp directory. Protected files the candidate modified or deleted
    are restored to their base version, so checks always run against the checks
    the user approved. Added protected files are allowed (new tests are welcome).
+   Tests are protected by default; see [Protected tests](#protected-tests).
 3. **Run the mandatory checks.** `guard.setup` runs once in the fresh worktree
    (for example an install step). Every `guard.checks` entry then runs through
    the shell, each with its own cwd and timeout. If setup fails or times out the
@@ -41,6 +42,13 @@ Guard mode is off unless `guard.enabled` is `true`.
 | `accepted` | Every mandatory check exited `0`, no protected file was modified or deleted, the verifier edited no submitted source, no criterion failed, no claim was contradicted, the verifier returned a parsable result, every criterion is `pass`, and every `required` claim is `verified`. |
 | `returned` | A mandatory check exited non-zero (and did not time out), a protected file was modified or deleted, a criterion is `fail`, or a claim is `contradicted`. A demonstrated failure outranks any pending item. |
 | `pending` | A mandatory check timed out, the verifier returned no parsable result, the verifier modified submitted source, a criterion is `inconclusive`, or a `required` claim is `unverified`. |
+
+Tampering with a protected file returns the work even when every check passes:
+the checks ran against the restored trusted files, so a passing result says
+nothing about the candidate's weakened copies. The returned reason names the
+paths, tells the coder to change the implementation rather than the tests, and
+says that a test that really is wrong must be explained in the final message for
+a human to decide.
 
 A `returned` candidate re-enters the coder's Session as a synthetic
 `<guard_result … decision="returned">` message listing the reasons and the
@@ -93,7 +101,7 @@ Guard settings live in the project's `banyancode.json` (or
 | `enabled` | `false` | Turns guard mode on for the project. |
 | `verifier_agent` | `"verifier"` | Agent id used for the verifier Session. The built-in `verifier` agent is read-only except under `.guard/`. |
 | `verifier_model` | the agent's model | Optional `provider/model` or `provider/model#variant` override for the verifier only. A malformed value is ignored and the agent's model is used. |
-| `protected` | none | Glob list of trusted check, benchmark and configuration paths. Existing matching paths that the candidate changed or deleted are restored before the checks run, and the candidate is returned. While guard is enabled, agents also cannot edit these paths with the `edit` tool. |
+| `protected` | tests | Glob list of trusted test, check and configuration paths. Existing matching paths that the candidate changed or deleted are restored before the checks run, and the candidate is returned. Defaults to `["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/test/**", "**/tests/**"]`; set `[]` to protect nothing. While guard is enabled, agents also cannot edit these paths with the `edit` tool. |
 | `setup` | none | One check entry that runs first in the fresh worktree, typically an install step. |
 | `checks` | none | Mandatory checks. Every one must exit `0` for acceptance. Each has `id`, `command`, optional `cwd` and optional `timeout_s` (default 900 seconds). |
 | `agents` | `["build", "coder", "orchestrator"]` | Primary agents whose top-level Sessions are verified. |
@@ -102,6 +110,34 @@ Guard settings live in the project's `banyancode.json` (or
 A check command runs through `sh -c` (`cmd /d /s /c` on Windows) with the
 server's environment. Commands and results are recorded in the report; each
 output tail is kept to at most 4,000 characters.
+
+## Protected tests
+
+Agents that edit or delete tests to make checks pass are a documented failure
+mode, so guard protects test files by default. When `guard.protected` is unset,
+these globs apply:
+
+```
+**/*.test.*
+**/*.spec.*
+**/__tests__/**
+**/test/**
+**/tests/**
+```
+
+- **Adding a new test file is allowed.** Only modifying or deleting an existing
+  protected file counts as tampering.
+- **Tampering fails closed.** The candidate is `returned` even when every check
+  passes, because the checks ran against the restored trusted files.
+- **The user's list replaces the defaults.** Any explicit `guard.protected`
+  overrides them, and `"protected": []` protects nothing. Add project-specific
+  paths (benchmarks, fixtures, `tsconfig.json`) to the list to protect more.
+- **Renaming an existing protected test counts as deleting it.** Changes are
+  compared without rename detection, so moving a trusted file is tampering
+  unless the old path is not protected.
+
+Projects that keep tests somewhere else can set a custom list, for example
+`"protected": ["spec/**", "bench/**", "tsconfig.json"]`.
 
 ## Reports
 
@@ -119,9 +155,11 @@ as `gm4z1x9k2a`; the JSON report has the same content in structured form.
 database.
 
 The report contains the decision and reasons, the base and candidate revision
-and tree, the changed files, the tampered protected files, verifier edits, all
-check runs with exit codes and output tails, the verifier identity and Session,
-the per-criterion and per-claim verdicts, unrequested changes, and timing.
+and tree, the changed files, verifier edits, all check runs with exit codes and
+output tails, the verifier identity and Session, the per-criterion and per-claim
+verdicts, unrequested changes, and timing. Tampered protected files are recorded
+as `protected_tampered: [paths]` in the JSON report and as a
+`Protected files restored before the checks` line in the Markdown report.
 
 ## Tools
 

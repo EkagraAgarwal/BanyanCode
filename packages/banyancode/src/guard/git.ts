@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import { mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { DEFAULT_PROTECTED_GLOBS } from "../config/schema.js"
 
 /**
  * Git plumbing for guard mode. Every operation leaves the user's branch, index
@@ -93,7 +94,15 @@ export const diffText = (root: string, base: string, candidate: string, maxChars
 export const matchesAny = (file: string, globs: readonly string[]) =>
   globs.some((glob) => new Bun.Glob(glob).match(file))
 
-/** Existing protected files the candidate modified or deleted. Added files are allowed (new tests are welcome). */
+/** The configured globs, or the test-protecting defaults when the setting is unset. `[]` means protect nothing. */
+export const protectedGlobs = (globs: readonly string[] | undefined): readonly string[] =>
+  globs ?? DEFAULT_PROTECTED_GLOBS
+
+/**
+ * Existing protected files the candidate modified or deleted. Added files are
+ * allowed (new tests are welcome); only editing or removing a trusted file is
+ * tampering.
+ */
 export const tamperedProtected = (files: readonly ChangedFile[], globs: readonly string[]) =>
   files.filter((file) => file.status !== "A" && matchesAny(file.path, globs)).map((file) => file.path)
 

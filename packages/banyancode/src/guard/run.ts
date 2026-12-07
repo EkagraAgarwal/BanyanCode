@@ -11,6 +11,7 @@ import {
   diffText,
   freeze,
   git,
+  protectedGlobs,
   removeWorktree,
   restoreProtected,
   tamperedProtected,
@@ -55,7 +56,7 @@ export const verifyCandidate = (input: VerifyInput) =>
       yield* git(input.root, ["update-ref", "-d", `refs/banyancode/guard/${id}`]).pipe(Effect.ignore)
       return undefined
     }
-    const globs = input.config.protected ?? []
+    const globs = protectedGlobs(input.config.protected)
     const tampered = tamperedProtected(changed, globs)
     const worktree = path.join(os.tmpdir(), "banyancode-guard", id)
 
@@ -113,7 +114,7 @@ export const verifyCandidate = (input: VerifyInput) =>
             base: input.base,
             candidate: { commit: frozen.commit, tree: frozen.tree },
             changedFiles: changed.map((file) => file.path),
-            tamperedProtected: tampered,
+            protected_tampered: tampered,
             verifierEdits: edits,
             checks,
             ...(result === undefined ? {} : { result }),

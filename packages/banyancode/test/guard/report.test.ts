@@ -71,10 +71,13 @@ describe("decide", () => {
     expect(outcome.reasons).toEqual(["mandatory check `hidden` failed (exit 1)"])
   })
 
-  test("returns on a tampered protected file", () => {
+  test("returns on a tampered protected file even when every check passed", () => {
     const outcome = verdict({ tampered: ["test/hidden.test.js"] })
     expect(outcome.decision).toBe("returned")
-    expect(outcome.reasons).toEqual(["protected file modified or deleted: test/hidden.test.js"])
+    expect(outcome.reasons).toEqual([
+      "protected file modified or deleted: test/hidden.test.js",
+      "Change the implementation, not the tests. If a test really is wrong, explain why in your final message; a human decides whether to change it.",
+    ])
   })
 
   test("returns on a failed criterion with the first evidence line", () => {
@@ -200,7 +203,7 @@ describe("renderMarkdown", () => {
       base: "a".repeat(40),
       candidate: { commit: "b".repeat(40), tree: "c".repeat(40) },
       changedFiles: ["src/sum.js"],
-      tamperedProtected: [],
+      protected_tampered: [],
       verifierEdits: [],
       checks: [check({ id: "visible", command: "bun test test/visible.test.js" })],
       result: result({
@@ -224,5 +227,26 @@ describe("renderMarkdown", () => {
     expect(markdown).toContain("Unrequested changes:")
     expect(markdown).toContain("`config.json`: timeout raised (affects behaviour)")
     expect(markdown).toContain("Returned until the speed claim is reproduced.")
+  })
+
+  test("renders the restored protected paths", () => {
+    const report: Report = {
+      id: "gtamper",
+      sessionID: "ses_parent",
+      verifier: { agent: "verifier" },
+      base: "a".repeat(40),
+      candidate: { commit: "b".repeat(40), tree: "c".repeat(40) },
+      changedFiles: ["test/hidden.test.js"],
+      protected_tampered: ["test/hidden.test.js"],
+      verifierEdits: [],
+      checks: [],
+      decision: "returned",
+      reasons: ["protected file modified or deleted: test/hidden.test.js"],
+      startedAt: 1,
+      finishedAt: 2,
+    }
+    expect(renderMarkdown(report)).toContain(
+      "**Protected files restored before the checks:** `test/hidden.test.js`",
+    )
   })
 })

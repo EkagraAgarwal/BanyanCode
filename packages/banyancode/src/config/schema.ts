@@ -50,11 +50,26 @@ export const GuardCheck = Schema.Struct({
   timeout_s: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 7200 }))),
 })
 
+/**
+ * Paths guard trusts without configuration: tests, specs and test directories.
+ * A candidate may add new matching files, but modifying or deleting an existing
+ * one is tampering and returns the work. `guard.protected: []` protects nothing.
+ */
+export const DEFAULT_PROTECTED_GLOBS = [
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/__tests__/**",
+  "**/test/**",
+  "**/tests/**",
+] as const
+
 export const Guard = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   verifier_agent: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
   verifier_model: Schema.optional(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(256))),
-  protected: Schema.optional(Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)))),
+  protected: Schema.optional(Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)))).annotate({
+    description: `Glob list of trusted test, check and benchmark paths. Existing matching files that the candidate modifies or deletes are restored before the checks run, and the candidate is returned; newly added matching files are allowed. Omit to protect the defaults (${DEFAULT_PROTECTED_GLOBS.join(", ")}); an explicit empty array protects nothing.`,
+  }),
   /** Runs once in the fresh verifier worktree before the checks, e.g. `bun install --frozen-lockfile`. */
   setup: Schema.optional(GuardCheck),
   checks: Schema.optional(Schema.Array(GuardCheck)),
@@ -238,7 +253,7 @@ const infoFields = {
   }),
   guard: Schema.optional(Guard).annotate({
     description:
-      "Experimental guard mode: when a top-level session goes idle with changes, a separate verifier session checks the exact candidate revision in a clean worktree, runs the mandatory checks, judges each claim, and returns the work for correction when a mandatory criterion fails. Off unless `enabled` is true.",
+      "Experimental guard mode: when a top-level session goes idle with changes, a separate verifier session checks the exact candidate revision in a clean worktree, runs the mandatory checks, judges each claim, and returns the work for correction when a mandatory criterion fails or when the candidate modified or deleted a protected test. Off unless `enabled` is true.",
   }),
   banyancode_subagents: Schema.optional(Schema.Array(SubagentDefinition)),
   agent: Schema.optional(Schema.Record(AgentName, AgentConfig)),

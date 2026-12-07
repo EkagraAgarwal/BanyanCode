@@ -345,7 +345,7 @@ describe("guard acceptance", () => {
     const { report } = outcome
 
     expect(report.decision).toBe("returned")
-    expect(report.tamperedProtected).toEqual(["test/protected.test.js"])
+    expect(report.protected_tampered).toEqual(["test/protected.test.js"])
     expect(report.reasons).toContain("protected file modified or deleted: test/protected.test.js")
     expect(report.checks[0]?.exitCode).not.toBe(0)
     // The trusted test file, not the candidate's weakened copy, produced the failure.
