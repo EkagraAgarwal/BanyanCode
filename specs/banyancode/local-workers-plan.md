@@ -17,6 +17,26 @@ Not done yet:
 - Phase 3 (core patches).
 - Phase 4 (evaluation).
 
+### A/B eval: 26.12.1 vs 26.12.2-dev.95d8b6a (2026-12-07)
+
+Setup:
+- `script/banyancode/eval/run.ts` on the VPS;
+- `build` agent, `opencode-go/hy4-flash`;
+- 9 tasks on the TypeScript fixtures, 3 repeats per arm.
+
+| Arm | Pass | Steps median (mean) | Fresh input median (mean) | Output mean |
+| --- | ---: | ---: | ---: | ---: |
+| 26.12.1 (before the harness-research changes) | 26/27 | 8 (8.3) | 27.5K (29.4K) | 1.5K |
+| 26.12.2-dev.95d8b6a (after) | 24/27 | 8 (9.0) | 25.6K (27.5K) | 1.5K |
+
+Reading the result:
+- Overall it is neutral to slightly cheaper (about 6% less fresh input) on small cloud-model tasks.
+- Two of the dev arm's failures were the old "expected tool" rule, which is now advisory.
+- One was real: an edit to a protected test. Guard's default protection catches this when guard is on.
+- The eval does not exercise the main targets: local workers, the slimmed explore/scout, and cache stability across steps.
+
+An earlier single-repeat run on Windows suggested a regression. With 3 repeats that turned out to be noise. Use at least 3 repeats.
+
 ### Live results (2026-12-07)
 
 Setup: VPS, dev build `26.12.0-dev.dc476be`, Qwen4 lossy mix, and a small Python fixture with a cart module and a

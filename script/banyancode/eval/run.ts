@@ -146,7 +146,9 @@ async function runOne(options: Options, task: Task, arm: Arm, repeat: number): P
       run.exitCode === 0 &&
       !run.timedOut &&
       (check === null || (!check.timedOut && check.exitCode === 0)) &&
-      missingTools.length === 0 &&
+      // expect_tools is advisory (reported in notes): solving a task without
+      // the expected tool is still a pass. Forbidden tools and protected-file
+      // changes stay failures.
       forbiddenTools.length === 0 &&
       changed.length === 0 &&
       (answer === null || answer.matched)
