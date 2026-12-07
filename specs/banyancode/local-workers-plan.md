@@ -46,7 +46,7 @@ Follow-ups from the delegated run:
 
 ## Test bed and numbers
 
-- **Model:** Qwen4-35B-A3B on the openclaw VPS (4× Neoverse-N1, 24 GB). Served by llama-server on `127.0.0.1:8093`,
+- **Model:** Qwen4-35B-A3B on a 4-core ARM VPS (4× Neoverse-N1, 24 GB). Served by llama-server on `127.0.0.1:8093`,
   systemd unit `qwen4`, `-np 1`, 128K context, q4_0 KV, `--ctx-checkpoints 16`. Provider `qwen4-local` in
   `~/.config/banyancode/banyancode.json`.
 - **Speed:** prompt reading 17–25 tok/s, writing 7–8.5 tok/s.
@@ -67,7 +67,7 @@ Measured on the installed 26.11.4 by recording the real requests and counting wi
 | Code Mode catalog + intro | 2,618 | none (`execute` denied) |
 | Repo-intel policy (`codegraph/system-policy.ts`, pushed to every agent) | 1,232 | 1,232 |
 | Orchestration block (`agents/orchestration.ts`, pushed to every agent) | 1,560 | 1,560 |
-| Global AGENTS.md (Minga projects) | 354 | 354 |
+| Global AGENTS.md (the user's own) | 354 | 354 |
 | Harness, identity, env, worktree hint | about 430 | about 250 |
 | Agent's own prompt | small | 479 (it repeats the search protocol) |
 | **System prompt total** | **8,920** | **3,672** |
