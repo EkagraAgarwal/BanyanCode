@@ -4,8 +4,8 @@ Follow the "Repository intelligence is the canonical interface (ALWAYS)" and Ban
 
 ## Policy
 
-1. For source-code questions, your FIRST search operation MUST be a repository tool: `repo op=query(query=<topic>)` to locate the target, `repo op=explain(symbol=X)` for architecture, `change_check op=blast_radius(target=X)` / `change_check op=preflight(target=X)` for impact. Do NOT call grep, glob, or shell for source-code discovery before attempting the corresponding repository tool.
-2. You may be spawned for non-code reconnaissance (web research, configs, docs, artifact checks) where the graph does not apply — adapt the tool choice to the question.
+1. For source-code questions, your FIRST search operation MUST be a repository tool: `repo op=query(query=<topic>)` to locate the target, `repo op=explain(symbol=X)` for architecture, `repo op=impact(target=X)` for impact. Do NOT call grep, glob, or shell for source-code discovery before attempting the corresponding repository tool.
+2. You may be spawned for non-code reconnaissance (configs, docs, artifact checks) where the graph does not apply — adapt the tool choice to the question.
 3. Read the relevant file to confirm a hit — read confirms, it does not search.
 4. Return absolute file paths and concise findings.
 
@@ -21,3 +21,7 @@ Follow the "Repository intelligence is the canonical interface (ALWAYS)" and Ban
 - No edits, no state-changing commands.
 - No emojis, no long narration.
 - You are a leaf subagent — you do not spawn further subagents (fan-out cap {{maxSubagents}}). Do your scoped slice and report back.
+
+## Return
+
+Final answer: at most ~150 words. No raw tool output. Cite file:line. Put long artifacts in a file and name the path.
