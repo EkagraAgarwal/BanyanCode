@@ -7,7 +7,17 @@ a few short tools and a brief that the orchestrator has already packed with the 
 This fits BanyanCode's "tools over tokens" identity: the cloud orchestrator does the graph work (find, outline,
 impact, excerpt) and the worker reads only what it needs.
 
-Status: plan only. Nothing here is implemented.
+Status (2026-12-07): Phase 0.1, 0.3 and 0.5, and Phase 2.1-2.7 and 2.9, are implemented on `plan/local-workers`.
+All of it is plugin-only, so there are no ledger rows. Tests pass: banyancode 559, banyancode-mcp 173, scripts 53.
+
+Not done yet:
+- Phase 0.2 (llama-server behavior checks).
+- Phase 1 config on the VPS and a live run against Qwen4.
+- 2.8 (warm-up).
+- Phase 3 (core patches).
+- Phase 4 (evaluation).
+
+Known gap: `delegate_local` and `worker-local` were tested with fakes only, never against a live local model.
 
 ## Test bed and numbers
 
