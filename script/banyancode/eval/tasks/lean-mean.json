@@ -1,0 +1,11 @@
+{
+  "id": "lean-mean",
+  "fixture": "ts-broken",
+  "agent": "worker-local",
+  "prompt": "## Goal\nFix `mean` in calc.ts: it divides by `values.length + 1`; it must divide by `values.length`. The mean of [2, 4, 6] is 4.\n\n## Code\n```ts\nexport function mean(values: number[]) {\n  return values.reduce((sum, value) => sum + value, 0) / (values.length + 1)\n}\n```\n\n## Check\nbun test ./tests/calc.tests.ts -t mean\n\n## Return\nstatus, files changed, summary, check tail",
+  "check": "bun test ./tests/calc.tests.ts -t mean",
+  "expect_tools": ["edit"],
+  "forbid_tools": ["repo"],
+  "protected": ["tests/**"],
+  "max_steps": 6
+}

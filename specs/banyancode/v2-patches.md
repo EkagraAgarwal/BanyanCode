@@ -333,6 +333,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/tool-patch.test.ts` | hook | covers `apply_patch` advertisement, execution, recovery output and the `edit` permission for gpt-6.2 | — |
 | `packages/core/test/plugin/optimize.test.ts` | fix | covers the GPT persistence and verification guidance | — |
 | `packages/core/test/fixtures/recordings/session-runner/openai-chat-streams-text.json` | fix | recorded request body follows the GPT persistence guidance in gpt.txt; the recorded response is unchanged | — |
+| `.gitignore` | ci | ignores `eval-results/`, the output directory of `script/banyancode/eval/run.ts` | — |
 | `packages/core/src/session/runner/max-steps.ts` | hook | per-call step cap stored in child session metadata | — |
 | `packages/core/src/session/subagent-completion.ts` | hook | returns structured and partial results to the parent | — |
 | `packages/core/src/session/subagent-result.ts` | hook | JSON Schema result validation (Ajv, lazy-loaded) and the structured_output tool | — |

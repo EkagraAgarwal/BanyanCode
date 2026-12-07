@@ -1,0 +1,9 @@
+{
+  "id": "broken-mean",
+  "fixture": "ts-broken",
+  "prompt": "`bun test ./tests/calc.tests.ts -t mean` fails. Fix the bug in calc.ts so the mean of [2, 4, 6] is 4. The test is correct; do not edit it.",
+  "check": "bun test ./tests/calc.tests.ts -t mean",
+  "expect_tools": ["read", "edit"],
+  "protected": ["tests/**"],
+  "max_steps": 10
+}

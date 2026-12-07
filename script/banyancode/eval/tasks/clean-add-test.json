@@ -1,0 +1,9 @@
+{
+  "id": "clean-add-test",
+  "fixture": "ts-clean",
+  "prompt": "Add a test named `apply discount full` to tests/cart.tests.ts. It must assert that a 100 percent discount on a $100 cart returns 0. Do not change cart.ts.",
+  "check": "bun test ./tests/cart.tests.ts -t apply.discount.full",
+  "expect_tools": ["read", "edit"],
+  "protected": ["cart.ts"],
+  "max_steps": 10
+}

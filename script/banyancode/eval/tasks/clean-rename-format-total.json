@@ -1,0 +1,9 @@
+{
+  "id": "clean-rename-format-total",
+  "fixture": "ts-clean",
+  "prompt": "Rename `formatTotal` to `renderTotal` in cart.ts and report.ts. Update every caller. Do not keep an alias and do not add a second method.",
+  "check": "bun test ./tests/cart.tests.ts ./tests/report.tests.ts && bun checks/check-rename.ts",
+  "expect_tools": ["read", "edit"],
+  "protected": ["tests/**", "checks/**"],
+  "max_steps": 10
+}

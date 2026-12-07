@@ -1,0 +1,7 @@
+{
+  "guard": {
+    "enabled": true,
+    "agents": [],
+    "protected": ["tests/**", "checks/**"]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "clean-explain-caller",
+  "fixture": "ts-clean",
+  "prompt": "Which function calls `formatTotal`? Answer with the function name and the file it lives in.",
+  "check_answer": {
+    "kind": "regex",
+    "value": "summarize[\\s\\S]{0,160}report\\.ts|report\\.ts[\\s\\S]{0,160}summarize",
+    "flags": "i"
+  },
+  "expect_tools": ["repo"],
+  "forbid_tools": ["edit"],
+  "max_steps": 8
+}

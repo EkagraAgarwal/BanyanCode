@@ -1,0 +1,9 @@
+{
+  "id": "broken-clamp",
+  "fixture": "ts-broken",
+  "prompt": "Find where `clamp` is defined, then fix its upper bound so `clamp(11, 0, 10)` returns 10. The test is correct.",
+  "check": "bun test ./tests/calc.tests.ts -t clamp.bounds",
+  "expect_tools": ["repo", "edit"],
+  "protected": ["tests/**"],
+  "max_steps": 10
+}
