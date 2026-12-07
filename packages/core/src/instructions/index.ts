@@ -33,6 +33,12 @@ export type Removed = typeof removed
 export interface Source {
   readonly key: Key
   readonly read: Effect.Effect<Schema.Json | Unavailable | Removed>
+  /**
+   * `dynamic` marks text that changes without a new instruction delta: the date, the working
+   * directory. Request assembly moves those parts behind every stable part, so a provider's
+   * cached prefix survives the change. The value itself is stored and hashed as usual.
+   */
+  readonly volatility?: "dynamic"
   readonly initial: (value: Schema.Json) => string | undefined
   readonly changed: (previous: Schema.Json, current: Schema.Json) => string | undefined
   readonly removed: (previous: Schema.Json) => string | undefined
@@ -44,6 +50,7 @@ export declare namespace Source {
     readonly key: Key
     readonly codec: Schema.Codec<A, Schema.Json>
     readonly read: Effect.Effect<A | Unavailable | Removed>
+    readonly volatility?: "dynamic"
     readonly render: {
       readonly initial: (current: A) => string
       readonly changed: (previous: A, current: A) => string
@@ -93,6 +100,7 @@ export function make<A>(source: Source.Definition<A>): List {
   return [
     {
       key: source.key,
+      ...(source.volatility === undefined ? {} : { volatility: source.volatility }),
       read: source.read.pipe(
         Effect.map((value) => {
           if (isUnavailable(value)) return unavailable
@@ -121,6 +129,8 @@ export function make<A>(source: Source.Definition<A>): List {
   ]
 }
 
+const isDynamic = (source: Source) => source.volatility === "dynamic"
+
 export function combine(values: ReadonlyArray<List>): List {
   const sources = values.flat()
   const keys = new Set<Key>()
@@ -128,7 +138,9 @@ export function combine(values: ReadonlyArray<List>): List {
     if (keys.has(source.key)) throw new DuplicateKeyError({ key: source.key })
     keys.add(source.key)
   }
-  return sources
+  // Stable-first, so every consumer sees the same order the request builder emits: a provider
+  // caches a byte prefix, and a dynamic source ahead of stable text would cut it on every change.
+  return [...sources.filter((source) => !isDynamic(source)), ...sources.filter(isDynamic)]
 }
 
 export function read(value: List): Effect.Effect<ReadResult> {
@@ -162,13 +174,16 @@ export function diff(observed: ReadResult, previous?: Values): Effect.Effect<Adm
 export interface Rendered {
   readonly key: Key
   readonly text: string
+  readonly volatility?: "dynamic"
 }
 
 export function renderInitial(value: List, values: Readonly<Record<string, Schema.Json>>): ReadonlyArray<Rendered> {
   return value.flatMap((source) => {
     if (!Object.hasOwn(values, source.key)) return []
     const text = source.initial(values[source.key])
-    return text === undefined ? [] : [{ key: source.key, text }]
+    return text === undefined
+      ? []
+      : [{ key: source.key, text, ...(source.volatility === undefined ? {} : { volatility: source.volatility }) }]
   })
 }
 

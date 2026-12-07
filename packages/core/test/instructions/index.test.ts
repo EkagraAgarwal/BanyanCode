@@ -7,6 +7,7 @@ const key = (value: string) => Instructions.Key.make(value)
 const source = (input: {
   key: string
   value: string | Instructions.Unavailable | Instructions.Removed
+  volatility?: "dynamic"
   initial?: (value: string) => string
   changed?: (previous: string, current: string) => string
   removed?: (value: string) => string
@@ -15,6 +16,7 @@ const source = (input: {
     key: key(input.key),
     codec: Schema.toCodecJson(Schema.String),
     read: Effect.succeed(input.value),
+    ...(input.volatility === undefined ? {} : { volatility: input.volatility }),
     render: {
       initial: input.initial ?? String,
       changed: input.changed ?? ((_previous, current) => current),
@@ -194,6 +196,26 @@ describe("Instructions", () => {
     expect(
       Instructions.join(Instructions.renderInitial(instructions, { "core/date": "date", "core/location": "location" })),
     ).toBe("date\n\nlocation")
+  })
+
+  test("keeps dynamic sources behind stable ones and preserves order within each group", () => {
+    const instructions = Instructions.combine([
+      source({ key: "core/date", value: "date", volatility: "dynamic" }),
+      source({ key: "core/agents", value: "agents" }),
+      source({ key: "api/plan", value: "plan", volatility: "dynamic" }),
+      source({ key: "core/skills", value: "skills" }),
+    ])
+    const rendered = Instructions.renderInitial(instructions, {
+      "core/date": "date",
+      "core/agents": "agents",
+      "api/plan": "plan",
+      "core/skills": "skills",
+    })
+
+    expect(rendered.map((part) => String(part.key))).toEqual(["core/agents", "core/skills", "core/date", "api/plan"])
+    expect(rendered.map((part) => part.volatility)).toEqual([undefined, undefined, "dynamic", "dynamic"])
+    // Reordering only moves whole sources; each source's text is unchanged.
+    expect(Instructions.join(rendered)).toBe("agents\n\nskills\n\ndate\n\nplan")
   })
 
   test("rejects duplicate source keys", () => {

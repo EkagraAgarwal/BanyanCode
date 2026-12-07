@@ -248,8 +248,12 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/fixture/policy.ts` | hook | test host follows `provider.usage` | — |
 | `packages/core/test/plugin/fixture.ts` | hook | test layer provides `ProviderUsage` | — |
 | `packages/plugin/src/effect/provider.ts` | hook | result-only `provider.usage` on the plugin API | — |
-| `packages/core/src/session/model-request.ts` | hook | orders volatile system parts after stable ones so a change can't cut the cached prefix | — |
-| `packages/core/test/session-model-request-hooks.test.ts` | hook | pins stable-before-volatile ordering | — |
+| `packages/core/src/session/model-request.ts` | hook | orders volatile system parts after stable ones and emits the dynamic instruction sources as that trailing part, so a change can't cut the cached prefix | — |
+| `packages/core/test/session-model-request-hooks.test.ts` | hook | pins stable-before-volatile ordering and a byte-identical static prefix across two directories and two dates | — |
+| `packages/core/src/instructions/index.ts` | hook | instruction sources carry `volatility: "dynamic"`; `combine` emits stable sources first and rendered entries keep the mark | — |
+| `packages/core/src/instructions/builtins.ts` | hook | marks the date and environment dynamic so they trail every static system part and a daily or per-project change keeps the cached prefix | — |
+| `packages/core/test/instructions/index.test.ts` | hook | pins stable-first composition and rendered volatility | — |
+| `packages/core/test/instructions/builtins.test.ts` | hook | pins the dynamic date and environment | — |
 | `packages/core/test/session-runner.test.ts` | hook | proves v2 keeps the cached prefix across a thinking change (`banyancode_reasoning_configuration_update`) | — |
 | `packages/core/test/preload.ts` | hook | core tests don't start the plugin's background codegraph build | — |
 | `packages/schema/src/goal.ts` | hook | `Goal.Settings` and `configure`/`review`/`settle` RPC methods | — |
