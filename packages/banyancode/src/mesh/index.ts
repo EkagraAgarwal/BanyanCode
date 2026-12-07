@@ -15,6 +15,7 @@ import {
   type NestedBudgetEntry,
 } from "./limits.js"
 import { makeLocalSlotScheduler, localProviderFor, resolveSubagentModel, type LocalSlotScheduler } from "./local-slots.js"
+import { applyResultBudget } from "./result-budget.js"
 import { makeMesh, type MeshService } from "./service.js"
 import type { SessionPort } from "./session-port.js"
 import { pluginSessionPort } from "./session-port.js"
@@ -205,6 +206,14 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
           yield* localSlots.release(event.id)
           return
         }
+        // Condense an over-budget child answer before it reaches the parent's context.
+        event.result = yield* applyResultBudget({
+          storage: ctx.storage,
+          projectID: ctx.location.project.id,
+          sessions,
+          childSessionID,
+          result: event.result,
+        })
         if (output?.status === "completed") {
           yield* slots.release(event.id)
           yield* localSlots.release(event.id)

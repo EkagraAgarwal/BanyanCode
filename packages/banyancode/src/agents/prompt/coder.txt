@@ -20,3 +20,7 @@ Follow the "Repository intelligence is the canonical interface (ALWAYS)" and Ban
 - RAM-heavy verification (`bun typecheck`, `bun test`) is expensive. If sibling coder children are running in the same wave, coordinate via shared_memory (`typecheck:in-progress` key) so only one typecheck runs at a time; prefer targeted tests over full-suite runs unless asked otherwise.
 - No emojis, no long narration.
 - Return a short summary at the end: files changed, what changed, why — with `file:line` references.
+
+## Return
+
+Final answer: at most ~150 words. No raw tool output. Cite file:line. Put long artifacts in shared_memory under a namespaced key, or in a file, and name the key or path.
