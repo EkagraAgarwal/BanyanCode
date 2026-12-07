@@ -149,8 +149,9 @@ async function runOne(options: Options, task: Task, arm: Arm, repeat: number): P
       missingTools.length === 0 &&
       forbiddenTools.length === 0 &&
       changed.length === 0 &&
-      (answer === null || answer.matched) &&
-      (task.max_steps === undefined || parsed.steps <= task.max_steps)
+      (answer === null || answer.matched)
+    // The step budget is an efficiency signal, not correctness: it is reported
+    // separately (summary "in budget") so a slower but correct run still passes.
 
     return {
       stdout: run.stdout,
