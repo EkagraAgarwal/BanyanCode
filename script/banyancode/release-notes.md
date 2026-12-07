@@ -14,6 +14,10 @@
 
 `banyan_task_start` with a folder path now runs in that folder's project even when the MCP server was started somewhere else.
 
+**Installing on Linux and macOS.** `npm i -g banyancode` now works when install scripts are blocked: npm 11 blocks them unless allow-listed, and Bun and pnpm skip them by default. The installed command finds and runs the right platform binary itself. Windows still needs install scripts enabled.
+
+**Building BanyanCode.** Source builds find cargo in `~/.cargo/bin` even when it is not on `PATH`, so Linux builds over ssh keep the native indexer. `script/banyancode/dev-build.ts --target <os-arch>` builds other platforms, for example the Linux arm64 binary from Windows.
+
 **Prompt budget.** `bun script/banyancode/prompt-budget.ts --agent <name>` reports how many tokens each part of an agent's prompt costs.
 
 **Known limits:**
