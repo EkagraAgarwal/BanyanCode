@@ -142,7 +142,7 @@ export const register = (
         event.system.push({
           type: "text",
           text: orchestrationText(clampMaxSubagents(loaded.config.banyancode_max_subagents)),
-          metadata: { banyancode: { stable: true, source: "orchestration" } },
+          metadata: { banyancode: { source: "orchestration" } },
         })
       }).pipe(Effect.catchCause(() => Effect.void)),
     )

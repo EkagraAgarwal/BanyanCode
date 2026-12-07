@@ -273,7 +273,7 @@ describe("lean context", () => {
       {
         type: "text",
         text: orchestrationText(5),
-        metadata: { banyancode: { stable: true, source: "orchestration" } },
+        metadata: { banyancode: { source: "orchestration" } },
       },
       ...expectedPolicy,
     ])

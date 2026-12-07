@@ -53,7 +53,7 @@ describe("orchestration system block (v1 parity)", () => {
     const result = await harness({ banyancode_max_subagents: 4 }).run(system)
     expect(result).toHaveLength(2)
     expect(result[1]!.text).toContain("Cap: 4 parallel subagents")
-    expect(result[1]!.metadata).toEqual({ banyancode: { stable: true, source: "orchestration" } })
+    expect(result[1]!.metadata).toEqual({ banyancode: { source: "orchestration" } })
     // No manual cache hint: it would spend the auto policy's tail breakpoint.
     expect(result[1]!.cache).toBeUndefined()
   })
