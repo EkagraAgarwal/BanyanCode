@@ -283,12 +283,13 @@ describe("lean context", () => {
 })
 
 describe("tool slimming", () => {
-  test("keeps tool names and required fields, and drops only unlisted optional properties", () => {
+  test("keeps only the lean tools, with their names and required fields", () => {
     const original = tools()
     const slimmed = slimTools(tools())
 
-    expect(Object.keys(slimmed).sort()).toEqual([...MANY_TOOLS].sort())
-    for (const name of Object.keys(original)) {
+    const lean = MANY_TOOLS.filter((name) => name in LEAN_TOOL_DESCRIPTIONS)
+    expect(Object.keys(slimmed).sort()).toEqual([...lean].sort())
+    for (const name of Object.keys(slimmed)) {
       expect(slimmed[name]!.input.required).toEqual(original[name]!.input.required)
     }
 
@@ -301,15 +302,15 @@ describe("tool slimming", () => {
     expect(properties("code_find")).toEqual(["intent", "limit", "target"])
   })
 
-  test("replaces the five descriptions and leaves other tools untouched", () => {
+  test("replaces the five descriptions and drops every other tool", () => {
     const original = tools()
     const slimmed = slimTools(tools())
 
     for (const name of Object.keys(LEAN_TOOL_DESCRIPTIONS)) {
       expect(slimmed[name]!.description).toBe(LEAN_TOOL_DESCRIPTIONS[name])
     }
-    expect(slimmed.repo).toEqual(original.repo)
-    expect(slimmed.repo!.description).toBe(original.repo!.description)
+    expect(original.repo).toBeDefined()
+    expect(slimmed.repo).toBeUndefined()
   })
 
   test("is idempotent", () => {

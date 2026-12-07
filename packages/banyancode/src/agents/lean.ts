@@ -65,8 +65,17 @@ const slimInput = (schema: JsonSchema.JsonSchema, keep: ReadonlySet<string>): Js
   }
 }
 
-/** Replace the five lean descriptions and drop the optional properties they do not need. */
+/**
+ * Replace the five lean descriptions, drop the optional properties they do not
+ * need, and drop every other tool. Permission rules alone let some through
+ * (`write` rides on the `edit` permission; `skill` and plugin tools such as
+ * `opencode_worktree_remove` use their own keys), and each one costs a slow
+ * local model prompt tokens on every request.
+ */
 export const slimTools = (tools: SessionContext["tools"]): SessionContext["tools"] => {
+  for (const name of Object.keys(tools)) {
+    if (!(name in LEAN_TOOL_DESCRIPTIONS)) delete tools[name]
+  }
   for (const [name, description] of Object.entries(LEAN_TOOL_DESCRIPTIONS)) {
     const tool = tools[name]
     if (tool === undefined) continue
