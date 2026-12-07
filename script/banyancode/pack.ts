@@ -144,19 +144,17 @@ for (const entry of discovered) {
 }
 
 // Umbrella last: its optionalDependencies must name exactly the staged set.
+// The bin entry is a POSIX sh launcher, not an error message: npm 11, Bun and
+// pnpm skip install scripts, so it resolves the platform binary itself and
+// execs it until postinstall replaces the file with the real executable.
+// Windows is unchanged: npm's cmd shim executes the .exe directly, so a text
+// shim cannot run there without install scripts.
 const umbrella = path.join(staging, BanyanPlatforms.UMBRELLA)
 await mkdir(path.join(umbrella, "bin"), { recursive: true })
-await Bun.write(
-  path.join(umbrella, "bin", `${BanyanPlatforms.UMBRELLA}.exe`),
-  [
-    `echo "Error: ${BanyanPlatforms.UMBRELLA}'s postinstall script was not run." >&2`,
-    'echo "" >&2',
-    'echo "This occurs when installation scripts are disabled." >&2',
-    'echo "Run the package postinstall script or reinstall with scripts enabled." >&2',
-    "exit 1",
-    "",
-  ].join("\n"),
-)
+const launcher = path.join(umbrella, "bin", `${BanyanPlatforms.UMBRELLA}.exe`)
+// A Windows checkout may carry CRLF, and a CRLF shebang is unrunnable on Linux.
+await Bun.write(launcher, (await Bun.file(path.join(cli, "script", "launcher.sh")).text()).replaceAll("\r\n", "\n"))
+await chmod(launcher, 0o755)
 await copyFile(path.join(cli, "script", "postinstall.mjs"), path.join(umbrella, "postinstall.mjs"))
 await Bun.write(path.join(umbrella, "LICENSE"), license)
 await Bun.write(
