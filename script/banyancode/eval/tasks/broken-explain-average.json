@@ -1,0 +1,13 @@
+{
+  "id": "broken-explain-average",
+  "fixture": "ts-broken",
+  "prompt": "Which function calls `mean`? Answer with the function name and the file it lives in.",
+  "check_answer": {
+    "kind": "regex",
+    "value": "average[\\s\\S]{0,160}stats\\.ts|stats\\.ts[\\s\\S]{0,160}average",
+    "flags": "i"
+  },
+  "expect_tools": ["repo"],
+  "forbid_tools": ["edit"],
+  "max_steps": 8
+}

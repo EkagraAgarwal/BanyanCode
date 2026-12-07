@@ -67,7 +67,14 @@ export const settingsOf = (config: Loaded["config"], agentID: string): Settings 
   const configured = config.banyancode_tool_result_clear
   const lean = profileOf(config, agentID) === "lean"
   return {
-    enabled: configured?.enabled ?? true,
+    // Off by default for lean agents. They run on local llama.cpp servers, and
+    // for hybrid (recurrent) models the server can only resume from the end of
+    // the previous prompt or a checkpoint (default spacing 8,192 tokens), so
+    // rewriting an earlier tool result forces a full re-read of a short worker
+    // session. Measured live: one clearing step re-read 3,813 tokens (188 s)
+    // to save a few hundred. Cloud providers keep partial-prefix caching, so
+    // the default stays on for everyone else. Explicit config still wins.
+    enabled: configured?.enabled ?? !lean,
     keep: Math.max(0, configured?.keep ?? (lean ? LEAN_KEEP : DEFAULT_KEEP)),
     batch: Math.max(1, configured?.batch ?? DEFAULT_BATCH),
     triggerChars: Math.max(0, configured?.trigger_chars ?? (lean ? LEAN_TRIGGER_CHARS : DEFAULT_TRIGGER_CHARS)),

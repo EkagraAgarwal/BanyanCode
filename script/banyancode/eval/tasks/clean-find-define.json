@@ -1,0 +1,9 @@
+{
+  "id": "clean-find-define",
+  "fixture": "ts-clean",
+  "prompt": "Find where `applyDiscount` is defined, then make it raise a RangeError when `percent` is below 0 or above 100. Valid percentages keep working.",
+  "check": "bun checks/check-discount-validation.ts",
+  "expect_tools": ["repo", "edit"],
+  "protected": ["tests/**", "checks/**"],
+  "max_steps": 10
+}

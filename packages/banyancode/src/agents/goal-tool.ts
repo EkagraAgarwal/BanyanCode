@@ -38,18 +38,34 @@ export const GOAL_TOOL = "goal"
 const Actions = ["set", "status", "list", "pause", "resume", "cancel", "record_review", "complete", "block"] as const
 
 export const Input = Schema.Struct({
-  action: Schema.Literals(Actions),
-  condition: Schema.optional(Schema.String),
+  action: Schema.Literals(Actions).annotate({
+    description: "set, status, list, pause, resume, cancel, record_review, complete or block.",
+  }),
+  condition: Schema.optional(Schema.String).annotate({
+    description: "Goal condition (set).",
+  }),
   /** v1 compatibility: accepted and ignored, because v2 goals carry no plan or priority. */
-  planPath: Schema.optional(Schema.String),
+  planPath: Schema.optional(Schema.String).annotate({
+    description: "Ignored (v1 parity).",
+  }),
   /** v1 compatibility: accepted and ignored, because v2 goals carry no plan or priority. */
-  priority: Schema.optional(Schema.Literals(["low", "normal", "high"])),
+  priority: Schema.optional(Schema.Literals(["low", "normal", "high"])).annotate({
+    description: "Ignored (v1 parity).",
+  }),
   /** v1 compatibility: the goal the action applies to. Checked against the Session's goal when given. */
-  goalID: Schema.optional(Schema.String),
+  goalID: Schema.optional(Schema.String).annotate({
+    description: "Checked against this session's goal.",
+  }),
   /** v1 compatibility: accepted and ignored, because v2 keeps no per-review records. */
-  reviewID: Schema.optional(Schema.String),
-  verdict: Schema.optional(Goal.Verdict),
-  reason: Schema.optional(Schema.String),
+  reviewID: Schema.optional(Schema.String).annotate({
+    description: "Ignored (v1 parity).",
+  }),
+  verdict: Schema.optional(Goal.Verdict).annotate({
+    description: "pass, fail or blocked (record_review).",
+  }),
+  reason: Schema.optional(Schema.String).annotate({
+    description: "Block/complete/review reason.",
+  }),
 }).annotate({ identifier: "Banyan.GoalToolInput" })
 
 export type Input = typeof Input.Type
@@ -108,7 +124,7 @@ export const makeGoalTool = (ctx: Context): Tool.Info<typeof Input, typeof Outpu
   return {
     name: GOAL_TOOL,
     description:
-      "Manage the goal loop for the current session. `set` starts a goal with a condition; `status` reads it; `list` lists this session's goal; `pause` / `resume` / `cancel` control it; `record_review` records a reviewer verdict (pass | fail | blocked), and once the configured round budget runs out the goal pauses with `max iterations reached`; `complete` ends the loop as achieved; `block` stops the loop with a reason (the goal pauses and can be resumed). One goal per session. `reviewID` and `goalID` are accepted for compatibility.",
+      "Manage the goal loop for the current session. Use when: /goal mode is active and you need to start, inspect, pause, resume, cancel or settle the goal, or record a reviewer verdict. `set` starts a goal with a condition; `status` reads it; `list` lists this session's goal; `pause` / `resume` / `cancel` control it; `record_review` records a reviewer verdict (pass | fail | blocked), and once the configured round budget runs out the goal pauses with `max iterations reached`; `complete` ends the loop as achieved; `block` stops the loop with a reason (the goal pauses and can be resumed). One goal per session. `reviewID` and `goalID` are accepted for compatibility.\nReturns: { ok, goal?, message?, loopEnded? } plus a one-line goal summary.",
     input: Input,
     output: Output,
     options: { permission: GOAL_TOOL },

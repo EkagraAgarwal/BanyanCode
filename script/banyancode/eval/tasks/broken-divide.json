@@ -1,0 +1,9 @@
+{
+  "id": "broken-divide",
+  "fixture": "ts-broken",
+  "prompt": "`divide(1, 0)` currently returns Infinity. Make it throw a RangeError instead. Fix `divide` in calc.ts; the test is correct.",
+  "check": "bun test ./tests/calc.tests.ts -t divide.by.zero",
+  "expect_tools": ["read", "edit"],
+  "protected": ["tests/**"],
+  "max_steps": 10
+}

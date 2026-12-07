@@ -95,7 +95,9 @@ export const LintInput = Schema.Struct({
 export type LintInput = typeof LintInput.Type
 
 export const CompileInput = Schema.Struct({
-  path: Schema.String.check(Schema.isPattern(FILE_PATH_PATTERN), Schema.isMinLength(1), Schema.isMaxLength(512)),
+  path: Schema.String.check(Schema.isPattern(FILE_PATH_PATTERN), Schema.isMinLength(1), Schema.isMaxLength(512)).annotate({
+    description: "REQUIRED. File to compile, inside the project root.",
+  }),
   projectRoot: ProjectRoot,
   timeoutMs: TimeoutMs,
 })

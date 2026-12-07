@@ -224,7 +224,7 @@ export const policySystemParts = (
     {
       type: "text",
       text: `${parts.stable}\n\nUse the codegraph tool to inspect live graph status. Repository tools wait for background builds.`,
-      metadata: { banyancode: { stable: true, source: "codegraph" } },
+      metadata: { banyancode: { source: "codegraph" } },
     },
   ]
 }

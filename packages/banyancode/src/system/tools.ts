@@ -69,7 +69,7 @@ const stripDisk = (status: SystemStatus): typeof SystemStatusOutput.Type => ({
 export const makeSystemStatusTool = (monitor: SystemMonitor): Tool.Info<typeof InputRecord, typeof SystemStatusOutput> => ({
   name: NAME_SYSTEM_STATUS,
   description:
-    "Get current system health: CPU usage, memory used/total, GPU usage (if available), and platform. Call proactively before resource-intensive operations like code indexing, embedding, or LLM queries to make informed decisions.",
+    "Get current system health: CPU usage, memory used/total, GPU usage (if available), and platform. Use when: a resource-intensive operation (code graph build, embedding, many parallel subagents) may need more CPU, memory or GPU than the machine has, so lower parallelism or wait first.\nReturns: { cpuPercent?, memoryUsedBytes, memoryTotalBytes, gpuPercent?, vramUsedBytes?, gpuTotalBytes?, platform }.",
   input: InputRecord,
   output: SystemStatusOutput,
   options: { permission: NAME_SYSTEM_STATUS },
@@ -114,7 +114,7 @@ export const makeSystemInfoTool = (monitor: SystemMonitor): Tool.Info<typeof Inp
     "Examples:",
     '- "Check if we have enough memory to build this project"',
     '- "What\'s the current CPU usage?"',
-    '- "Are we running on GPU?',
+    '- "Are we running on GPU?"',
   ].join("\n"),
   input: InputRecord,
   output: SystemInfoOutput,
@@ -135,12 +135,10 @@ export const ToolSearchInput = Schema.Struct({
     description:
       "Free-text query that matches against tool id, description, and tier. Minimum length: 1; sanitize via the pattern. Whitespace is allowed.",
   }),
-  tier: Schema.optional(
-    Schema.Literals(["hot", "warm", "cold", "all"]).annotate({
-      description:
-        "Restrict the search to a single tier or include all tiers (default `all`). Use `cold` to discover advanced/internal tools; use `hot` to refresh the registry view of always-mounted tools.",
-    }),
-  ),
+  tier: Schema.optional(Schema.Literals(["hot", "warm", "cold", "all"])).annotate({
+    description:
+      "Restrict the search to a single tier or include all tiers (default `all`). Use `cold` to discover advanced/internal tools; use `hot` to refresh the registry view of always-mounted tools.",
+  }),
   limit: Schema.optional(Schema.Number).annotate({
     description: "Maximum number of results to return. Defaults to 12. Allowed range: 1-50.",
   }),

@@ -1,24 +1,12 @@
-Interact with Language Server Protocol (LSP) servers to get code intelligence features.
+Interact with Language Server Protocol (LSP) servers for compiler-accurate code intelligence. Use when: grep or the code graph cannot say exactly where a symbol is defined, referenced or implemented, what its type/doc is, which symbols a file or workspace holds, or who calls a function.
 
-Supported operations:
-- goToDefinition: Find where a symbol is defined
-- findReferences: Find all references to a symbol
-- hover: Get hover information (documentation, type info) for a symbol
-- documentSymbol: Get all symbols (functions, classes, variables) in a document
-- workspaceSymbol: List project-wide symbols matching a query string
-- goToImplementation: Find implementations of an interface or abstract method
-- prepareCallHierarchy: Get call hierarchy item at a position (functions/methods)
-- incomingCalls: Find all functions/methods that call the function at a position
-- outgoingCalls: Find all functions/methods called by the function at a position
+Operations:
+- goToDefinition, findReferences, hover, goToImplementation, prepareCallHierarchy, incomingCalls, outgoingCalls: position queries.
+- documentSymbol: every symbol in a file.
+- workspaceSymbol: project-wide symbols matching a query.
 
-All operations require:
-- filePath: The file to operate on
-- line: The line number (1-based, as shown in editors)
-- character: The character offset (1-based, as shown in editors)
+All operations require filePath, plus line and character (1-based, as in editors); documentSymbol and workspaceSymbol ignore the position. workspaceSymbol also takes query: a filter string, where an empty string lists all symbols. For workspaceSymbol, filePath selects and starts the LSP server but is not sent in the request.
 
-workspaceSymbol also accepts:
-- query: A query string to filter symbols by. Empty string requests all symbols.
+Returns: { operation, result } — the LSP payloads (locations, hover contents, symbols, or call-hierarchy items) and the same data as text.
 
-For workspaceSymbol, filePath is not sent in the LSP workspace/symbol request. It is used by BanyanCode to select and start the matching LSP server.
-
-Note: LSP servers must be configured for the file type. If no server is available, an error will be returned.
+Servers must be configured for the file type; without one an error is returned.

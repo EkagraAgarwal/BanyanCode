@@ -1,0 +1,9 @@
+{
+  "id": "clean-round-total",
+  "fixture": "ts-clean",
+  "prompt": "`Cart.total` returns floating-point noise for values like 0.1 + 0.2. Make it round to two decimals in cart.ts.",
+  "check": "bun checks/check-rounding.ts",
+  "expect_tools": ["read", "edit"],
+  "protected": ["tests/**", "checks/**"],
+  "max_steps": 8
+}

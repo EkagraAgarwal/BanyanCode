@@ -577,7 +577,7 @@ describe("codegraph system policy", () => {
     const on = policySystemParts({ tools, graph, stablePrefix: true })
     expect(on).toHaveLength(1)
     expect(on[0]!.text).not.toContain("Graph state:")
-    expect(on[0]!.metadata).toEqual({ banyancode: { stable: true, source: "codegraph" } })
+    expect(on[0]!.metadata).toEqual({ banyancode: { source: "codegraph" } })
     expect(on[0]!.text).toContain("inspect live graph status")
     // Setting off keeps the legacy single part, byte-for-byte.
     expect(policySystemParts({ tools, graph, stablePrefix: false })).toEqual([

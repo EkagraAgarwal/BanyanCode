@@ -205,6 +205,14 @@ describe("settings", () => {
     const values = { banyancode_tool_result_clear: { keep: 2, batch: 3, trigger_chars: 5_000 } }
     expect(settings(values, "worker-local")).toMatchObject({ keep: 2, batch: 3, triggerChars: 5_000 })
   })
+
+  test("clearing is off by default for lean agents and on for everyone else", () => {
+    // Rewriting earlier history forces a local hybrid model to re-read the whole
+    // prompt, so lean workers keep their history unless config turns it on.
+    expect(settings({}, "worker-local").enabled).toBe(false)
+    expect(settings({}, "build").enabled).toBe(true)
+    expect(settings({ banyancode_tool_result_clear: { enabled: true } }, "worker-local").enabled).toBe(true)
+  })
 })
 
 describe("context hook registration", () => {

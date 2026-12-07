@@ -1,0 +1,11 @@
+{
+  "id": "lean-multiply",
+  "fixture": "ts-broken",
+  "agent": "worker-local",
+  "prompt": "## Goal\nAdd `multiply(a, b)` to calc.ts that returns the product of two numbers. Put it directly after `add`.\n\n## Code\n```ts\nexport function add(a: number, b: number) {\n  return a + b\n}\n```\n\n## Check\nbun checks/check-multiply.ts\n\n## Return\nstatus, files changed, summary, check tail",
+  "check": "bun checks/check-multiply.ts",
+  "expect_tools": ["edit"],
+  "forbid_tools": ["repo"],
+  "protected": ["tests/**", "checks/**"],
+  "max_steps": 6
+}

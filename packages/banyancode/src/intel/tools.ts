@@ -118,7 +118,7 @@ const NodeSchema = GraphNodeSchema
 export const CodeFindToolInput = Schema.Struct({
   intent: Schema.Literals([...CODE_FIND_INTENTS]).annotate({
     description:
-      "definition locates a symbol; usages returns its definitions plus incoming calls/references; callers/references/dependents traverse it; implementations/overrides are structural; symbols lists name matches; search is scored fuzzy/BM25; find_file locates a file.",
+      "definition, usages, callers, references, dependents, implementations, overrides, symbols, search or find_file (see the description for each).",
   }),
   target: Schema.String.annotate({
     description: "Symbol name (e.g. 'MemoryRepo.update'), file name, or node ID.",
@@ -155,7 +155,7 @@ const StructuralKind = Schema.Literals(["recursive", "async", "http_routes"])
 export const RepoToolInput = Schema.Struct({
   op: RepoOp.annotate({
     description:
-      "query semantic search; explain architecture of a symbol; impact of a file path (path) or graph target (target/nodeID); trace dependencies; tests; relationships; ownership; slice; structural queries (kind=recursive|async|http_routes); outline a file (path); files glob (pattern); excerpt source + callers for work packets (targets, budget_tokens, callers).",
+      "query, explain, impact, trace, tests, relationships, ownership, slice, structural, outline, files or excerpt (see the description for each).",
   }),
   query: optionalString.annotate({ description: "Free-text query (query)." }),
   symbol: optionalString.annotate({ description: "Symbol name (explain, trace, tests, slice)." }),
@@ -180,7 +180,7 @@ export const RepoToolInput = Schema.Struct({
   depth: optionalNumber.annotate({ description: "Traversal depth (trace, relationships)." }),
   limit: optionalNumber.annotate({ description: "Max results (query, trace, tests, structural, files)." }),
   workspace: Schema.optional(WorkspaceContextSchema).annotate({
-    description: "Optional workspace focus (query, explain, impact, trace).",
+    description: "Optional workspace focus.",
   }),
 })
 
@@ -218,8 +218,7 @@ type RepoOutputType = typeof RepoOutput.Type
 
 const ChangeCheckInput = Schema.Struct({
   op: Schema.Literals(["preflight", "blast_radius", "edit_plan"]).annotate({
-    description:
-      "preflight is the full decision report; blast_radius is counts only; edit_plan plans (phase=before) or verifies (phase=after) an edit.",
+    description: "preflight (full report), blast_radius (counts) or edit_plan (before/after).",
   }),
   target: Schema.String.annotate({ description: "Symbol name or node ID the edit targets." }),
   action: Schema.optional(Schema.Literals(["rename", "modify", "delete"])).annotate({
@@ -270,7 +269,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
   const codeFind: Tool.Info<typeof CodeFindToolInput, typeof CodeFindOutput> = {
     name: NAMES.codeFind,
     description:
-      "Locate and traverse indexed code symbols. intent=definition (where is X), usages (definitions plus incoming calls/references), callers/references/dependents (graph traversal), implementations/overrides (structural), symbols (name lookup), search (scored fuzzy/BM25), find_file (file lookup). Read-only.",
+      "Locate and traverse indexed code symbols. Use when: you need to find where a symbol or file lives, who calls it, or which tests cover it, before reading files. intent=definition (where is X), usages (definitions plus incoming calls/references), callers/references/dependents (graph traversal), implementations/overrides (structural), symbols (name lookup), search (scored fuzzy/BM25), find_file (file lookup). Read-only.\nReturns: { intent, matches: [{ node, derivation, path? }], files, results?, _diagnostic? } plus rendered text with repo-relative paths and line numbers.",
     input: CodeFindToolInput,
     output: CodeFindOutput,
     options: { permission: NAMES.codeFind, codemode: true },
@@ -296,7 +295,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
   const repo: Tool.Info<typeof RepoToolInput, typeof RepoOutput> = {
     name: NAMES.repo,
     description:
-      "Repository intelligence over the indexed graph. op=query (semantic entry point), explain (architecture slice), impact (file path or graph target), trace, tests, relationships, ownership, slice, structural (kind=recursive|async|http_routes), outline (one file's symbols + caller/import summary), files (glob over indexed paths), excerpt (source + callers for work packets). Read-only.",
+      "Repository intelligence over the indexed graph. Use when: you need structure, not raw text — search, a symbol's architecture, dependents, tests, routes, ownership, an outline, or a work packet. op=query (semantic entry point), explain (architecture slice), impact (file path or graph target), trace, tests, relationships, ownership, slice, structural (kind=recursive|async|http_routes), outline (one file's symbols + caller/import summary), files (glob over indexed paths), excerpt (source + callers for work packets). Read-only.\nReturns: { op, context?, slice?, tests?, nodes?, outline?, excerpt?, files?, meta? } and rendered text; a missing symbol returns notFound true rather than an error.",
     input: RepoToolInput,
     output: RepoOutput,
     options: { permission: NAMES.repo },
@@ -530,7 +529,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
   const changeCheck: Tool.Info<typeof ChangeCheckInput, typeof ChangeCheckOutput> = {
     name: NAMES.changeCheck,
     description:
-      "Check an edit before applying it. op=preflight (decision-ready caller/test/doc/route report), blast_radius (counts + risk), edit_plan (phase=before plan, phase=after re-verify). Read-only.",
+      "Check an edit before applying it. Use when: a change touches a shared symbol or file and you need callers, tests, docs, configs, event bridges and routes before editing (preflight), a quick count (blast_radius), or a re-check after editing (edit_plan phase=after). op=preflight (decision-ready caller/test/doc/route report), blast_radius (counts + risk), edit_plan (phase=before plan, phase=after re-verify). Read-only.\nReturns: { op, preflight?, blastRadius?, plan?, meta? } plus a rendered summary with counts and risks.",
     input: ChangeCheckInput,
     output: ChangeCheckOutput,
     options: { permission: NAMES.changeCheck },
@@ -642,7 +641,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
   const safeRename: Tool.Info<typeof SafeRenameInput, typeof SafeRenameOutput> = {
     name: NAMES.safeRename,
     description:
-      "Plan a symbol rename: per-site edits, tests to run, risks and the full preflight report. dryRun previews the blast radius without emitting edits. Requires edit permission.",
+      "Plan a symbol rename: per-site edits, tests to run, risks and the full preflight report. Use when: renaming a symbol that other files reference and you want every call site plus the tests to run before editing. dryRun previews the blast radius without emitting edits. Requires edit permission.\nReturns: { edits: [{ file, line, oldText, newText }], testsToRun, risks, preflight, meta? } plus rendered text.",
     input: SafeRenameInput,
     output: SafeRenameOutput,
     options: { permission: NAMES.safeRename },

@@ -164,7 +164,7 @@ const ClaimsInput = Schema.Struct({
         description: "True when the work is unacceptable unless this claim holds (e.g. a stated speedup the user asked for).",
       }),
     }),
-  ),
+  ).annotate({ description: "Claims the guard verifier must check, in the order you want them reported." }),
 })
 const ClaimsOutput = Schema.Struct({ recorded: Schema.Number })
 
@@ -174,7 +174,7 @@ const claimsTool = (
 ): Tool.Info<typeof ClaimsInput, typeof ClaimsOutput> => ({
   name: NAME_CLAIMS,
   description:
-    "Record the claims you make about your finished change (tests run, behaviour preserved, measured speedups) so the independent guard verifier checks each one at the scope you state. Call once, just before you finish, when guard mode is on. Claim only what you verified.",
+    "Record the claims you make about your finished change (tests run, behaviour preserved, measured speedups) so the independent guard verifier checks each one at the scope you state. Use when: guard mode is on and you are about to finish; call once, just before you finish. Claim only what you verified.\nReturns: { recorded } — the number of claims stored for this session's guard verification.",
   input: ClaimsInput,
   output: ClaimsOutput,
   options: { permission: NAME_CLAIMS },
@@ -200,7 +200,8 @@ const reportTool = (
   states: Ref.Ref<Map<string, SessionGuardState>>,
 ): Tool.Info<typeof ReportInput, typeof ReportOutput> => ({
   name: NAME_REPORT,
-  description: "Show the latest guard verification report for this session: decision, per-claim verdicts and evidence.",
+  description:
+    "Show the latest guard verification report for this session: decision, per-claim verdicts and evidence. Use when: guard returned the candidate, or you need to see why a claim failed before changing more code.\nReturns: { status, report?, path? } — status is the guard decision or 'no guard verification has run in this session'; report is the Markdown body and path its file.",
   input: ReportInput,
   output: ReportOutput,
   options: { permission: NAME_REPORT },
