@@ -106,6 +106,9 @@ export const baseTranscript = (input: {
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
   const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
+  // The date and the environment change without a new instruction delta, so they render as a
+  // trailing dynamic part that `orderSystem` keeps behind every static block, including the ones
+  // plugins push after this. Each group keeps the baseline's own separator, so no part's text changes.
   return {
     providerMetadataKey,
     system: [
@@ -114,16 +117,30 @@ export const baseTranscript = (input: {
           ? input.agent.system
           : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
       ),
-      {
-        ...SystemPart.make(Instructions.join(input.initial)),
-        metadata: { experimental: { instructions: input.initial } },
-      },
+      instructionsPart(input.initial.filter((part) => part.volatility !== "dynamic")),
+      instructionsPart(
+        input.initial.filter((part) => part.volatility === "dynamic"),
+        "dynamic",
+      ),
     ].filter((part) => part.text.length > 0),
     messages: toLLMMessages(input.messages, input.model.ref, providerMetadataKey),
   }
 }
 
-/** A plugin marks a part it knows changes between turns with `metadata.system.volatility: "dynamic"`. */
+/** One instructions part; `dynamic` also marks it for the volatile tail `orderSystem` builds. */
+const instructionsPart = (
+  rendered: ReadonlyArray<Instructions.Rendered>,
+  volatility?: "dynamic",
+): SystemPart => ({
+  type: "text",
+  text: Instructions.join(rendered),
+  metadata: {
+    experimental: { instructions: rendered },
+    ...(volatility === undefined ? {} : { system: { volatility } }),
+  },
+})
+
+/** A part marked with `metadata.system.volatility: "dynamic"` changes between turns without a delta. */
 const isVolatileSystemPart = (part: SystemPart) => {
   const system = part.metadata?.system
   return (
@@ -133,7 +150,8 @@ const isVolatileSystemPart = (part: SystemPart) => {
 
 /**
  * Moves volatile system parts behind every stable part. Providers cache a request prefix, so a part
- * that changes (live graph state, for example) invalidates every byte after it unless it is last.
+ * that changes (the date, the working directory, live graph state) invalidates every byte after it
+ * unless it is last. Core marks the instruction tail this way; plugins may mark their own parts.
  * Relative order is otherwise preserved, and an unmarked system array is returned unchanged.
  */
 const orderSystem = (system: Array<SystemPart>): Array<SystemPart> => {

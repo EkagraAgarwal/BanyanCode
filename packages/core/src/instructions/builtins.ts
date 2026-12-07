@@ -24,6 +24,8 @@ const layer = Layer.effect(
             Instructions.make({
               key: Instructions.Key.make("core/date"),
               codec: Schema.toCodecJson(Schema.String),
+              // The date flips daily, so it must trail every stable part or it breaks the cached prefix.
+              volatility: "dynamic",
               read: DateTime.nowAsDate.pipe(Effect.map((date) => date.toDateString())),
               render: {
                 initial: (date) => `Today's date: ${date}`,
@@ -33,6 +35,8 @@ const layer = Layer.effect(
             Instructions.make({
               key: Instructions.Key.make("core/environment"),
               codec: Schema.toCodecJson(Schema.String),
+              // The working directory changes per project, so it must trail every stable part too.
+              volatility: "dynamic",
               read: Effect.sync(() =>
                 [
                   "<env>",

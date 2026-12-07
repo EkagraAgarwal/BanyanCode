@@ -57,6 +57,20 @@ describe("OptimizePlugin", () => {
     ])
   })
 
+  test("keeps GPT persistence and verification guidance byte-stable", () => {
+    const cases = [
+      { prompt: PROMPT_GPT, persistence: "authorized next step" },
+      { prompt: PROMPT_ASTRA, persistence: "Do not stop at acknowledging capability" },
+    ]
+    for (const { prompt, persistence } of cases) {
+      const rendered = SessionSystemPrompt.render(prompt, [])
+      expect(rendered).not.toContain("${")
+      expect(rendered).toContain(persistence)
+      expect(rendered).toContain("material assumptions")
+      expect(rendered).toContain("verify it with the most direct check available")
+    }
+  })
+
   it.effect("selects model-lab prompts through session context hooks", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service

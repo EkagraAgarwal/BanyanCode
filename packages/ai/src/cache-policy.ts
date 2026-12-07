@@ -3,7 +3,7 @@
 // body builder, so the existing inline-hint lowering path handles the rest.
 //
 // The default `"auto"` shape places breakpoints at the stable tool prefix,
-// the first and last distinct system parts, and the conversation tail. This
+// the first and last static system parts, and the conversation tail. This
 // exposes reusable tool, base-agent, project, and session prefixes while
 // advancing the tail after each tool result keeps recent conversation prefixes
 // reusable during long agent runs.
@@ -11,7 +11,14 @@
 // Manual `cache: CacheHint` placements on individual parts are preserved and
 // count against the four-breakpoint budget; auto only fills remaining slots.
 import { CacheHint, type CachePolicy, type CachePolicyObject, type CacheTTL } from "./schema/options.js"
-import { LLMRequest, Message, ToolDefinition, type ContentPart, type ToolEntry } from "./schema/messages.js"
+import {
+  LLMRequest,
+  Message,
+  ToolDefinition,
+  type ContentPart,
+  type SystemPart,
+  type ToolEntry,
+} from "./schema/messages.js"
 import { effortUpdate } from "./effort-updates.js"
 
 const AUTO: CachePolicyObject = {
@@ -25,7 +32,7 @@ const BREAKPOINT_CAP = 4
 
 // Resolution rules:
 //   - undefined   → "auto" — caching is on by default.
-//   - "auto"      → stable tool prefix + first/last system + final message boundary.
+//   - "auto"      → stable tool prefix + first/last static system + final message boundary.
 //   - "none"      → no auto placement; manual `CacheHint`s still flow.
 //   - `{ ttl }`   → "auto" with that lifetime.
 //   - object form → exactly what the caller asked for.
@@ -109,11 +116,28 @@ const countToolHints = (tools: ReadonlyArray<ToolEntry>): number =>
     0,
   )
 
+// A part marked with `metadata.system.volatility: "dynamic"` changes between requests without a delta
+// (the date, the environment, live graph state). Core keeps those behind every static part, so the last
+// system breakpoint belongs on the final static part: a breakpoint on the volatile tail would move daily
+// and cache nothing the next request can reuse.
+const isVolatileSystemPart = (part: SystemPart) => {
+  const system = part.metadata?.system
+  return (
+    typeof system === "object" &&
+    system !== null &&
+    (system as { readonly volatility?: unknown }).volatility === "dynamic"
+  )
+}
+
 const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, budget: Budget): LLMRequest["system"] => {
   if (system.length === 0) return system
+  const lastStatic = system.findLastIndex((part) => !isVolatileSystemPart(part))
+  // Every part after part 0 is volatile: there is no static prefix to keep, so the last part stays the
+  // boundary, as it was before core ordered a volatile tail.
+  const boundary = lastStatic > 0 ? lastStatic : system.length - 1
   let changed = false
   const next = system.map((part, index) => {
-    if ((index !== 0 && index !== system.length - 1) || part.cache || budget.remaining === 0) return part
+    if ((index !== 0 && index !== boundary) || part.cache || budget.remaining === 0) return part
     budget.remaining -= 1
     changed = true
     return { ...part, cache: hint }

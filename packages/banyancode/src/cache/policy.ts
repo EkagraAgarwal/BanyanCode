@@ -86,6 +86,12 @@ export const TOOL_SEARCH_EAGER_NAMES: ReadonlySet<string> = new Set([
   "ls",
   "grep",
   "glob",
+  // BanyanCode's entry points: the graph tools and delegation. Deferring them makes the model search
+  // for the tools its own instructions tell it to start with, and a tool_search round trip precedes
+  // the first graph call on every session.
+  "repo",
+  "code_find",
+  "change_check",
   "subagent",
   "task",
   "todowrite",

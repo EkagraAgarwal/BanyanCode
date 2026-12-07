@@ -69,11 +69,20 @@ describe("registered Banyan tools are reachable", () => {
     })
   }
 
-  for (const id of ["explore", "scout", "researcher"] as const) {
-    test(`${id} explicitly allows every registered Banyan tool`, () => {
+  test("researcher explicitly allows every registered Banyan tool", () => {
+    const spec = agent("researcher")
+    const unreachable = registeredToolIds.filter((tool) => !reachable(spec.permissions, tool))
+    expect(unreachable).toEqual([])
+  })
+
+  // Read-only recon agents get only the code-reading tools: every extra tool
+  // schema is sent inline (deny * turns Code Mode off) and costs prompt tokens.
+  const RECON = ["code_find", "codegraph", "repo"]
+  for (const id of ["explore", "scout"] as const) {
+    test(`${id} reaches only the recon Banyan tools`, () => {
       const spec = agent(id)
-      const unreachable = registeredToolIds.filter((tool) => !reachable(spec.permissions, tool))
-      expect(unreachable).toEqual([])
+      const reached = registeredToolIds.filter((tool) => reachable(spec.permissions, tool)).sort()
+      expect(reached).toEqual(RECON.filter((tool) => registeredToolIds.includes(tool)).sort())
     })
   }
 

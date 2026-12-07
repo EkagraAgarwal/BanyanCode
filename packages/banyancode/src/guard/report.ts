@@ -57,7 +57,7 @@ export interface Report {
   readonly base: string
   readonly candidate: { readonly commit: string; readonly tree: string }
   readonly changedFiles: readonly string[]
-  readonly tamperedProtected: readonly string[]
+  readonly protected_tampered: readonly string[]
   readonly verifierEdits: readonly string[]
   readonly checks: readonly CheckRun[]
   readonly result?: VerifierResult
@@ -70,7 +70,10 @@ export interface Report {
 /**
  * Accept only when every mandatory criterion passes on the submitted revision
  * and required claims are verified. A demonstrated failure returns the work; a
- * missing or inconclusive mandatory result leaves acceptance pending.
+ * missing or inconclusive mandatory result leaves acceptance pending. Editing or
+ * deleting a protected file is a demonstrated failure on its own: a candidate
+ * whose checks pass on restored tests still returns, so weakening the tests
+ * never buys acceptance.
  */
 export const decide = (input: {
   readonly checks: readonly CheckRun[]
@@ -83,6 +86,11 @@ export const decide = (input: {
       .filter((check) => check.exitCode !== 0 && !check.timedOut)
       .map((check) => `mandatory check \`${check.id}\` failed (exit ${check.exitCode})`),
     ...input.tamperedProtected.map((file) => `protected file modified or deleted: ${file}`),
+    ...(input.tamperedProtected.length === 0
+      ? []
+      : [
+          "Change the implementation, not the tests. If a test really is wrong, explain why in your final message; a human decides whether to change it.",
+        ]),
     ...(input.result?.criteria ?? [])
       .filter((criterion) => criterion.status === "fail")
       .map((criterion) => `criterion ${criterion.id} failed: ${firstLine(criterion.evidence)}`),
@@ -150,6 +158,11 @@ export const renderMarkdown = (report: Report): string => {
     `Base \`${report.base.slice(0, 12)}\` → candidate \`${report.candidate.commit.slice(0, 12)}\` (tree \`${report.candidate.tree.slice(0, 12)}\`), ${report.changedFiles.length} files changed.`,
     `Verifier: ${report.verifier.agent}${report.verifier.model === undefined ? "" : ` on ${report.verifier.model}`}${report.verifierSessionID === undefined ? "" : ` (session ${report.verifierSessionID})`}.`,
   ]
+  if (report.protected_tampered.length > 0)
+    lines.push(
+      "",
+      `**Protected files restored before the checks:** ${report.protected_tampered.map((file) => `\`${file}\``).join(", ")}`,
+    )
   if (report.checks.length > 0)
     lines.push(
       "",

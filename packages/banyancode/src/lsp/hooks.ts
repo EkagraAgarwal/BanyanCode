@@ -5,7 +5,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { report } from "./diagnostic.js"
 import { normalizePath } from "./fs.js"
 import type { Manager } from "./manager.js"
-import type { Instance } from "./types.js"
+import type { Diagnostic, Instance } from "./types.js"
 
 /**
  * Diagnostics on edit/write/patch. v1 appended the blocks inside each tool
@@ -17,6 +17,32 @@ import type { Instance } from "./types.js"
 const TARGETS = new Set(["edit", "write", "patch"])
 
 const MAX_PROJECT_DIAGNOSTICS_FILES = 5
+const MAX_ERRORS_PER_FILE = 5
+
+/** Total budget for touch + diagnostics after an edit. Diagnostics are advisory. */
+export const DIAGNOSTICS_TIMEOUT_MS = 2_000
+
+/** Races advisory work against a deadline; `undefined` means the deadline won. */
+const withTimeout = async <T>(work: Promise<T>, timeoutMs: number): Promise<T | undefined> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), timeoutMs)
+  })
+  try {
+    return await Promise.race([work, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** `report` caps at 20; the tool result keeps only the first 5 errors per file. */
+const reportCapped = (file: string, issues: readonly Diagnostic[]) => {
+  const errors = issues.filter((item) => item.severity === 1)
+  const block = report(file, errors.slice(0, MAX_ERRORS_PER_FILE))
+  if (!block) return ""
+  const more = errors.length - MAX_ERRORS_PER_FILE
+  return more > 0 ? `${block}\n+${more} more` : block
+}
 
 const append = (content: Tool.Result["content"], suffix: string): Tool.Result["content"] => {
   if (typeof content === "string") return content + suffix
@@ -48,6 +74,7 @@ const targetsFor = (
 export const registerDiagnosticsHook = (
   ctx: Context,
   manager: Manager,
+  timeoutMs: number = DIAGNOSTICS_TIMEOUT_MS,
 ): Effect.Effect<void, never, Scope.Scope> =>
   ctx.tool.hook("execute.after", (event) => {
     if (event.status !== "completed") return Effect.void
@@ -57,20 +84,28 @@ export const registerDiagnosticsHook = (
       const targets = targetsFor({ tool: event.tool, input: event.input, result: event.result }, manager.instance)
       if (targets.length === 0) return
 
-      await Promise.all(targets.map((target) => manager.touch(target, "document")))
-      const diagnostics = await manager.diagnostics()
+      // One deadline covers the whole touch + diagnostics span. A slow or
+      // starting server leaves the edit result untouched rather than failing it.
+      const diagnostics = await withTimeout(
+        (async () => {
+          await Promise.all(targets.map((target) => manager.touch(target, "document")))
+          return manager.diagnostics()
+        })(),
+        timeoutMs,
+      )
+      if (diagnostics === undefined) return
 
       let suffix = ""
       if (event.tool === "patch") {
         for (const target of targets) {
-          const block = report(target, diagnostics[normalizePath(target)] ?? [])
+          const block = reportCapped(target, diagnostics[normalizePath(target)] ?? [])
           if (!block) continue
           const rel = path.relative(manager.instance.worktree, target).replaceAll("\\", "/")
           suffix += `\n\nLSP errors detected in ${rel}, please fix:\n${block}`
         }
       } else if (event.tool === "edit") {
         const target = targets[0]!
-        const block = report(target, diagnostics[resolvePath(target, manager.instance)] ?? [])
+        const block = reportCapped(target, diagnostics[resolvePath(target, manager.instance)] ?? [])
         if (block) suffix += `\n\nLSP errors detected in this file, please fix:\n${block}`
       } else {
         const current = resolvePath(targets[0]!, manager.instance)
@@ -78,7 +113,7 @@ export const registerDiagnosticsHook = (
         for (const [file, issues] of Object.entries(diagnostics)) {
           const isCurrent = file === current
           if (!isCurrent && projectDiagnosticsCount >= MAX_PROJECT_DIAGNOSTICS_FILES) continue
-          const block = report(isCurrent ? targets[0]! : file, issues)
+          const block = reportCapped(isCurrent ? targets[0]! : file, issues)
           if (!block) continue
           if (isCurrent) {
             suffix += `\n\nLSP errors detected in this file, please fix:\n${block}`

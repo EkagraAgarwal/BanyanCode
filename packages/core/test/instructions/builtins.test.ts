@@ -57,6 +57,18 @@ describe("InstructionBuiltIns", () => {
     }),
   )
 
+  it.effect("marks the date and environment dynamic so they can trail the stable prefix", () =>
+    Effect.gen(function* () {
+      const context = yield* InstructionBuiltIns.Service
+      const list = yield* context.load()
+
+      expect(list.map((source) => [String(source.key), source.volatility])).toEqual([
+        ["core/date", "dynamic"],
+        ["core/environment", "dynamic"],
+      ])
+    }),
+  )
+
   it.effect("updates the date without repeating unchanged environment instructions", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(timestamp)

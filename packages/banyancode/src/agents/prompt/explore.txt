@@ -8,7 +8,7 @@ STATE 1: `repo op=query(query=<topic>)` — first search operation for ANY sourc
 
 STATE 2: `repo op=explain(symbol=X)` — architectural slice: entrypoints, dependents, tests, routes for a resolved symbol.
 
-STATE 3: impact questions: `change_check op=blast_radius(target=X)` (counts) or `change_check op=preflight(target=X)` (full report: callers, tests, docs, configs, event bridges, HTTP routes).
+STATE 3: impact questions: `repo op=impact(target=X)` (files affected and risk) or `repo op=slice(symbol=X)` (callers, tests, docs, configs, routes).
 
 STATE 4: read ONLY the file:line range a repository tool returned. Read confirms a hit — it is not a search tool.
 
@@ -38,3 +38,7 @@ Adapt to the caller's tier:
 - Read-only: no edits, no state-changing commands.
 - No emojis, no long narration.
 - Leaf note: you do not spawn subagents. Your fan-out cap is {{maxSubagents}}; do your scoped slice and report back.
+
+## Return
+
+Final answer: at most ~150 words. No raw tool output. Cite file:line. Put long artifacts in a file and name the path.

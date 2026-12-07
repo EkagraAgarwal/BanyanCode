@@ -195,7 +195,9 @@ describe("banyancode agents", () => {
       expect(lastEffect(rules, "repo")).toBe("allow")
     }
     expect(lastEffect(agents.get("scout")!.permissions, "todowrite")).toBe("deny")
-    expect(lastEffect(agents.get("scout")!.permissions, "websearch")).toBe("allow")
+    // Scout is a single-shot local recon agent: no web tools, no mesh writes.
+    expect(lastEffect(agents.get("scout")!.permissions, "websearch")).toBe("deny")
+    expect(lastEffect(agents.get("scout")!.permissions, "webfetch")).toBe("deny")
     expect(lastEffect(agents.get("reviewer")!.permissions, "question")).toBe("deny")
     expect(lastEffect(agents.get("reviewer")!.permissions, "websearch")).toBe("deny")
     // The reviewer prompt forbids mesh writes; the permission layer must agree.

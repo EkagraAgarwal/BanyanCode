@@ -271,9 +271,21 @@ const layer = Layer.effect(
           ? (Option.getOrUndefined(decodeObject(loaded.session.metadata?.[resultSchemaKey])) ??
             loaded.agent.info.experimental?.result)
           : undefined
-        const result = resultSchema && (stepLimitReached || finalizing) ? yield* prepareResult(resultSchema) : undefined
+        // Advertise the synthetic result tool on every Step of a Session with a schema. Provider
+        // chat templates render the tool list before the messages and cache that prefix, so a tool
+        // that first appears on the final Step makes that Step re-read the whole conversation.
+        // Request hooks must not see it: the lean profile drops every tool outside its allowlist,
+        // and a hook-renamed result tool would no longer match the call this Step validates.
+        const structured = resultSchema ? yield* prepareResult(resultSchema) : undefined
+        // The forced Steps steer with toolChoice instead of swapping the advertised tool list.
+        const forcing = structured !== undefined && (stepLimitReached || finalizing)
+        const toolChoice = forcing
+          ? ToolChoice.named(structured.definition.name)
+          : stepLimitReached
+            ? ("none" as const)
+            : undefined
         const partial = stepLimitReached && !finalizing
-        let decoded: ReturnType<NonNullable<typeof result>["decode"]> | undefined
+        let decoded: ReturnType<NonNullable<typeof structured>["decode"]> | undefined
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
@@ -288,14 +300,14 @@ const layer = Layer.effect(
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,
-            messages: result
+            messages: forcing
               ? [
                   ...transcript.messages,
                   Message.user(
                     [
                       partial ? "The step limit has been reached. Report work completed and any remaining work." : undefined,
                       feedback ? `The last structured result was invalid: ${feedback}. Correct it now.` : undefined,
-                      `Return the final result with the ${result.definition.name} tool. Do not call other tools.`,
+                      `Return the final result with the ${structured.definition.name} tool. Do not call other tools.`,
                     ]
                       .filter(Boolean)
                       .join("\n"),
@@ -304,8 +316,12 @@ const layer = Layer.effect(
               : stepLimitReached
                 ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
                 : transcript.messages,
-            // Keep tool definitions on the final Step to preserve the provider's cached prefix.
-            toolChoice: stepLimitReached && !result ? "none" : undefined,
+            // Every tool definition stays advertised on the final Step, and `toolChoice` is the only
+            // steering signal, so the provider's cached prompt prefix survives the cap. A capped
+            // Session without a result schema still sends "none" to disable tool calls; protocols
+            // keep the definitions in the body for that value (openai-chat and anthropic-messages
+            // gate only tool_choice), and step.ts rejects whatever the model calls anyway.
+            toolChoice,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -328,20 +344,26 @@ const layer = Layer.effect(
           model: loaded.model,
           prepared: {
             ...prepared,
-            // Like generateObject, force a synthetic tool. Keep it inside the normal Step so usage,
-            // transport hooks, error recovery, and the durable transcript are still recorded.
-            request: result
+            // Like generateObject, the synthetic result tool is a normal tool: it is advertised from
+            // the first Step and `toolChoice` names it on a forced Step. Appending it here (after
+            // preparation) keeps the rest of the list byte-identical across Steps.
+            request: structured
               ? LLMRequest.update(prepared.request, {
-                  tools: [result.definition],
-                  toolChoice: ToolChoice.named(result.definition.name),
+                  tools: [...prepared.request.tools, structured.definition],
                 })
               : prepared.request,
             // A tool call can arrive during a reload; its permission check reads the session's agent.
             executeTool: (input) => {
-              if (!result) return plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(input)))
-              if (input.call.name !== result.definition.name || decoded !== undefined)
-                return new Tool.Error({ message: `Expected one call to ${result.definition.name}` })
-              decoded = result.decode(input.call.input)
+              if (structured === undefined)
+                return plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(input)))
+              if (input.call.name !== structured.definition.name) {
+                // The cap disables every other tool even though they stay advertised for the cache.
+                if (forcing) return new Tool.Error({ message: `Expected one call to ${structured.definition.name}` })
+                return plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(input)))
+              }
+              if (decoded !== undefined)
+                return new Tool.Error({ message: `Expected one call to ${structured.definition.name}` })
+              decoded = structured.decode(input.call.input)
               if (typeof decoded === "string") return new Tool.Error({ message: decoded })
               return Effect.succeed({ content: [{ type: "text", text: "Structured result accepted." }] as const })
             },
@@ -366,8 +388,9 @@ const layer = Layer.effect(
         })
         const completed: StepOutcome = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
-            if (result && (decoded === undefined || typeof decoded === "string")) {
-              feedback = decoded ?? `The model did not call ${result.definition.name}`
+            const valid = decoded === undefined || typeof decoded === "string" ? undefined : decoded
+            if (forcing && valid === undefined) {
+              feedback = typeof decoded === "string" ? decoded : `The model did not call ${structured.definition.name}`
               if (++validationFailures >= 3)
                 return yield* new StepFailedError({
                   error: {
@@ -378,18 +401,22 @@ const layer = Layer.effect(
               assistantMessageID = SessionMessage.ID.create()
               return "retry" as const
             }
-            if (!result && !stepLimitReached) {
+            // A valid result ends the run from any Step: a model that calls the tool early has
+            // answered, exactly as a forced call does. An invalid early call is only a tool error,
+            // so the model keeps its remaining Steps and the three-attempt cap applies to forced
+            // Steps alone.
+            if (!forcing && valid === undefined) {
               if (outcome.needsContinuation) return "continue" as const
-              if (resultSchema) return "finalize" as const
+              if (structured) return "finalize" as const
             }
-            if (loaded.session.parentID && (partial || decoded !== undefined)) {
+            if (loaded.session.parentID && (partial || valid !== undefined)) {
               const session = yield* store.get(sessionID)
               yield* bus.publish(SessionEvent.MetadataUpdated, {
                 sessionID,
                 metadata: {
                   ...session?.metadata,
                   ...(partial ? { [partialStepKey]: assistantMessageID } : {}),
-                  ...(decoded === undefined ? {} : { [structuredKey]: decoded }),
+                  ...(valid === undefined ? {} : { [structuredKey]: valid }),
                 },
               })
             }
@@ -442,7 +469,7 @@ const layer = Layer.effect(
                   message: "Response still truncated after two output token limit continuations",
                 },
               })
-            if (outcome.needsContinuation && !stepLimitReached && !result) return "continue" as const
+            if (outcome.needsContinuation && !stepLimitReached && !forcing) return "continue" as const
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
             return "retry" as const

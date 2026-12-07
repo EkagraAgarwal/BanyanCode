@@ -92,10 +92,12 @@ export const slimTools = (tools: SessionContext["tools"]): SessionContext["tools
  */
 export const applyLeanContext = (event: SessionContext): void => {
   if (!event.system.some((part) => part.text === LEAN_POLICY)) {
+    // The part is static, so it carries no `metadata.system.volatility` marker (core reads only that
+    // key); `source` stays for tracing.
     event.system.push({
       type: "text",
       text: LEAN_POLICY,
-      metadata: { banyancode: { stable: true, source: "lean" } },
+      metadata: { banyancode: { source: "lean" } },
     })
   }
   slimTools(event.tools)

@@ -248,8 +248,12 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/fixture/policy.ts` | hook | test host follows `provider.usage` | — |
 | `packages/core/test/plugin/fixture.ts` | hook | test layer provides `ProviderUsage` | — |
 | `packages/plugin/src/effect/provider.ts` | hook | result-only `provider.usage` on the plugin API | — |
-| `packages/core/src/session/model-request.ts` | hook | orders volatile system parts after stable ones so a change can't cut the cached prefix | — |
-| `packages/core/test/session-model-request-hooks.test.ts` | hook | pins stable-before-volatile ordering | — |
+| `packages/core/src/session/model-request.ts` | hook | orders volatile system parts after stable ones and emits the dynamic instruction sources as that trailing part, so a change can't cut the cached prefix | — |
+| `packages/core/test/session-model-request-hooks.test.ts` | hook | pins stable-before-volatile ordering and a byte-identical static prefix across two directories and two dates | — |
+| `packages/core/src/instructions/index.ts` | hook | instruction sources carry `volatility: "dynamic"`; `combine` emits stable sources first and rendered entries keep the mark | — |
+| `packages/core/src/instructions/builtins.ts` | hook | marks the date and environment dynamic so they trail every static system part and a daily or per-project change keeps the cached prefix | — |
+| `packages/core/test/instructions/index.test.ts` | hook | pins stable-first composition and rendered volatility | — |
+| `packages/core/test/instructions/builtins.test.ts` | hook | pins the dynamic date and environment | — |
 | `packages/core/test/session-runner.test.ts` | hook | proves v2 keeps the cached prefix across a thinking change (`banyancode_reasoning_configuration_update`) | — |
 | `packages/core/test/preload.ts` | hook | core tests don't start the plugin's background codegraph build | — |
 | `packages/schema/src/goal.ts` | hook | `Goal.Settings` and `configure`/`review`/`settle` RPC methods | — |
@@ -322,13 +326,20 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `.github/ISSUE_TEMPLATE/*` | branding | BanyanCode issue forms | — |
 | `packages/core/src/agent.ts` | hook | exposes the agent result schema to the subagent runner | — |
 | `packages/core/src/session/runner/llm.ts` | hook | enforces min(agent steps, call max_steps), marks capped children partial, and runs the forced structured-result step | — |
+| `packages/core/src/session/runner/llm.ts` | fix | subagent steps keep one byte-identical tool list: `structured_output` is advertised from the first step and forced steps steer with `toolChoice`, so the provider prompt cache survives the capped and forced-result steps | — |
+| `packages/core/src/tool/plugin/patch.ts` | hook | advertises the V4A `patch` executor as `apply_patch` for gpt- models (the name OpenAI models are trained on), keeping the `edit` permission action | — |
+| `packages/core/src/plugin/system-prompt/gpt.txt` | fix | GPT persistence and verification guidance | — |
+| `packages/core/src/plugin/system-prompt/gpt-astra.txt` | fix | GPT persistence and verification guidance | — |
+| `packages/core/test/tool-patch.test.ts` | hook | covers `apply_patch` advertisement, execution, recovery output and the `edit` permission for gpt-6.2 | — |
+| `packages/core/test/plugin/optimize.test.ts` | fix | covers the GPT persistence and verification guidance | — |
+| `packages/core/test/fixtures/recordings/session-runner/openai-chat-streams-text.json` | fix | recorded request body follows the GPT persistence guidance in gpt.txt; the recorded response is unchanged | — |
 | `packages/core/src/session/runner/max-steps.ts` | hook | per-call step cap stored in child session metadata | — |
 | `packages/core/src/session/subagent-completion.ts` | hook | returns structured and partial results to the parent | — |
 | `packages/core/src/session/subagent-result.ts` | hook | JSON Schema result validation (Ajv, lazy-loaded) and the structured_output tool | — |
 | `packages/core/src/tool/plugin/subagent.ts` | hook | max_steps input, partial output and experimental.subagent.start/stop hooks | — |
 | `packages/schema/src/agent.ts` | hook | Agent.ResultSchema and experimental.result | — |
 | `packages/schema/src/session-metadata.ts` | hook | subagent metadata keys for step caps and structured results | — |
-| `packages/ai/src/cache-policy.ts` | fix | auto cache policy marks the last stable built-in tool and orders MCP tools after it, so MCP inventory changes keep the cached tool prefix | — |
+| `packages/ai/src/cache-policy.ts` | fix | auto cache policy marks the last stable built-in tool and orders MCP tools after it, so MCP inventory changes keep the cached tool prefix; the last system breakpoint skips parts marked `metadata.system.volatility: "dynamic"` so the date/environment tail cannot move it | — |
 | `packages/ai/src/protocols/anthropic-messages.ts` | hook | parses the served `model`, `fallback` content blocks, sticky-routing `usage.iterations` and refusal categories into the step outcome; opt-in strict tools | — |
 | `packages/ai/src/protocols/open-responses.ts` | hook | served model and refusal parts into the step outcome; `strict: true` only for strict-eligible, non-MCP tools | — |
 | `packages/ai/src/protocols/openai-chat.ts` | hook | served model and refusal mapping into the step outcome | — |

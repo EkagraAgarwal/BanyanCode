@@ -1,11 +1,12 @@
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Tool } from "@opencode/schema/tool"
 import { Cause, Effect, Ref, Schema, type Scope } from "effect"
+import { existsSync } from "node:fs"
 import path from "node:path"
 import type { Interface as ConfigInterface } from "../config/service.js"
 import { pluginSessionPort } from "../mesh/session-port.js"
 import type { Interface as StorageInterface } from "../storage/service.js"
-import { matchesAny, revParse } from "./git.js"
+import { matchesAny, protectedGlobs, revParse } from "./git.js"
 import { correctionMessage } from "./prompt.js"
 import type { Report } from "./report.js"
 import { DEFAULT_VERIFIER_AGENT, verifyCandidate } from "./run.js"
@@ -42,6 +43,7 @@ interface SessionGuardState {
 export const register = (ctx: Context, deps: GuardDeps): Effect.Effect<void, never, Scope.Scope> =>
   Effect.gen(function* () {
     const root = ctx.location.project.canonical || ctx.location.project.directory
+    const locationDirectory = ctx.location.directory
     const reportDir = path.join(path.dirname(deps.storage.path), "guard")
     const sessions = pluginSessionPort(ctx.session)
     const states = yield* Ref.make(new Map<string, SessionGuardState>())
@@ -59,17 +61,24 @@ export const register = (ctx: Context, deps: GuardDeps): Effect.Effect<void, nev
     const setState = (sessionID: string, next: SessionGuardState) =>
       Ref.update(states, (map) => new Map(map).set(sessionID, next))
 
-    // Protected checks stay read-only to agents. Shell writes are not path-checked here; the verifier
-    // instead restores the trusted versions and the decision returns any candidate that touched them.
+    // Protected checks stay read-only to agents. New test files are allowed, so only an existing
+    // protected file is denied. Shell writes are not path-checked here; the verifier instead restores
+    // the trusted versions and the decision returns any candidate that touched them.
     yield* ctx.permission.hook("evaluate", (event) =>
       Effect.gen(function* () {
         if (event.action !== "edit") return
         const guard = yield* guardConfig
-        const globs = guard?.enabled === true ? (guard.protected ?? []) : []
-        const hit = event.resources.find((resource) => matchesAny(resource.replaceAll("\\", "/"), globs))
+        const globs = guard?.enabled === true ? protectedGlobs(guard.protected) : []
+        const hit = yield* Effect.sync(() =>
+          event.resources.find(
+            (resource) =>
+              matchesAny(resource.replaceAll("\\", "/"), globs) &&
+              existsSync(path.resolve(locationDirectory, resource)),
+          ),
+        )
         if (hit === undefined) return
         event.effect = "deny"
-        event.message = `${hit} is protected by guard mode: checks and benchmarks are read-only to agents.`
+        event.message = `${hit} is protected by guard mode: tests, checks and benchmarks are read-only to agents. If a test really is wrong, explain why in your final message; a human decides whether to change it.`
       }).pipe(Effect.catchCause(() => Effect.void)),
     )
 

@@ -5,6 +5,9 @@ import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
+import { Instructions } from "@opencode/core/instructions/index"
 import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
@@ -12,10 +15,15 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Stream } from "effect"
+import { Global } from "@opencode/util/global"
+import { DateTime, Effect, Layer, Schema, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
+import os from "os"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
+import { location } from "./fixture/location"
+import { tmpdirScoped } from "./fixture/tmpdir"
 
 const it = testEffect(PluginTestLayer)
 
@@ -305,3 +313,106 @@ describe("SessionModelRequest stable system prefix", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 })
+
+describe("SessionModelRequest stable instruction prefix", () => {
+  const day = Date.parse("2026-06-03T12:00:00.000Z")
+  const nextDay = day + 24 * 60 * 60 * 1000
+  const agent = { ...Agent.Info.default(Agent.ID.make("build")), system: "agent prompt" }
+  const tools = { definitions: [], execute: () => Effect.die(new Error("unused tool execution")) }
+  // Stands in for the project-level instructions a real session discovers.
+  const project = Instructions.make({
+    key: Instructions.Key.make("test/project"),
+    codec: Schema.toCodecJson(Schema.String),
+    read: Effect.succeed("Project instructions"),
+    render: { initial: String, changed: (_previous, current) => current },
+  })
+
+  const builtins = (directory: string) =>
+    AppNodeBuilder.build(InstructionBuiltIns.node, [
+      Location.node.replace(
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of(
+            location(
+              { directory: AbsolutePath.make(directory) },
+              { projectDirectory: AbsolutePath.make(directory) },
+            ),
+          ),
+        ),
+      ),
+      Global.node.replace(Global.layerWith({ config: os.tmpdir(), tmp: os.tmpdir() })),
+    ])
+
+  // Renders the real baseline: a static project source plus the built-in date and environment,
+  // with one injected directory and one injected clock time. The clock is fresh per render: the
+  // shared test clock must not jump years past the plugin layer's periodic fibers.
+  const render = (directory: string, time: number) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(time)
+      const built = yield* InstructionBuiltIns.Service
+      const list = Instructions.combine([project, yield* built.load()])
+      const admission = yield* Instructions.read(list).pipe(Effect.flatMap(Instructions.diff))
+      const values = Object.fromEntries(
+        Object.entries(admission.delta).flatMap(([key, hash]) =>
+          hash === "removed" ? [] : [[key, admission.blobs[hash]!] as const],
+        ),
+      )
+      return Instructions.renderInitial(list, values)
+    }).pipe(Effect.provide(Layer.merge(builtins(directory), TestClock.layer())))
+
+  const prepare = (requests: SessionModelRequest.Interface, initial: ReadonlyArray<Instructions.Rendered>) =>
+    requests.primary({
+      session,
+      agent: Agent.ID.make("build"),
+      model,
+      system: SessionModelRequest.baseTranscript({ agent, model, tools, initial, messages: [] }).system,
+      messages: [],
+    })
+
+  it.effect("keeps the static prefix identical across directories and dates", () =>
+    Effect.gen(function* () {
+      const { one, two } = yield* Effect.all({ one: tmpdirScoped(), two: tmpdirScoped() })
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.system.push(SystemPart.make("stable codegraph policy"))
+          event.system.push(SystemPart.make("stable orchestration policy"))
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const initialOne = yield* render(one.path, day)
+      const initialTwo = yield* render(two.path, nextDay)
+      const first = yield* prepare(requests, initialOne)
+      const second = yield* prepare(requests, initialTwo)
+      const texts = (prepared: SessionModelRequest.Prepared) => prepared.request.system.map((part) => part.text)
+      const firstTexts = texts(first)
+      const secondTexts = texts(second)
+
+      // The plugin blocks sit between the static baseline and the dynamic tail.
+      expect(firstTexts).toHaveLength(5)
+      expect(firstTexts.slice(0, 4)).toEqual([
+        "agent prompt",
+        "Project instructions",
+        "stable codegraph policy",
+        "stable orchestration policy",
+      ])
+      // Everything before the tail is byte-identical: only the date and directory differ.
+      expect(firstTexts.slice(0, -1)).toEqual(secondTexts.slice(0, -1))
+      expect(firstTexts.at(-1)).not.toBe(secondTexts.at(-1))
+      expect(firstTexts.at(-1)).toContain(new Date(day).toDateString())
+      expect(secondTexts.at(-1)).toContain(new Date(nextDay).toDateString())
+      expect(firstTexts.at(-1)).toContain(one.path)
+      expect(secondTexts.at(-1)).toContain(two.path)
+      expect(firstTexts.slice(0, -1).join("\n")).not.toContain(one.path)
+      // The tail is one marked part holding the dynamic sources in their original order.
+      expect(first.request.system.at(-1)?.metadata).toMatchObject({
+        system: { volatility: "dynamic" },
+        experimental: { instructions: [{ key: "core/date" }, { key: "core/environment" }] },
+      })
+      expect(first.request.system[1]?.metadata?.system).toBeUndefined()
+      // The two groups rejoin to the single baseline part's text.
+      expect(`${firstTexts[1]}\n\n${firstTexts.at(-1)}`).toBe(Instructions.join(initialOne))
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+})
+

@@ -241,7 +241,7 @@ describe("lean context", () => {
       await runHooks(event, order)
       expect(event.system).toHaveLength(1)
       expect(event.system[0]!.text).toBe(LEAN_POLICY)
-      expect(event.system[0]!.metadata).toEqual({ banyancode: { stable: true, source: "lean" } })
+      expect(event.system[0]!.metadata).toEqual({ banyancode: { source: "lean" } })
       expect(event.tools).toEqual(slimTools(tools()))
       // Nothing from the orchestration or repository-intelligence blocks leaks in.
       const text = event.system.map((part) => part.text).join("\n")

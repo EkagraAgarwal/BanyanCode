@@ -6,6 +6,7 @@ import { register as registerDelegateLocal } from "./agents/delegate-local.js"
 import { register as registerCache } from "./cache/index.js"
 import { makeServices as makeCodegraphServices, register as registerCodegraph } from "./codegraph/index.js"
 import { BanyanConfig, setConfigUpdatedListener, summarize, updateConfig, type Loaded } from "./config/index.js"
+import { register as registerContext } from "./context/index.js"
 import { register as registerGateway } from "./gateway/index.js"
 import { register as registerGuard } from "./guard/index.js"
 import { empty as emptyCodegraphPort, make as makeCodegraphPort } from "./integration/codegraph-port.js"
@@ -192,6 +193,9 @@ export default Plugin.define({
     )
     yield* isolated("verify", registerVerify(ctx, { ...deps, codegraph: port }))
     yield* isolated("agents", registerAgents(ctx, { config }))
+    // Observation masking runs on the `context` draft only; stored history keeps
+    // every tool result. Independent of the system-prompt hooks, so order is free.
+    yield* isolated("context", registerContext(ctx, deps))
     // One queue for both spawn paths: the mesh `subagent` gate and
     // `delegate_local`'s child-session run.
     const localSlots = yield* makeLocalSlotScheduler()

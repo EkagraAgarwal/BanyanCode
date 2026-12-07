@@ -84,6 +84,12 @@ const BANYAN_TOOLS: readonly string[] = [
 /** Mesh tools (workstream 3f). Allowed explicitly so a `*: deny` base does not lock them out. */
 const MESH_TOOLS: readonly string[] = ["mesh_status", "mesh_control", "mesh_subscribe", "subagent_message", "shared_memory"]
 
+/**
+ * Tool definitions a read-only recon agent needs. Their `*: deny` base keeps
+ * Code Mode off, so every allowed tool is sent inline — keep this list small.
+ */
+const RECON_TOOLS: readonly string[] = ["read", "grep", "glob", "code_find", "repo", "codegraph"]
+
 const allows = (actions: readonly string[]): Permission.Rule[] => actions.map((action) => allow(action))
 
 const readOnly = (actions: readonly string[], extra: readonly Permission.Rule[] = []): Permission.Ruleset => [
@@ -198,9 +204,8 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
       mode: "subagent",
       system: render(PROMPT_EXPLORE, vars),
       steps: 30,
-      permissions: readOnly(
-        ["read", "grep", "glob", "webfetch", "websearch", "external_directory", ...BANYAN_TOOLS, ...MESH_TOOLS],
-      ),
+      // Web fetch is the only extra tool: recon reads local files and the graph.
+      permissions: readOnly([...RECON_TOOLS, "webfetch", "external_directory"]),
     },
     {
       id: "coder",
@@ -226,10 +231,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
       mode: "subagent",
       system: render(PROMPT_SCOUT, vars),
       steps: 8,
-      permissions: readOnly(
-        ["read", "grep", "glob", "webfetch", "websearch", "external_directory", ...BANYAN_TOOLS, ...MESH_TOOLS],
-        [deny("todowrite"), deny("subagent"), deny("edit")],
-      ),
+      permissions: readOnly([...RECON_TOOLS, "external_directory"], [deny("todowrite"), deny("subagent"), deny("edit")]),
     },
     {
       id: "reviewer",
