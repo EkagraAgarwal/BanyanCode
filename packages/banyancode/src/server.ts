@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Cause, Effect, Schema, type Scope } from "effect"
 import { register as registerAgents } from "./agents/index.js"
+import { register as registerDelegateLocal } from "./agents/delegate-local.js"
 import { register as registerCache } from "./cache/index.js"
 import { makeServices as makeCodegraphServices, register as registerCodegraph } from "./codegraph/index.js"
 import { BanyanConfig, setConfigUpdatedListener, summarize, updateConfig, type Loaded } from "./config/index.js"
@@ -190,6 +191,7 @@ export default Plugin.define({
     )
     yield* isolated("verify", registerVerify(ctx, { ...deps, codegraph: port }))
     yield* isolated("agents", registerAgents(ctx, { config }))
+    yield* isolated("delegate-local", registerDelegateLocal(ctx, { codegraph: port }))
     yield* isolated("websearch", registerWebsearch(ctx, { config }))
 
     // 3e — the gateway may only rewrite onto tools that are actually registered,
