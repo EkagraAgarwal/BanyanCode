@@ -36,6 +36,23 @@ const MAX_TARGETS = 20
 const MAX_CALLERS = 5
 /** Node kinds that count as callers in an excerpt; everything else is skipped. */
 const CALLER_NODE_KINDS: ReadonlySet<string> = new Set(["function", "method", "class", "test", "route", "variable"])
+/**
+ * Data and doc files index their keys as `variable` nodes, so a manifest like
+ * `package.json` ("version") can look like a caller. Only code files are calls.
+ */
+const CALLER_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  "json",
+  "jsonc",
+  "yaml",
+  "yml",
+  "toml",
+  "lock",
+  "md",
+  "mdx",
+  "txt",
+  "ini",
+  "env",
+])
 const MAX_CANDIDATES = 3
 const MAX_SIGNATURE_CHARS = 120
 // Headroom for the `… truncated (N more lines)` marker while fitting lines.
@@ -232,10 +249,13 @@ export const computeExcerpt = (port: CodegraphPort, input: ExcerptInput): Effect
           // A worker's brief only needs code that calls the target: docs,
           // manifests and config nodes that merely mention it cost tokens.
           if (!CALLER_NODE_KINDS.has(result.node.kind)) continue
-          seen.add(result.node.id)
           const file = fileByID.get(result.node.fileID)
+          const callerPath = displayPath(file, result.node.fileID)
+          const extension = path.extname(callerPath).slice(1).toLowerCase()
+          if (CALLER_FILE_EXTENSIONS.has(extension)) continue
+          seen.add(result.node.id)
           callers.push({
-            path: displayPath(file, result.node.fileID),
+            path: callerPath,
             line: result.node.startLine,
             signature: (result.node.signature ?? result.node.name).slice(0, MAX_SIGNATURE_CHARS),
           })

@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Permission } from "@opencode/schema/permission"
 import { SubagentMetadata } from "@opencode/schema/session-metadata"
-import type { Tool } from "@opencode/schema/tool"
-import { Effect } from "effect"
+import { Tool } from "@opencode/schema/tool"
+import { Deferred, Duration, Effect, Exit, Fiber } from "effect"
 import { rm } from "node:fs/promises"
 import { definitions } from "../../src/agents/definitions.js"
 import {
@@ -24,6 +24,8 @@ import { LEAN_POLICY } from "../../src/agents/lean.js"
 import { orchestrationText, register as registerOrchestration } from "../../src/agents/orchestration.js"
 import type { Loaded } from "../../src/config/index.js"
 import { computeExcerpt } from "../../src/intel/excerpt.js"
+import type { LocalProviderLimit } from "../../src/mesh/limits.js"
+import { makeLocalSlotScheduler, type LocalSlotScheduler } from "../../src/mesh/local-slots.js"
 import { buildProject } from "../intel/graph-fixture.js"
 
 /**
@@ -63,12 +65,12 @@ const spec = (id: string) => {
   return found!
 }
 
-const toolContext = (): Tool.Context =>
+const toolContext = (id = "call_delegate"): Tool.Context =>
   ({
     sessionID: "ses_parent",
     agent: "build",
     messageID: "msg_parent",
-    id: "call_delegate",
+    id,
     progress: () => Effect.void,
   }) as unknown as Tool.Context
 
@@ -104,6 +106,58 @@ const recordingRunner = (requests: SubagentRequest[], response: SubagentResponse
     })
   return runner as unknown as SubagentRunner
 }
+
+const QUEUE_KEY = "delegate:call_delegate"
+
+const localLimits = (slots = 1): ReadonlyMap<string, LocalProviderLimit> =>
+  new Map([["qwen4-local", { slots, queueTimeoutS: 60 }]])
+
+/** worker-local is configured on the local provider; the parent is a cloud model. */
+const queueContext = () =>
+  ({
+    permission: { assert: () => Effect.void },
+    agent: {
+      get: () => Effect.succeed({ data: { model: { providerID: "qwen4-local", id: "qwen4-35b-a3b" } } }),
+    },
+    session: {
+      get: () => Effect.succeed({ model: { providerID: "anthropic", id: "parent-model" } }),
+    },
+  }) as unknown as Context
+
+const queueTool = (scheduler: LocalSlotScheduler, runSubagent: SubagentRunner) =>
+  makeDelegateLocalTool({
+    ctx: queueContext(),
+    excerpt: fixedExcerpt,
+    runSubagent,
+    localSlots: scheduler,
+    localProviders: () => Effect.succeed(localLimits()),
+  })
+
+const waitFor = (condition: Effect.Effect<boolean>) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 500; attempt += 1) {
+      if (yield* condition) return
+      yield* Effect.yieldNow
+    }
+    return yield* Effect.die("delegate queue did not reach the expected state")
+  })
+
+const done = (index = 0): SubagentResponse => ({
+  sessionID: `ses_worker_${index}`,
+  output: "done",
+  structured: { status: "done", files_changed: [], summary: "ok", check_tail: "" },
+})
+
+const holdLocalSlot = (scheduler: LocalSlotScheduler, toolCallID: string, agent = "explore") =>
+  scheduler.acquire({
+    toolCallID,
+    providerID: "qwen4-local",
+    slots: 1,
+    timeout: Duration.seconds(60),
+    sessionID: "ses_parent",
+    agent,
+  })
+
 
 describe("work packet", () => {
   test("renders the fixed layout", () => {
@@ -321,6 +375,135 @@ describe("delegation path", () => {
       check_tail: "green",
       sessionID: "ses_core_worker",
     })
+  })
+})
+
+describe("local provider queue", () => {
+  test("two delegate_local calls on a one-slot provider run one after the other", async () => {
+    const program = Effect.gen(function* () {
+      const scheduler = yield* makeLocalSlotScheduler()
+      const started: string[] = []
+      const gates: Array<Deferred.Deferred<void>> = []
+      const runner: SubagentRunner = (input) =>
+        Effect.gen(function* () {
+          const index = gates.length
+          started.push(input.description)
+          const gate = yield* Deferred.make<void>()
+          gates.push(gate)
+          yield* Deferred.await(gate)
+          return done(index)
+        })
+      const tool = queueTool(scheduler, runner)
+      const first = yield* tool
+        .execute({ goal: "First task.", targets: ["a"] }, toolContext("call_first"))
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* waitFor(Effect.sync(() => gates.length === 1))
+      const second = yield* tool
+        .execute({ goal: "Second task.", targets: ["a"] }, toolContext("call_second"))
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* waitFor(scheduler.status().pipe(Effect.map((providers) => (providers[0]?.queue.length ?? 0) === 1)))
+
+      const waiting = yield* scheduler.status()
+      expect(waiting[0]).toMatchObject({ providerID: "qwen4-local", slots: 1, active: 1 })
+      expect(waiting[0]?.queue[0]).toMatchObject({
+        toolCallID: "delegate:call_second",
+        agent: WORKER_AGENT,
+        sessionID: "ses_parent",
+        position: 1,
+      })
+
+      yield* Deferred.succeed(gates[0]!, void 0)
+      expect((yield* Fiber.join(first)).output?.status).toBe("done")
+      yield* waitFor(Effect.sync(() => gates.length === 2))
+      yield* Deferred.succeed(gates[1]!, void 0)
+      expect((yield* Fiber.join(second)).output?.status).toBe("done")
+      expect(started).toEqual(["First task.", "Second task."])
+      expect(yield* scheduler.status()).toEqual([])
+    })
+    await Effect.runPromise(program)
+  })
+
+  test("delegate_local shares the queue with a subagent call", async () => {
+    const program = Effect.gen(function* () {
+      const scheduler = yield* makeLocalSlotScheduler()
+      // What the mesh's `subagent` `execute.before` takes for the same provider.
+      expect((yield* holdLocalSlot(scheduler, "call_subagent")).ok).toBe(true)
+
+      const requests: SubagentRequest[] = []
+      const tool = queueTool(scheduler, recordingRunner(requests, done()))
+      const delegate = yield* tool
+        .execute({ goal: "Do it.", targets: ["a"], model: "qwen4-local/qwen4-35b-a3b" }, toolContext())
+        .pipe(Effect.forkChild({ startImmediately: true }))
+
+      yield* waitFor(scheduler.status().pipe(Effect.map((providers) => (providers[0]?.queue.length ?? 0) === 1)))
+      const waiting = yield* scheduler.status()
+      expect(waiting[0]).toMatchObject({ active: 1 })
+      expect(waiting[0]?.queue[0]).toMatchObject({ agent: WORKER_AGENT, position: 1 })
+      expect(requests).toHaveLength(0)
+
+      yield* scheduler.release("call_subagent")
+      expect((yield* Fiber.join(delegate)).output?.status).toBe("done")
+      expect(requests).toHaveLength(1)
+      expect(yield* scheduler.status()).toEqual([])
+    })
+    await Effect.runPromise(program)
+  })
+
+  test("releases the slot when the worker fails", async () => {
+    const program = Effect.gen(function* () {
+      const scheduler = yield* makeLocalSlotScheduler()
+      const tool = queueTool(scheduler, () => Effect.fail(new Tool.Error({ message: "worker exploded" })))
+
+      const exit = yield* Effect.exit(tool.execute({ goal: "Do it.", targets: ["a"] }, toolContext()))
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(yield* scheduler.held(QUEUE_KEY)).toBe(false)
+      expect(yield* scheduler.status()).toEqual([])
+
+      // The released slot is available to the next call.
+      const retry = queueTool(scheduler, recordingRunner([], done()))
+      expect((yield* retry.execute({ goal: "Do it again.", targets: ["a"] }, toolContext())).output?.status).toBe(
+        "done",
+      )
+    })
+    await Effect.runPromise(program)
+  })
+
+  test("releases the slot when the call is interrupted", async () => {
+    const program = Effect.gen(function* () {
+      const scheduler = yield* makeLocalSlotScheduler()
+      const tool = queueTool(scheduler, () => Effect.never)
+
+      const fiber = yield* tool
+        .execute({ goal: "Do it.", targets: ["a"] }, toolContext())
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* waitFor(scheduler.held(QUEUE_KEY))
+      yield* Fiber.interrupt(fiber)
+
+      expect(yield* scheduler.held(QUEUE_KEY)).toBe(false)
+      expect(yield* scheduler.status()).toEqual([])
+    })
+    await Effect.runPromise(program)
+  })
+
+  test("leaves a non-local provider unqueued", async () => {
+    const program = Effect.gen(function* () {
+      const scheduler = yield* makeLocalSlotScheduler()
+      expect((yield* holdLocalSlot(scheduler, "holder", "worker-local")).ok).toBe(true)
+
+      const requests: SubagentRequest[] = []
+      const tool = queueTool(scheduler, recordingRunner(requests, done()))
+      const result = yield* tool.execute(
+        { goal: "Do it.", targets: ["a"], model: "openai/gpt-5" },
+        toolContext(),
+      )
+
+      expect(result.output?.status).toBe("done")
+      expect(requests).toHaveLength(1)
+      expect(yield* scheduler.held(QUEUE_KEY)).toBe(false)
+      expect((yield* scheduler.status())[0]).toMatchObject({ providerID: "qwen4-local", active: 1 })
+      yield* scheduler.release("holder")
+    })
+    await Effect.runPromise(program)
   })
 })
 

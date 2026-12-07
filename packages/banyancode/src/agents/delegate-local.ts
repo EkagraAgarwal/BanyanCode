@@ -3,11 +3,19 @@ import type { Agent } from "@opencode/schema/agent"
 import { SubagentMetadata } from "@opencode/schema/session-metadata"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
-import { Effect, Option, Schema, type Scope } from "effect"
+import { Duration, Effect, Option, Schema, type Scope } from "effect"
+import type { Loaded } from "../config/index.js"
 import type { CodegraphPort } from "../intel/codegraph-port.js"
 import type { ExcerptInput, ExcerptOutput } from "../intel/types.js"
 import { make } from "../intel/service.js"
-import { parseModelRef } from "../mesh/local-slots.js"
+import { readLocalProviders, type LocalProviderLimit } from "../mesh/limits.js"
+import {
+  localProviderFor,
+  parseModelRef,
+  resolveSubagentModel,
+  type LocalSlotScheduler,
+  type ModelRef,
+} from "../mesh/local-slots.js"
 
 /**
  * `delegate_local`: the orchestrator's handoff to `worker-local`, the lean
@@ -208,11 +216,39 @@ export const sessionSubagent = (ctx: Context): SubagentRunner => (input, parentS
 
 const decodeWorkerResult = Schema.decodeUnknownOption(WorkerResult)
 
+/**
+ * The model the worker will run, with the same precedence the mesh uses for
+ * `subagent` (`resolveSubagentModel`): the call's model, else worker-local's
+ * configured model, else the parent session's model.
+ */
+const resolveWorkerModel = (
+  ctx: Context,
+  callModel: string | undefined,
+  parentSessionID: string,
+): Effect.Effect<ModelRef | undefined> =>
+  Effect.gen(function* () {
+    const called = callModel === undefined ? undefined : parseModelRef(callModel)
+    if (called !== undefined) return called
+    const agent = yield* ctx.agent.get({ agentID: WORKER_AGENT as never }).pipe(Effect.option)
+    const parent = yield* ctx.session.get({ sessionID: parentSessionID as never }).pipe(Effect.option)
+    const agentModel = Option.isNone(agent) ? undefined : agent.value.data.model
+    const parentModel = Option.isNone(parent) ? undefined : parent.value.model
+    return resolveSubagentModel({
+      ...(callModel === undefined ? {} : { callModel }),
+      ...(agentModel === undefined ? {} : { agentModel }),
+      ...(parentModel === undefined ? {} : { parentModel }),
+    })
+  })
+
 export interface ToolDeps {
   readonly ctx: Context
   readonly excerpt: ExcerptRunner
   /** Replaces the child-session run in tests. */
   readonly runSubagent?: SubagentRunner
+  /** The process-wide local provider queue shared with the mesh `subagent` path. */
+  readonly localSlots?: LocalSlotScheduler
+  /** Reads `banyancode_local_providers` fresh per call; only used when queueing. */
+  readonly localProviders?: () => Effect.Effect<ReadonlyMap<string, LocalProviderLimit>>
 }
 
 export const makeDelegateLocalTool = (deps: ToolDeps): Tool.Info<typeof Input, typeof Output> => {
@@ -247,7 +283,35 @@ export const makeDelegateLocalTool = (deps: ToolDeps): Tool.Info<typeof Input, t
           code: excerpt.content,
           ...(input.check === undefined ? {} : { check: input.check }),
         })
-        const answer = yield* runSubagent(
+        // The child is created by `ctx.session.create`, outside the mesh's
+        // `subagent` gate, so this tool takes the shared local slot itself.
+        const queue = deps.localSlots
+        const queueKey = `delegate:${context.id}`
+        const model =
+          queue === undefined ? undefined : yield* resolveWorkerModel(deps.ctx, input.model, context.sessionID)
+        const providers =
+          queue === undefined || deps.localProviders === undefined
+            ? new Map<string, LocalProviderLimit>()
+            : yield* deps.localProviders()
+        const local = localProviderFor(model, providers)
+        if (queue !== undefined && local !== undefined && model !== undefined) {
+          const acquired = yield* queue.acquire({
+            toolCallID: queueKey,
+            providerID: model.providerID,
+            slots: local.slots,
+            timeout: Duration.seconds(local.queueTimeoutS),
+            sessionID: context.sessionID,
+            agent: WORKER_AGENT,
+            label: descriptionOf(input.goal),
+            origin: "delegate",
+          })
+          if (!acquired.ok) {
+            return yield* new Tool.Error({
+              message: `No free slot on local provider "${model.providerID}" after ${Math.round(acquired.waitedMs / 1000)}s (position ${acquired.position}, ${local.slots} slot${local.slots === 1 ? "" : "s"}). The ${WORKER_AGENT} was not started. Wait for a local worker to finish or raise banyancode_local_providers["${model.providerID}"].queue_timeout_s.`,
+            })
+          }
+        }
+        const run = runSubagent(
           {
             prompt: packet,
             maxSteps: input.max_steps ?? DEFAULT_MAX_STEPS,
@@ -257,6 +321,10 @@ export const makeDelegateLocalTool = (deps: ToolDeps): Tool.Info<typeof Input, t
           },
           context.sessionID,
         )
+        const answer =
+          queue !== undefined && local !== undefined && model !== undefined
+            ? yield* run.pipe(Effect.ensuring(queue.release(queueKey)))
+            : yield* run
         const worker = Option.getOrUndefined(decodeWorkerResult(answer.structured))
         const packetTokens = estimateTokens(packet)
         const output: Output = worker
@@ -276,11 +344,25 @@ export const makeDelegateLocalTool = (deps: ToolDeps): Tool.Info<typeof Input, t
 
 export const register = (
   ctx: Context,
-  deps: { readonly codegraph: CodegraphPort },
+  deps: {
+    readonly codegraph: CodegraphPort
+    readonly config?: { readonly get: () => Effect.Effect<Loaded> }
+    readonly localSlots?: LocalSlotScheduler
+  },
 ): Effect.Effect<void, never, Scope.Scope> =>
   Effect.gen(function* () {
     const projectRoot = ctx.location.project.canonical || ctx.location.project.directory
     const intel = make(deps.codegraph, { cwd: projectRoot })
-    const tool = makeDelegateLocalTool({ ctx, excerpt: (input) => intel.excerpt(input) })
+    const config = deps.config
+    const localProviders =
+      config === undefined
+        ? undefined
+        : () => config.get().pipe(Effect.map((loaded) => readLocalProviders(loaded.config)))
+    const tool = makeDelegateLocalTool({
+      ctx,
+      excerpt: (input) => intel.excerpt(input),
+      ...(deps.localSlots === undefined ? {} : { localSlots: deps.localSlots }),
+      ...(localProviders === undefined ? {} : { localProviders }),
+    })
     yield* ctx.tool.transform((editor) => editor.add(tool)).pipe(Effect.orDie)
   })

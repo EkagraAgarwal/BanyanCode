@@ -14,7 +14,7 @@ import {
   subagentToolGuard,
   type NestedBudgetEntry,
 } from "./limits.js"
-import { makeLocalSlotScheduler, localProviderFor, resolveSubagentModel } from "./local-slots.js"
+import { makeLocalSlotScheduler, localProviderFor, resolveSubagentModel, type LocalSlotScheduler } from "./local-slots.js"
 import { makeMesh, type MeshService } from "./service.js"
 import type { SessionPort } from "./session-port.js"
 import { pluginSessionPort } from "./session-port.js"
@@ -56,6 +56,7 @@ export { makeLocalSlotScheduler, localProviderFor, parseModelRef, resolveSubagen
 export type {
   LocalProviderStatus,
   LocalSlotAcquisition,
+  LocalSlotOrigin,
   LocalSlotScheduler,
   LocalSlotWaiter,
   ModelRef,
@@ -67,6 +68,8 @@ export { AGENT } from "./types.js"
 export interface MeshDeps {
   readonly storage: StorageInterface
   readonly config: ConfigInterface
+  /** One queue per process, shared with `delegate_local`; created here when omitted. */
+  readonly localSlots?: LocalSlotScheduler
 }
 
 const SUBAGENT_TOOL = "subagent"
@@ -126,7 +129,7 @@ export const register = (ctx: Context, deps: MeshDeps): Effect.Effect<void, neve
       )
     const mesh = yield* makeMesh({ storage: deps.storage, config: deps.config, sessions, modelForAgent })
     const slots = yield* makeSubagentSlotLedger()
-    const localSlots = yield* makeLocalSlotScheduler()
+    const localSlots = deps.localSlots ?? (yield* makeLocalSlotScheduler())
 
     // ── local provider lifecycle: bind and release around the child ────────
     // `execute.after` covers foreground completion and spawn errors. Background

@@ -165,4 +165,18 @@ describe("repo op=excerpt", () => {
     expect(off.content).not.toContain("callers:")
     expect(off.excerpt.targets[0]?.callers).toEqual([])
   })
+
+  test("skips data-file callers but keeps code callers", async () => {
+    const { run } = await setup()
+    const { content, excerpt } = await run({ op: "excerpt", targets: ["MemoryRepo.update"] })
+
+    const callers = excerpt.targets[0]!.callers
+    // `package.json` has a `version` variable node pointing at the target.
+    expect(callers.map((caller) => caller.path)).not.toContain("packages/core/package.json")
+    expect(callers.map((caller) => caller.signature)).not.toContain("version")
+    // Code callers, including `variable` kinds from code files, stay.
+    expect(callers.map((caller) => caller.signature)).toContain("bridgeHook")
+    expect(callers.some((caller) => caller.path === "packages/core/src/session.ts")).toBe(true)
+    expect(content).not.toContain("packages/core/package.json:1 version")
+  })
 })

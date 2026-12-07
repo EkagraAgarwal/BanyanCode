@@ -17,6 +17,9 @@ import type { LocalProviderLimit } from "./limits.js"
  * and the host's session events.
  */
 
+/** Who owns the slot: the `subagent` tool or `delegate_local`. */
+export type LocalSlotOrigin = "subagent" | "delegate"
+
 export interface ModelRef {
   readonly providerID: string
   readonly id: string
@@ -92,6 +95,8 @@ export interface LocalSlotScheduler {
     readonly sessionID: string
     readonly agent: string
     readonly label?: string
+    /** Defaults to `subagent`; delegate calls are not bound by lifecycle events. */
+    readonly origin?: LocalSlotOrigin
   }) => Effect.Effect<LocalSlotAcquisition>
   /** Release a slot held by this tool call, or drop it from the queue. Safe when unknown. */
   readonly release: (toolCallID: string) => Effect.Effect<void>
@@ -115,6 +120,7 @@ interface Entry {
   readonly sessionID: string
   readonly agent: string
   readonly label?: string
+  readonly origin?: LocalSlotOrigin
   readonly queuedAt: number
   readonly acquiredAt?: number
   readonly childSessionID?: string
@@ -247,6 +253,7 @@ export const makeLocalSlotScheduler = (
             sessionID: input.sessionID,
             agent: input.agent,
             ...(input.label === undefined ? {} : { label: input.label }),
+            ...(input.origin === undefined ? {} : { origin: input.origin }),
             queuedAt,
             deferred,
           })
@@ -305,7 +312,10 @@ export const makeLocalSlotScheduler = (
             (entry) =>
               entry.sessionID === parentSessionID &&
               entry.childSessionID === undefined &&
-              entry.acquiredAt !== undefined,
+              entry.acquiredAt !== undefined &&
+              // Delegate entries are released by their own tool run. A sibling
+              // subagent's start event must not bind and later release them.
+              (entry.origin ?? "subagent") === "subagent",
           )
           .sort((left, right) => (left.acquiredAt ?? 0) - (right.acquiredAt ?? 0))[0]
         if (candidate === undefined) return current

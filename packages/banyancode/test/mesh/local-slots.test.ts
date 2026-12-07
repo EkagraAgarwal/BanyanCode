@@ -136,6 +136,25 @@ describe("local provider slots", () => {
     await Effect.runPromise(program)
   })
 
+  test("a subagent start event does not bind a delegate-owned slot", async () => {
+    const program = Effect.gen(function* () {
+      const scheduler = yield* makeLocalSlotScheduler()
+      yield* acquire(scheduler, "delegate-call", { slots: 2, origin: "delegate" })
+      yield* acquire(scheduler, "subagent-call", { slots: 2 })
+
+      // `bindOldestChild` must skip the older delegate entry and bind the
+      // subagent entry, so releasing the child frees only the subagent slot.
+      yield* scheduler.bindOldestChild("root", "child-1")
+      expect(yield* scheduler.holdsChild("child-1")).toBe(true)
+      yield* scheduler.releaseChild("child-1")
+      expect(yield* scheduler.held("delegate-call")).toBe(true)
+      expect(yield* scheduler.held("subagent-call")).toBe(false)
+      yield* scheduler.release("delegate-call")
+      expect(yield* scheduler.status()).toEqual([])
+    })
+    await Effect.runPromise(program)
+  })
+
   test("queue_timeout_s denies the spawn instead of waiting forever", async () => {
     const program = Effect.gen(function* () {
       const scheduler = yield* makeLocalSlotScheduler()
