@@ -26,6 +26,16 @@ describe("digest cursor", () => {
 })
 
 describe("digest fold", () => {
+  test("a call takes its name from session.tool.input.started", () => {
+    const state = foldDigest(emptyDigest(), [
+      event(1, "session.tool.input.started", { id: "call_1", name: "apply_patch" }),
+      event(2, "session.tool.called", { id: "call_1", input: { path: "b.ts" } }),
+      event(3, "session.tool.called", { id: "call_unseen", input: {} }),
+    ])
+    expect(state.toolNames).toEqual({ apply_patch: 1, unknown: 1 })
+    expect(state.files).toEqual(["b.ts"])
+  })
+
   test("counts steps, tool calls, files, tokens and cost", () => {
     const state = foldDigest(emptyDigest(), [
       event(1, "session.step.started", {}),

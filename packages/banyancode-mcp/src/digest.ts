@@ -36,6 +36,11 @@ export type DigestState = {
   lastTextAt?: number
   files: string[]
   toolNames: Record<string, number>
+  /**
+   * Tool name by call id. `session.tool.called` carries only the call id; the
+   * name arrives earlier in `session.tool.input.started`.
+   */
+  toolIDs: Record<string, string>
   /** Recent tool-call signatures, oldest first. Drives loop detection. */
   recentCalls: string[]
   cost: number
@@ -46,6 +51,7 @@ export type DigestState = {
 
 export const MAX_RECENT_CALLS = 12
 export const MAX_FILES = 40
+export const MAX_TOOL_IDS = 64
 
 export const emptyDigest = (): DigestState => ({
   steps: 0,
@@ -59,6 +65,7 @@ export const emptyDigest = (): DigestState => ({
   executionsInterrupted: 0,
   files: [],
   toolNames: {},
+  toolIDs: {},
   recentCalls: [],
   cost: 0,
   tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
@@ -141,6 +148,7 @@ export function foldDigest(state: DigestState, events: readonly DurableEvent[]):
     ...state,
     files: [...state.files],
     toolNames: { ...state.toolNames },
+    toolIDs: { ...state.toolIDs },
     recentCalls: [...state.recentCalls],
     tokens: { ...state.tokens },
   }
@@ -167,9 +175,21 @@ export function foldDigest(state: DigestState, events: readonly DurableEvent[]):
         next.cost += asNumber(data["cost"])
         addTokens(next.tokens, data["tokens"])
         break
+      case "session.tool.input.started": {
+        const id = data["id"]
+        const name = data["name"]
+        if (typeof id !== "string" || typeof name !== "string") break
+        next.toolIDs[id] = name
+        const ids = Object.keys(next.toolIDs)
+        for (const stale of ids.slice(0, Math.max(0, ids.length - MAX_TOOL_IDS))) delete next.toolIDs[stale]
+        break
+      }
       case "session.tool.called": {
         next.toolCalls += 1
-        const name = typeof data["name"] === "string" ? data["name"] : "unknown"
+        // Transcript replays carry the name on the call itself.
+        const id = typeof data["id"] === "string" ? data["id"] : undefined
+        const name =
+          typeof data["name"] === "string" ? data["name"] : (id !== undefined ? next.toolIDs[id] : undefined) ?? "unknown"
         next.toolNames[name] = (next.toolNames[name] ?? 0) + 1
         const input = asRecord(data["input"])
         if (EDIT_TOOL_NAMES.has(name)) {

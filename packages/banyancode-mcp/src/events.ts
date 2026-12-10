@@ -35,6 +35,7 @@ export function describeAsk(action: string, resources: readonly string[]): strin
 const DIGEST_EVENT_TYPES = new Set([
   "session.step.started",
   "session.step.ended",
+  "session.tool.input.started",
   "session.tool.called",
   "session.tool.success",
   "session.tool.failed",
