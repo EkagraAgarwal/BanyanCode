@@ -67,8 +67,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/test/component/dialog-status.test.tsx` | hook | covers the status summary | — |
 | `packages/tui/test/fixture/tui-client.ts` | hook | answers BanyanCode plugin requests | — |
 | `packages/tui/test/stats.view.test.tsx` | branding | CLI name in the stats header | — |
-| `packages/cli/script/postinstall.mjs` | branding | user-visible install errors say BanyanCode; temp dir is banyancode-install-*; `--print-binary` resolves the platform binary for the script-free launcher and writes nothing | — |
-| `packages/cli/script/launcher.sh` | fix | npm 11, Bun and pnpm skip install scripts; the POSIX bin shim resolves the platform binary through `postinstall.mjs --print-binary` and execs it | — |
+| `packages/cli/script/postinstall.mjs` | branding | user-visible install errors say BanyanCode; temp dir is banyancode-install-*; `resolveInstalledBinary()` (also `--print-binary`) resolves the platform binary for the script-free launcher and writes nothing; a bin entry without .exe gets the executable beside it on Windows | — |
+| `packages/cli/script/launcher.cjs` | fix | the umbrella bin is a Node launcher: npm writes Windows shims from the bin shebang before postinstall runs (a `#!/bin/sh` launcher left every shim calling /bin/sh), and npm 11, Bun and pnpm skip install scripts; it runs `bin/banyancode.exe` on Windows or resolves the platform binary through `postinstall.mjs` | — |
 | `packages/cli/src/brand-env.ts` | branding | maps BANYANCODE_* onto the internal OPENCODE_* namespace at CLI entry | — |
 | `packages/cli/src/commands/commands.ts` | branding | derives the name/path from Product instead of the opencode literal | — |
 | `packages/cli/src/commands/handlers/mcp/add.ts` | branding | derives the name/path from Product instead of the opencode literal | — |

@@ -144,16 +144,15 @@ for (const entry of discovered) {
 }
 
 // Umbrella last: its optionalDependencies must name exactly the staged set.
-// The bin entry is a POSIX sh launcher, not an error message: npm 11, Bun and
-// pnpm skip install scripts, so it resolves the platform binary itself and
-// execs it until postinstall replaces the file with the real executable.
-// Windows is unchanged: npm's cmd shim executes the .exe directly, so a text
-// shim cannot run there without install scripts.
+// The bin entry is a Node launcher (see launcher.cjs). npm writes its Windows
+// shims from the bin file's shebang before postinstall runs, so the shebang
+// must be `node`; the launcher then runs the platform binary with or without
+// install scripts. On POSIX postinstall replaces it with the binary itself.
 const umbrella = path.join(staging, BanyanPlatforms.UMBRELLA)
 await mkdir(path.join(umbrella, "bin"), { recursive: true })
-const launcher = path.join(umbrella, "bin", `${BanyanPlatforms.UMBRELLA}.exe`)
+const launcher = path.join(umbrella, "bin", BanyanPlatforms.UMBRELLA)
 // A Windows checkout may carry CRLF, and a CRLF shebang is unrunnable on Linux.
-await Bun.write(launcher, (await Bun.file(path.join(cli, "script", "launcher.sh")).text()).replaceAll("\r\n", "\n"))
+await Bun.write(launcher, (await Bun.file(path.join(cli, "script", "launcher.cjs")).text()).replaceAll("\r\n", "\n"))
 await chmod(launcher, 0o755)
 await copyFile(path.join(cli, "script", "postinstall.mjs"), path.join(umbrella, "postinstall.mjs"))
 await Bun.write(path.join(umbrella, "LICENSE"), license)
@@ -166,7 +165,7 @@ await Bun.write(
       version,
       license: "MIT",
       repository: { type: "git", url: "git+https://github.com/EkagraAgarwal/BanyanCode.git" },
-      bin: { [BanyanPlatforms.UMBRELLA]: `./bin/${BanyanPlatforms.UMBRELLA}.exe` },
+      bin: { [BanyanPlatforms.UMBRELLA]: `./bin/${BanyanPlatforms.UMBRELLA}` },
       files: ["bin", "postinstall.mjs", "LICENSE"],
       scripts: { postinstall: "node ./postinstall.mjs" },
       os: ["darwin", "linux", "win32"],

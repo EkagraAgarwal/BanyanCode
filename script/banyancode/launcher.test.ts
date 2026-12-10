@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url"
 
 const repo = path.resolve(import.meta.dir, "../..")
 const postinstallScript = path.join(repo, "packages", "cli", "script", "postinstall.mjs")
-const launcherScript = path.join(repo, "packages", "cli", "script", "launcher.sh")
+const launcherScript = path.join(repo, "packages", "cli", "script", "launcher.cjs")
 const npmDir = path.join(repo, "dist", "npm")
 const umbrella = "banyancode"
 
@@ -69,7 +69,7 @@ async function postinstallFixture(): Promise<{ directory: string; module: Postin
       {
         name: umbrella,
         version: "1.0.0",
-        bin: { [umbrella]: `./bin/${umbrella}.exe` },
+        bin: { [umbrella]: `./bin/${umbrella}` },
         optionalDependencies: allDependencies,
       },
       null,
@@ -291,27 +291,63 @@ describe("postinstall --print-binary", () => {
   })
 })
 
+/**
+ * Make `binary` a runnable stand-in for the platform executable: the Node
+ * runtime itself, so the same fake works on Windows, where a shell script
+ * cannot be spawned.
+ */
+async function nodeAsBinary(binary: string) {
+  await rm(binary, { force: true })
+  await copyFile(nodeRuntime(), binary)
+  await chmod(binary, 0o755)
+}
+
+function nodeRuntime() {
+  const runtime = Bun.which("node")
+  if (!runtime) throw new Error("these tests need Node.js on PATH")
+  return runtime
+}
+
 describe("postinstall install", () => {
-  // The fake platform binary is a POSIX shell script; Windows cannot execute it
-  // through `verifyBinary()`.
-  test.skipIf(process.platform === "win32")(
-    "still replaces the placeholder with the platform binary and sidecar",
-    async () => {
-      const { directory, module } = await postinstallFixture()
-      const name = module.packageNames()[0]!
-      const binary = await installFakePackage(directory, name)
-      await writeFile(binary, "#!/bin/sh\nexit 0\n")
-      await chmod(binary, 0o755)
-      await writeFile(path.join(directory, "bin", `${umbrella}.exe`), "launcher placeholder\n")
+  test("installs the platform binary and sidecar where the launcher finds them", async () => {
+    const { directory, module } = await postinstallFixture()
+    const name = module.packageNames()[0]!
+    const binary = await installFakePackage(directory, name)
+    await nodeAsBinary(binary)
+    await writeFile(path.join(directory, "bin", umbrella), "launcher placeholder\n")
 
-      const result = runPostinstall(directory)
+    const result = runPostinstall(directory)
 
-      expect(result.stderr.toString()).toBe("")
-      expect(result.exitCode).toBe(0)
-      expect(await readFile(path.join(directory, "bin", `${umbrella}.exe`), "utf8")).toBe("#!/bin/sh\nexit 0\n")
-      expect(await readFile(path.join(directory, "bin", "banyan-indexer"), "utf8")).toBe("")
-    },
-  )
+    expect(result.stderr.toString()).toBe("")
+    expect(result.exitCode).toBe(0)
+    const sidecar = platform === "windows" ? "banyan-indexer.exe" : "banyan-indexer"
+    expect(await readFile(path.join(directory, "bin", sidecar), "utf8")).toBe("")
+    const size = Bun.file(binary).size
+    if (platform === "windows") {
+      // npm's shim runs the launcher through node, so it stays and the executable goes beside it.
+      expect(await readFile(path.join(directory, "bin", umbrella), "utf8")).toBe("launcher placeholder\n")
+      expect(Bun.file(path.join(directory, "bin", `${umbrella}.exe`)).size).toBe(size)
+      return
+    }
+    expect(Bun.file(path.join(directory, "bin", umbrella)).size).toBe(size)
+  }, 30_000)
+
+  test("an .exe bin entry is still replaced in place", async () => {
+    const { directory, module } = await postinstallFixture()
+    const manifest = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"))
+    manifest.bin = { [umbrella]: `./bin/${umbrella}.exe` }
+    await writeFile(path.join(directory, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`)
+    const binary = await installFakePackage(directory, module.packageNames()[0]!)
+    await nodeAsBinary(binary)
+    await writeFile(path.join(directory, "bin", `${umbrella}.exe`), "placeholder\n")
+
+    const result = runPostinstall(directory)
+
+    expect(result.stderr.toString()).toBe("")
+    expect(result.exitCode).toBe(0)
+    expect(Bun.file(path.join(directory, "bin", `${umbrella}.exe`)).size).toBe(Bun.file(binary).size)
+    expect(existsSync(path.join(directory, "bin", `${umbrella}.exe.exe`))).toBe(false)
+  }, 30_000)
 })
 
 describe("packed umbrella launcher", () => {
@@ -321,7 +357,7 @@ describe("packed umbrella launcher", () => {
     return Array.fromAsync(new Bun.Glob("*.tgz").scan({ cwd: npmDir }))
   }
 
-  test("pack.ts stages the launcher as bin/banyancode.exe and declares the bin entry", async () => {
+  test("pack.ts stages the Node launcher as bin/banyancode and declares the bin entry", async () => {
     const dist = await temporaryDirectory("banyancode-pack-")
     const build = path.join(dist, "cli-linux-x64")
     await mkdir(path.join(build, "bin"), { recursive: true })
@@ -355,15 +391,14 @@ describe("packed umbrella launcher", () => {
         files: string[]
         scripts: Record<string, string>
       }
-      expect(manifest.bin).toEqual({ [umbrella]: `./bin/${umbrella}.exe` })
+      expect(manifest.bin).toEqual({ [umbrella]: `./bin/${umbrella}` })
       expect(manifest.files).toContain("postinstall.mjs")
       expect(manifest.scripts.postinstall).toBe("node ./postinstall.mjs")
 
-      const launcher = await readFile(path.join(staged, "bin", `${umbrella}.exe`), "utf8")
+      const launcher = await readFile(path.join(staged, "bin", umbrella), "utf8")
       expect(launcher).toBe((await readFile(launcherScript, "utf8")).replaceAll("\r\n", "\n"))
-      expect(launcher.startsWith("#!/bin/sh\n")).toBe(true)
-      expect(launcher).toContain('"$runtime" "$package/postinstall.mjs" --print-binary')
-      expect(launcher).toContain('exec "$binary" "$@"')
+      // npm builds the Windows .cmd/.ps1 shims from this line before postinstall runs.
+      expect(launcher.startsWith("#!/usr/bin/env node\n")).toBe(true)
 
       expect(await readFile(path.join(staged, "postinstall.mjs"), "utf8")).toBe(
         await readFile(postinstallScript, "utf8"),
@@ -375,60 +410,84 @@ describe("packed umbrella launcher", () => {
     }
   }, 20_000) // Spawns Bun and runs two `bun pm pack` invocations.
 
-  // Windows npm runs bin/banyancode.exe through its cmd shim, so the POSIX
-  // launcher has no meaning there (and no `sh` is guaranteed).
-  test.skipIf(process.platform === "win32")(
-    "forwards arguments, stdin and the exit code, including through an npm-style symlink",
-    async () => {
-      const { directory, module } = await postinstallFixture()
-      const names = module.packageNames()
-      for (const name of names) await installFakePackage(directory, name)
-      // The launcher execs the package's own binary; its fake reports whether
-      // the sidecar beside it is visible and mirrors the rest of the argv/stdio.
-      const binary = path.join(directory, "node_modules", names[0]!, "bin", sourceBinary)
-      await writeFile(
-        binary,
-        '#!/bin/sh\necho "argc=$#"\necho "arg1=$1"\necho "arg2=$2"\necho "arg3=$3"\n' +
-          'echo "sidecar=$(test -f "$(dirname "$0")/banyan-indexer" && echo present || echo missing)"\n' +
-          'echo "binary=$(basename "$0")"\ncat\nexit 7\n',
-      )
-      await chmod(binary, 0o755)
-      await copyFile(launcherScript, path.join(directory, "bin", `${umbrella}.exe`))
-      await chmod(path.join(directory, "bin", `${umbrella}.exe`), 0o755)
+  // The fake platform binary is Node, so the first argument is the script it runs.
+  const echo = [
+    "const args = process.argv.slice(2)",
+    'console.log("argc=" + args.length)',
+    'args.forEach((arg, index) => console.log("arg" + (index + 1) + "=" + arg))',
+    'process.stdin.on("data", (chunk) => process.stdout.write(chunk))',
+    'process.stdin.on("end", () => process.exit(7))',
+  ].join("\n")
+  const expected = ["argc=3", "arg1=one", "arg2=two words", "arg3=*", "stdin-payload", ""].join("\n")
 
-      const expected = [
-        "argc=3",
-        "arg1=one",
-        "arg2=two words",
-        "arg3=*",
-        "sidecar=present",
-        `binary=${sourceBinary}`,
-        "stdin-payload",
-        "",
-      ].join("\n")
+  async function launcherFixture() {
+    const { directory, module } = await postinstallFixture()
+    const names = module.packageNames()
+    for (const name of names) await installFakePackage(directory, name)
+    await nodeAsBinary(path.join(directory, "node_modules", names[0]!, "bin", sourceBinary))
+    await copyFile(launcherScript, path.join(directory, "bin", umbrella))
+    await chmod(path.join(directory, "bin", umbrella), 0o755)
+    await writeFile(path.join(directory, "echo.js"), echo)
+    return directory
+  }
 
-      const direct = Bun.spawnSync({
-        cmd: [path.join(directory, "bin", `${umbrella}.exe`), "one", "two words", "*"],
-        stdin: Buffer.from("stdin-payload\n"),
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      expect(direct.stderr.toString()).toBe("")
-      expect(direct.exitCode).toBe(7)
-      expect(direct.stdout.toString()).toBe(expected)
+  function runLauncher(cmd: string[], directory: string) {
+    return Bun.spawnSync({
+      cmd: [...cmd, path.join(directory, "echo.js"), "one", "two words", "*"],
+      stdin: Buffer.from("stdin-payload\n"),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+  }
 
-      const link = path.join(directory, umbrella)
-      await symlink(path.join(directory, "bin", `${umbrella}.exe`), link)
-      const linked = Bun.spawnSync({
-        cmd: [link, "one", "two words", "*"],
-        stdin: Buffer.from("stdin-payload\n"),
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      expect(linked.stderr.toString()).toBe("")
-      expect(linked.exitCode).toBe(7)
-      expect(linked.stdout.toString()).toBe(expected)
-    },
-    20_000,
-  )
+  test("runs the installed platform binary when install scripts were skipped", async () => {
+    const directory = await launcherFixture()
+
+    const result = runLauncher([nodeRuntime(), path.join(directory, "bin", umbrella)], directory)
+
+    expect(result.stderr.toString()).toBe("")
+    expect(result.exitCode).toBe(7)
+    expect(result.stdout.toString().replaceAll("\r\n", "\n")).toBe(expected)
+  }, 30_000)
+
+  test.skipIf(process.platform !== "win32")("prefers the executable postinstall put beside it", async () => {
+    const directory = await launcherFixture()
+    // Remove the package's copy so only the sibling can satisfy the launch.
+    await rm(path.join(directory, "node_modules"), { recursive: true, force: true })
+    await nodeAsBinary(path.join(directory, "bin", `${umbrella}.exe`))
+
+    const result = runLauncher([nodeRuntime(), path.join(directory, "bin", umbrella)], directory)
+
+    expect(result.stderr.toString()).toBe("")
+    expect(result.exitCode).toBe(7)
+    expect(result.stdout.toString().replaceAll("\r\n", "\n")).toBe(expected)
+  }, 30_000)
+
+  // npm links the command from the global bin directory on POSIX and the kernel runs its shebang.
+  test.skipIf(process.platform === "win32")("runs through its shebang from an npm-style symlink", async () => {
+    const directory = await launcherFixture()
+    const link = path.join(directory, umbrella)
+    await symlink(path.join(directory, "bin", umbrella), link)
+
+    const result = runLauncher([link], directory)
+
+    expect(result.stderr.toString()).toBe("")
+    expect(result.exitCode).toBe(7)
+    expect(result.stdout.toString()).toBe(expected)
+  }, 30_000)
+
+  test("names the fix when no platform binary is installed", async () => {
+    const { directory } = await postinstallFixture()
+    await copyFile(launcherScript, path.join(directory, "bin", umbrella))
+
+    const result = Bun.spawnSync({
+      cmd: [nodeRuntime(), path.join(directory, "bin", umbrella), "--version"],
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr.toString()).toContain("BanyanCode has no installed binary")
+    expect(result.stderr.toString()).toContain(`npm install -g ${umbrella}`)
+  })
 })

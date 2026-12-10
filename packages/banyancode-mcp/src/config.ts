@@ -59,7 +59,8 @@ export const McpServerSchema = z.object({
   default_agent: z.string().min(1).max(64).optional(),
   default_model: z.string().min(1).max(256).optional(),
   permission: z.enum(["reject", "edits"]).optional(),
-  max_concurrent_tasks: z.number().int().min(1).max(32).optional(),
+  /** Delegated tasks running at once; "unlimited" removes the cap. */
+  max_concurrent_tasks: z.union([z.number().int().min(1), z.literal("unlimited")]).optional(),
   task_budget_usd: z.number().min(0).max(1000).optional(),
   local_providers: z.record(z.string().min(1).max(128), LocalProviderSchema).optional(),
   result_max_tokens: z.number().int().min(100).max(32_000).optional(),
@@ -85,6 +86,7 @@ export type ResolvedConfig = {
   mcp: McpServerConfig
   autonomy: AutonomyConfig
   permission: "reject" | "edits" | "yolo"
+  /** `Infinity` when unlimited. */
   maxConcurrentTasks: number
   resultMaxTokens: number
   needsInputTimeoutSeconds: number
@@ -250,6 +252,16 @@ export function resolvePermission(input: {
   return "reject"
 }
 
+/**
+ * A task cap from a flag or environment variable: a positive integer, or
+ * "unlimited" (Infinity). Undefined for anything else.
+ */
+export const parseMaxTasks = (raw: string): number | undefined => {
+  if (raw.trim().toLowerCase() === "unlimited") return Number.POSITIVE_INFINITY
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 1 ? value : undefined
+}
+
 const positiveInt = (raw: string | undefined): number | undefined => {
   if (raw === undefined || raw === "") return undefined
   const value = Number(raw)
@@ -289,8 +301,8 @@ export function resolveConfig(overrides: ConfigOverrides): ResolvedConfig {
   }
   const maxConcurrentTasks =
     overrides.maxConcurrentTasks ??
-    positiveInt(env["BANYANCODE_MCP_MAX_TASKS"]) ??
-    stored.max_concurrent_tasks ??
+    (env["BANYANCODE_MCP_MAX_TASKS"] ? parseMaxTasks(env["BANYANCODE_MCP_MAX_TASKS"]) : undefined) ??
+    (stored.max_concurrent_tasks === "unlimited" ? Number.POSITIVE_INFINITY : stored.max_concurrent_tasks) ??
     DEFAULT_MAX_CONCURRENT_TASKS
   const outputMaxChars =
     positiveInt(env["BANYANCODE_MCP_OUTPUT_CHARS"]) ?? stored.output_max_chars ?? DEFAULT_OUTPUT_MAX_CHARS
@@ -309,7 +321,7 @@ export function resolveConfig(overrides: ConfigOverrides): ResolvedConfig {
     mcp: stored,
     autonomy,
     permission,
-    maxConcurrentTasks: Math.max(1, Math.min(32, maxConcurrentTasks)),
+    maxConcurrentTasks,
     resultMaxTokens: stored.result_max_tokens ?? DEFAULT_RESULT_MAX_TOKENS,
     needsInputTimeoutSeconds: stored.needs_input_timeout_seconds ?? DEFAULT_NEEDS_INPUT_TIMEOUT_SECONDS,
     outputMaxChars: Math.max(1000, outputMaxChars),

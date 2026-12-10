@@ -106,11 +106,11 @@ public static extern bool IsProcessorFeaturePresent(int ProcessorFeature);
     }
 }
 
-$needsBaseline = ($arch -eq "x64") -and -not (Test-Avx2)
-if ($needsBaseline) {
-    $target = "windows-x64-baseline"
-} else {
-    $target = "windows-$arch"
+# No windows-x64-baseline build is published, so a CPU without AVX2 gets the
+# regular x64 build with a warning instead of a download that 404s.
+$target = "windows-$arch"
+if (($arch -eq "x64") -and -not (Test-Avx2)) {
+    Print-Message warn "This CPU reports no AVX2; installing the regular x64 build, which may not run." "Yellow"
 }
 
 $filename = "$APP-$target.zip"
@@ -154,6 +154,7 @@ if ($Binary) {
         exit 1
     }
     $Binary = $binaryPath
+    Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
 }
 
 # Install into $INSTALL_DIR
@@ -161,6 +162,7 @@ New-Item -ItemType Directory -Path $INSTALL_DIR -Force | Out-Null
 Copy-Item -Path $Binary -Destination (Join-Path $INSTALL_DIR "$APP.exe") -Force
 $sidecar = Join-Path (Split-Path $Binary) "banyan-indexer.exe"
 if (Test-Path $sidecar) { Copy-Item -Path $sidecar -Destination (Join-Path $INSTALL_DIR "banyan-indexer.exe") -Force }
+if ($extractDir) { Remove-Item -Path $extractDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 # Verify
 & "$INSTALL_DIR\$APP.exe" --version | Out-Null
