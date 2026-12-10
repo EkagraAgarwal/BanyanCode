@@ -333,6 +333,79 @@ describe("TaskEngine checkup", () => {
     h.close()
   })
 
+  test("a default checkup lists a finished task once, then only active ones", async () => {
+    const h = harness()
+    const running = await h.engine.start({ prompt: "keeps going" })
+    const finished = await h.engine.start({ prompt: "done" })
+    await h.engine.cancel(finished.handle)
+
+    const first = await h.engine.checkup({ cursorState: {} })
+    expect(first.report.tasks.map((item) => item.task_id).sort()).toEqual([running.handle, finished.handle].sort())
+    const second = await h.engine.checkup({ cursorState: decodeCursor(first.report.cursor) })
+    expect(second.report.tasks.map((item) => item.task_id)).toEqual([running.handle])
+    // Asking for a handle by name still reports it.
+    const named = await h.engine.checkup({ cursorState: {}, taskIDs: [finished.handle] })
+    expect(named.report.tasks.map((item) => item.task_id)).toEqual([finished.handle])
+    await h.engine.cancel(running.handle)
+    h.close()
+  })
+
+  test("a default checkup skips tasks that finished over an hour ago", async () => {
+    const h = harness()
+    const old = await h.engine.start({ prompt: "long ago" })
+    await h.engine.cancel(old.handle)
+    h.advance(2 * 60 * 60 * 1000)
+    const report = await h.engine.checkup({ cursorState: {} })
+    expect(report.report.tasks).toHaveLength(0)
+    expect(report.report.terminal).toHaveLength(0)
+    h.close()
+  })
+
+  test("a default checkup skips rehydrated sessions that finished over an hour ago", async () => {
+    const h = harness()
+    const created = await h.port.createSession({
+      title: "[banyan] old",
+      metadata: { origin: "banyan-mcp", banyan_task: "btask_old" },
+      directory: cwd,
+    })
+    const session = h.port.sessions.get(created.id)!
+    session.created = h.clock()
+    session.updated = h.clock()
+    session.outcome = "succeeded"
+    h.advance(2 * 60 * 60 * 1000)
+    const second = new TaskEngine({ port: h.port, config: config(), root: cwd, now: h.clock, sweepIntervalMs: 60_000 })
+    await second.rehydrateAll()
+    const report = await second.checkup({ cursorState: {} })
+    expect(report.report.tasks).toHaveLength(0)
+    const named = await second.checkup({ cursorState: {}, taskIDs: ["btask_old"] })
+    expect(named.report.tasks.map((item) => item.status)).toEqual(["done"])
+    second.close()
+    h.close()
+  })
+
+  test("tool names come from session.tool.input.started, also across checkups", async () => {
+    const h = harness()
+    const record = await h.engine.start({ prompt: "edits" })
+    const session = h.port.sessions.get(record.sessionID)!
+    session.log = [
+      event(1, "session.step.started"),
+      event(2, "session.tool.input.started", { id: "call_1", name: "edit" }),
+      event(3, "session.tool.called", { id: "call_1", input: { filePath: "src/a.ts" } }),
+      event(4, "session.tool.input.started", { id: "call_2", name: "read" }),
+    ]
+    const first = await h.engine.checkup({ cursorState: {} })
+    const task = first.report.tasks.find((item) => item.task_id === record.handle)!
+    expect(task.progress.tools).toEqual([{ name: "edit", count: 1 }])
+    expect(task.progress.files).toEqual(["src/a.ts"])
+
+    session.log.push(event(5, "session.tool.called", { id: "call_2", input: { path: "README.md" } }))
+    const second = await h.engine.checkup({ cursorState: decodeCursor(first.report.cursor) })
+    const next = second.report.tasks.find((item) => item.task_id === record.handle)!
+    expect(next.progress.tools).toEqual([{ name: "read", count: 1 }])
+    await h.engine.cancel(record.handle)
+    h.close()
+  })
+
   test("terminal tasks are reported once", async () => {
     const h = harness()
     const record = await h.engine.start({ prompt: "done" })
@@ -849,7 +922,8 @@ describe("TaskEngine consistency and startup latency", () => {
     expect(result.summary.tool_calls).toBe(task.progress.total_tool_calls)
     expect(result.summary.tool_failures).toBe(task.progress.total_tool_failures)
 
-    const secondCheckup = await second.checkup({ cursorState: decodeCursor(first.report.cursor) })
+    // A finished task drops out of default checkups once reported, so ask for it by handle.
+    const secondCheckup = await second.checkup({ cursorState: decodeCursor(first.report.cursor), taskIDs: [handle] })
     const next = secondCheckup.report.tasks.find((item) => item.task_id === handle)!
     expect(next.progress.steps).toBe(0)
     expect(next.progress.total_steps).toBe(1)

@@ -98,6 +98,8 @@ export type TaskRecord = {
   /** Events dropped because the live buffer hit its bound. */
   liveDropped: number
   lastActivityAt?: number
+  /** When the task reached a terminal status; `updatedAt` moves on every record change. */
+  finishedAt?: number
   lastCheckupAt?: number
   lastCheckupSeq: number
   terminalReportedAt?: number
@@ -230,6 +232,10 @@ const MIN_SWEEP_INTERVAL_MS = 1_000
 const DEFAULT_EVENT_QUEUE_BOUND = 1024
 const REHYDRATE_LIST_LIMIT = 200
 const REHYDRATE_CACHE_MS = 10_000
+// A default checkup reports a finished task once, and only if it finished this
+// recently: rehydration brings back every BanyanCode session on the machine,
+// and listing all of them overflowed the caller's context.
+const CHECKUP_TERMINAL_WINDOW_MS = 60 * 60 * 1000
 const TRANSCRIPT_PAGE_DEFAULT = 40
 const LIVE_BUFFER_BOUND = 256
 const TRANSCRIPT_PAGE_SIZE = 100
@@ -656,7 +662,12 @@ export class TaskEngine {
     const selected =
       input.taskIDs !== undefined && input.taskIDs.length > 0
         ? input.taskIDs.map((id) => this.require(id))
-        : [...this.records.values()]
+        : [...this.records.values()].filter(
+            (record) =>
+              !isTerminal(record.status) ||
+              (record.terminalReportedAt === undefined &&
+                now - (record.finishedAt ?? now) <= CHECKUP_TERMINAL_WINDOW_MS),
+          )
     const cursorOut: Record<string, number> = { ...input.cursorState }
     const reports: CheckupTaskReport[] = []
     const terminal: CheckupReport["terminal"] = []
@@ -673,7 +684,11 @@ export class TaskEngine {
       const after = input.cursorState[current.handle] ?? 0
       const drained = this.drainLive(current.handle)
       const events = await this.selectEvents(current.sessionID, after, drained)
-      const delta = foldDigest(emptyDigest(), events)
+      // Seed the call-id names: a call's name may have arrived before the cursor.
+      const delta = foldDigest(
+        { ...emptyDigest(), toolIDs: this.records.get(current.handle)?.digest.toolIDs ?? {} },
+        events,
+      )
       const nextCursor = nextCursorFrom(after, events)
       // A transcript replay describes the whole history, not an increment: it
       // replaces the digest so a source switch cannot double-count steps.
@@ -1212,6 +1227,7 @@ export class TaskEngine {
       live: [],
       liveDropped: 0,
       lastCheckupSeq: 0,
+      ...(isTerminal(status) ? { finishedAt: session.updated > 0 ? session.updated : now } : {}),
     }
     if (session.parentID !== undefined) {
       const parentHandle = session.metadata[PARENT_KEY]
@@ -1817,7 +1833,9 @@ export class TaskEngine {
   private patch(handle: string, patch: Partial<TaskRecord>): TaskRecord {
     const record = this.records.get(handle)
     if (!record) throw new UnknownTaskError(handle)
-    const next: TaskRecord = { ...record, ...patch, updatedAt: this.now() }
+    const now = this.now()
+    const next: TaskRecord = { ...record, ...patch, updatedAt: now }
+    if (next.finishedAt === undefined && isTerminal(next.status)) next.finishedAt = now
     this.records.set(handle, next)
     const snapshot = this.snapshot(next)
     this.notifyWaiters(handle, snapshot)
