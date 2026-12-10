@@ -589,6 +589,8 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
         "since the cursor (steps, tool calls, files, last assistant text), pending questions and permission " +
         "asks, cost/tokens, stuck or loop detection, a suggested next checkup interval, and a new cursor. " +
         "A local task waiting for a provider slot is queued with its queue provider and position. " +
+        "A task that finished within the last hour appears once; after that, pass its handle in task_ids " +
+        "or read banyan_task_result. " +
         "Prefer this over repeated banyan_task_status calls.",
       inputSchema: CheckupInput,
       outputSchema: CheckupOutput,
