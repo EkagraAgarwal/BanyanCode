@@ -67,6 +67,11 @@ done
 
 INSTALL_DIR=$HOME/.banyancode/bin
 mkdir -p "$INSTALL_DIR"
+# Windows (Git Bash, MSYS, Cygwin) archives hold banyancode.exe and banyan-indexer.exe.
+exe=""
+case $(uname -s) in
+  MINGW*|MSYS*|CYGWIN*) exe=".exe" ;;
+esac
 
 # If --binary is provided, skip all download/detection logic
 if [ -n "$binary_path" ]; then
@@ -101,7 +106,7 @@ else
 
     combo="$os-$arch"
     case "$combo" in
-      linux-x64|linux-arm64|darwin-x64|darwin-arm64|windows-x64)
+      linux-x64|linux-arm64|darwin-x64|darwin-arm64|windows-x64|windows-arm64)
         ;;
       *)
         echo -e "${RED}Unsupported OS/Arch: $os/$arch${NC}"
@@ -142,19 +147,7 @@ else
         fi
       fi
 
-      if [ "$os" = "windows" ]; then
-        ps="(Add-Type -MemberDefinition \"[DllImport(\"\"kernel32.dll\"\")] public static extern bool IsProcessorFeaturePresent(int ProcessorFeature);\" -Name Kernel32 -Namespace Win32 -PassThru)::IsProcessorFeaturePresent(40)"
-        out=""
-        if command -v powershell.exe >/dev/null 2>&1; then
-          out=$(powershell.exe -NoProfile -NonInteractive -Command "$ps" 2>/dev/null || true)
-        elif command -v pwsh >/dev/null 2>&1; then
-          out=$(pwsh -NoProfile -NonInteractive -Command "$ps" 2>/dev/null || true)
-        fi
-        out=$(echo "$out" | tr -d '\r' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-        if [ "$out" != "true" ] && [ "$out" != "1" ]; then
-          needs_baseline=true
-        fi
-      fi
+      # No windows-x64-baseline build is published; Windows always takes the regular x64 build.
     fi
 
     target="$os-$arch"
@@ -223,7 +216,9 @@ check_version() {
         banyancode_path=$(which banyancode)
 
         ## Check the installed version
+        # `banyancode --version` prints "banyancode v26.12.1"; compare the bare version.
         installed_version=$(banyancode --version 2>/dev/null || echo "")
+        installed_version=${installed_version##* v}
 
         if [[ "$installed_version" != "$specific_version" ]]; then
             print_message info "${MUTED}Installed version: ${NC}$installed_version."
@@ -287,7 +282,7 @@ download_with_progress() {
     trap "trap - RETURN; rm -f \"$tracefile\"; printf '\033[?25h' >&4; exec 4>&-" RETURN
 
     (
-        curl --trace-ascii "$tracefile" -s -L -o "$output" "$url"
+        curl --trace-ascii "$tracefile" -f -s -L -o "$output" "$url"
     ) &
     local curl_pid=$!
 
@@ -331,7 +326,12 @@ download_and_install() {
 
     if [[ "$os" == "windows" ]] || ! [ -t 2 ] || ! download_with_progress "$url" "$tmp_dir/$filename"; then
         # Fallback to standard curl on Windows, non-TTY environments, or if custom progress fails
-        curl -# -L -o "$tmp_dir/$filename" "$url"
+        # -f: a missing asset must fail here, not hand an HTML error page to tar or unzip.
+        if ! curl -f -# -L -o "$tmp_dir/$filename" "$url"; then
+            print_message error "Download failed: $url"
+            rm -rf "$tmp_dir"
+            exit 1
+        fi
     fi
 
     if [ "$os" = "linux" ]; then
@@ -340,20 +340,20 @@ download_and_install() {
         unzip -q "$tmp_dir/$filename" -d "$tmp_dir"
     fi
 
-    mv "$tmp_dir/banyancode" "$INSTALL_DIR"
-    chmod 755 "${INSTALL_DIR}/banyancode"
+    mv "$tmp_dir/banyancode$exe" "$INSTALL_DIR"
+    chmod 755 "${INSTALL_DIR}/banyancode$exe"
     # The codegraph indexer sidecar ships beside the executable; without it indexing falls back to TypeScript.
-    if [ -f "$tmp_dir/banyan-indexer" ]; then
-        mv "$tmp_dir/banyan-indexer" "$INSTALL_DIR"
-        chmod 755 "${INSTALL_DIR}/banyan-indexer"
+    if [ -f "$tmp_dir/banyan-indexer$exe" ]; then
+        mv "$tmp_dir/banyan-indexer$exe" "$INSTALL_DIR"
+        chmod 755 "${INSTALL_DIR}/banyan-indexer$exe"
     fi
     rm -rf "$tmp_dir"
 }
 
 install_from_binary() {
     print_message info "\n${MUTED}Installing ${NC}banyancode ${MUTED}from: ${NC}$binary_path"
-    cp "$binary_path" "${INSTALL_DIR}/banyancode"
-    chmod 755 "${INSTALL_DIR}/banyancode"
+    cp "$binary_path" "${INSTALL_DIR}/banyancode$exe"
+    chmod 755 "${INSTALL_DIR}/banyancode$exe"
 }
 
 if [ -n "$binary_path" ]; then

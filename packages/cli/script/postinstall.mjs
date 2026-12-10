@@ -28,7 +28,13 @@ const sourceBinary = platform === "windows" ? `${sourceCommand}.exe` : sourceCom
 // TypeScript parsers when it is missing, so this copy is best-effort: an older
 // platform package without the sidecar still installs a working CLI.
 const sidecarName = platform === "windows" ? "banyan-indexer.exe" : "banyan-indexer"
-const targetBinary = path.resolve(directory, packageJson.bin[command])
+// A bin entry without .exe is a Node launcher (bin/banyancode): npm's Windows shim runs it through node,
+// so the executable goes beside it there; on POSIX the binary replaces the launcher for a direct exec.
+const binEntry = packageJson.bin[command]
+const targetBinary = path.resolve(
+  directory,
+  platform === "windows" && !binEntry.endsWith(".exe") ? `${binEntry}.exe` : binEntry,
+)
 const targetSidecar = path.join(path.dirname(targetBinary), sidecarName)
 const dependencies = packageJson.optionalDependencies ?? {}
 
@@ -138,7 +144,7 @@ export function packageNames() {
  * writes nothing: it only resolves an already installed package, so the npm
  * launcher can use it without write access to a root-owned prefix.
  */
-function resolveInstalledBinary() {
+export function resolveInstalledBinary() {
   const names = packageNames()
   const reasons = []
   for (const name of names) {
@@ -258,8 +264,9 @@ function invokedDirectly() {
   }
 }
 
-// `--print-binary` is the no-write mode the packaged launcher uses when npm,
-// Bun or pnpm skipped this script: print the platform binary's path and stop.
+// `--print-binary` prints the platform binary's path without writing anything,
+// the same resolution the packaged launcher (launcher.cjs) imports when npm,
+// Bun or pnpm skipped this script.
 if (invokedDirectly()) {
   try {
     if (process.argv.includes("--print-binary")) console.log(resolveInstalledBinary())
