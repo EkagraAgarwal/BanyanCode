@@ -160,6 +160,21 @@ describe("resolveConfig", () => {
     expect(resolveConfig({ ...base, configPath: file, permission: "edits" }).autonomy.default).toBe("observe")
   })
 
+  test("the task cap can exceed the old ceiling or be unlimited", () => {
+    const root = temp()
+    const file = path.join(root, "banyancode.json")
+    writeFileSync(file, JSON.stringify({ banyancode_mcp_server: { max_concurrent_tasks: 64 } }))
+    expect(resolveConfig({ cwd: root, env: {} }).maxConcurrentTasks).toBe(64)
+    writeFileSync(file, JSON.stringify({ banyancode_mcp_server: { max_concurrent_tasks: "unlimited" } }))
+    expect(resolveConfig({ cwd: root, env: {} }).maxConcurrentTasks).toBe(Number.POSITIVE_INFINITY)
+    expect(resolveConfig({ cwd: root, env: { BANYANCODE_MCP_MAX_TASKS: "8" } }).maxConcurrentTasks).toBe(8)
+    writeFileSync(file, "{}")
+    expect(resolveConfig({ cwd: root, env: { BANYANCODE_MCP_MAX_TASKS: "Unlimited" } }).maxConcurrentTasks).toBe(
+      Number.POSITIVE_INFINITY,
+    )
+    expect(resolveConfig({ cwd: root, env: { BANYANCODE_MCP_MAX_TASKS: "zero" } }).maxConcurrentTasks).toBe(4)
+  })
+
   test("unparseable files degrade to defaults", () => {
     const root = temp()
     writeFileSync(path.join(root, "banyancode.json"), "{ this is not json")

@@ -122,7 +122,7 @@ Options:
   --no-start           never spawn the background service
   --allow-yolo         permit the yolo autonomy profile (stored config cannot)
   --permission <p>     reject | edits | yolo (overrides stored permission)
-  --max-tasks <n>      max concurrent delegated tasks (1-32)
+  --max-tasks <n>      max concurrent delegated tasks (default 4; a number or "unlimited")
   --tools <groups>     comma-separated tool groups (default: all; "task", "code")
   --http               Streamable HTTP instead of stdio
   --port <n>           HTTP port (default: ephemeral)
@@ -156,11 +156,9 @@ const toolGroups = (parsed: Parsed): string[] | undefined => {
 const maxTasksFlag = (parsed: Parsed): number | undefined => {
   const raw = flagString(parsed, "max-tasks")
   if (raw === undefined) return undefined
-  const value = Number(raw)
-  if (!Number.isInteger(value) || value < 1 || value > 32) {
-    throw new McpConfig.InvalidConfigError(
-      `--max-tasks must be an integer between 1 and 32, got "${raw}"`,
-    )
+  const value = McpConfig.parseMaxTasks(raw)
+  if (value === undefined) {
+    throw new McpConfig.InvalidConfigError(`--max-tasks must be a positive integer or "unlimited", got "${raw}"`)
   }
   return value
 }
@@ -265,7 +263,8 @@ async function doctor(parsed: Parsed, io: MainIO): Promise<number> {
     cwd,
     config_path: config?.configPath ?? null,
     permission: config?.permission ?? null,
-    max_concurrent_tasks: config?.maxConcurrentTasks ?? null,
+    max_concurrent_tasks:
+      config === undefined ? null : config.maxConcurrentTasks === Number.POSITIVE_INFINITY ? "unlimited" : config.maxConcurrentTasks,
     tool_groups: config?.toolGroups ?? null,
     autonomy: config === undefined ? null : listProfiles(config.autonomy).map((profile) => profile.name),
     service_file: serviceFile,

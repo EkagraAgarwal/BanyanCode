@@ -101,7 +101,9 @@ export const McpServer = Schema.Struct({
   default_agent: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
   default_model: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
   permission: Schema.optional(McpServerPermission),
-  max_concurrent_tasks: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32 }))),
+  max_concurrent_tasks: Schema.optional(
+    Schema.Union([Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)), Schema.Literal("unlimited")]),
+  ),
   task_budget_usd: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 }))),
   result_max_tokens: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 32000 }))),
   needs_input_timeout_seconds: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 60, maximum: 86400 }))),

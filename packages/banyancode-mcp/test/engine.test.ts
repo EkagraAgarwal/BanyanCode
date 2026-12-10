@@ -106,6 +106,15 @@ describe("TaskEngine start", () => {
     h.close()
   })
 
+  test("an unlimited max_concurrent_tasks never queues", async () => {
+    const h = harness({ config: { maxConcurrentTasks: Number.POSITIVE_INFINITY } })
+    const tasks = await Promise.all(Array.from({ length: 10 }, (_, index) => h.engine.start({ prompt: `task ${index}` })))
+    expect(tasks.map((task) => task.status)).toEqual(Array(10).fill("running"))
+    expect(h.port.calls.prompt).toHaveLength(10)
+    await Promise.all(tasks.map((task) => h.engine.cancel(task.handle)))
+    h.close()
+  })
+
   test("a second write-capable shared task is refused", async () => {
     const h = harness({ config: { permission: "edits", maxConcurrentTasks: 4 } })
     const first = await h.engine.start({ prompt: "one", autonomy: "trusted" })

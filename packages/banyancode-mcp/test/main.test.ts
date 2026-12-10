@@ -118,13 +118,17 @@ describe("argument validation", () => {
     expect(err.join("\n")).toContain("task, code")
   })
 
-  test("--max-tasks outside 1-32 is rejected", async () => {
+  test("--max-tasks takes a positive integer or unlimited", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "banyancode-mcp-max-"))
-    for (const value of ["99", "0", "abc"]) {
+    for (const value of ["0", "-1", "1.5", "abc"]) {
       const err: string[] = []
       const code = await main(["profiles", "--cwd", directory, "--max-tasks", value], io([], err))
       expect(code).toBe(2)
-      expect(err.join("\n")).toContain("between 1 and 32")
+      expect(err.join("\n")).toContain('a positive integer or "unlimited"')
+    }
+    for (const value of ["99", "unlimited"]) {
+      const err: string[] = []
+      expect(await main(["profiles", "--cwd", directory, "--max-tasks", value], io([], err))).toBe(0)
     }
   })
 })
