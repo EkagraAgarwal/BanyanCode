@@ -39,9 +39,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | Path | Category | Why | Upstream PR |
 | --- | --- | --- | --- |
 | `.github/workflows/*` | ci | upstream workflows removed; BanyanCode CI replaces them | — |
-| `packages/core/src/plugin/provider/chatgpt.ts` | fix | backport GPT-6.2 ChatGPT model availability; read the Sign in with ChatGPT list from models.dev ([#65579](https://github.com/anomalyco/opencode/pull/65579)); ask to reconnect when the refresh token is rejected | [#64508](https://github.com/anomalyco/opencode/pull/64508), [#65289](https://github.com/anomalyco/opencode/pull/65289) |
+| `packages/core/src/plugin/provider/chatgpt.ts` | fix | backport GPT-6.2 ChatGPT model availability; read the Sign in with ChatGPT list from models.dev ([#65579](https://github.com/anomalyco/opencode/pull/65579)); ask to reconnect when the refresh token is rejected; the fallback list adds gpt-6.3-astra for a cold cache | [#64508](https://github.com/anomalyco/opencode/pull/64508), [#65289](https://github.com/anomalyco/opencode/pull/65289) |
 | `packages/core/src/models-dev.ts` | fix | backport: request the hidden openai-codex/openai-chatgpt plan lists and attach them to the openai snapshot | [#65579](https://github.com/anomalyco/opencode/pull/65579) |
-| `packages/core/src/models-dev/snapshot.txt` | fix | regenerated with the ChatGPT plan lists (adds gpt-6.3-astra) | [#65579](https://github.com/anomalyco/opencode/pull/65579) |
 | `packages/core/src/plugin/provider/openai-subscription-models.ts` | fix | backport, adapted: reads `modelsDev.get()` without the upstream recommended-API flag and config refresh, which this fork lacks | [#65579](https://github.com/anomalyco/opencode/pull/65579) |
 | `packages/core/src/plugin/provider/openai.ts` | fix | backport: the Codex sign-in uses the models.dev plan list | [#65579](https://github.com/anomalyco/opencode/pull/65579) |
 | `packages/core/test/models.test.ts` | fix | backport: catalog URL now includes the plan lists | [#65579](https://github.com/anomalyco/opencode/pull/65579) |
