@@ -1,10 +1,9 @@
-**`banyan_checkup` fixes for MCP clients.**
-- **Real tool names.** Progress digests listed every tool call as `unknown`. They now show the real names, such as `read`, `edit` and `shell`. Edits are counted again under `files`, which also stayed empty because of this.
-- **Bounded output.** A checkup without `task_ids` returned every BanyanCode task on the machine, including finished tasks from other sessions. On a busy machine that came to 92 tasks and about 246 KB, more than Claude Code accepts from a tool. It now returns running tasks, plus tasks that finished within the last hour, each once. Pass a handle in `task_ids`, or call `banyan_task_result`, to read any older task.
+**GPT-6.3 Astra with Sign in with ChatGPT.** `openai/gpt-6.3-astra` is now available when you sign in to OpenAI with ChatGPT. The list of models a ChatGPT plan can use now comes from models.dev, so later OpenAI models appear without a BanyanCode release. Until the first catalog download after you start BanyanCode, a built-in list is used, and it includes GPT-6.3 Astra.
 
-Restart MCP clients after upgrading so they start the new server.
+**Clearer ChatGPT sign-in errors.** When OpenAI rejects your saved ChatGPT sign-in, BanyanCode now asks you to connect again instead of failing with `Request failed: 400`. Run `banyancode auth login openai` to reconnect.
 
 **Known limits:**
+- Reasoning token counts show as 0 for models used through Sign in with ChatGPT.
 - Model access depends on your provider account and plan.
 - Windows release binaries may be unsigned.
 - Close BanyanCode before upgrading so an older background service does not keep serving requests.
