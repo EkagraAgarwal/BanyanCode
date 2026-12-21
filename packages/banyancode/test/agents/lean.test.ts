@@ -243,9 +243,8 @@ describe("lean context", () => {
       expect(event.tools).toEqual(slimTools(tools()))
       // Nothing from the orchestration or repository-intelligence blocks leaks in.
       const text = event.system.map((part) => part.text).join("\n")
-      expect(text).not.toContain("BanyanCode orchestration")
-      expect(text).not.toContain("Repository intelligence is the canonical interface")
-      expect(text).not.toContain("## BanyanCode tool guide")
+      expect(text).not.toContain("## Working with subagents")
+      expect(text).not.toContain("## Code graph")
     }
   })
 

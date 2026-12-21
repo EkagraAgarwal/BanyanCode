@@ -11,7 +11,7 @@ import { NAME_COMPILE, NAME_LINT, NAME_TEST, NAME_TYPECHECK } from "../../src/ve
  * Guards the v1 lesson that a `"*": deny` base silently locks out tools added
  * later: every BanyanCode tool id a workstream registers must be explicitly
  * reachable (last matching rule = allow) by the agents that are expected to
- * use it. Adding a tool without a permission row fails here.
+ * use it. Adding a tool without deciding who may use it fails here.
  */
 
 /** Same matcher as `packages/core/src/util/wildcard.ts` (package cannot import core). */
@@ -61,7 +61,7 @@ describe("registered Banyan tools are reachable", () => {
     expect(registeredToolIds).toContain("shared_memory")
   })
 
-  for (const id of ["build", "orchestrator", "coder"] as const) {
+  for (const id of ["build", "orchestrator"] as const) {
     test(`${id} can call every registered Banyan tool`, () => {
       const spec = agent(id)
       const unreachable = registeredToolIds.filter((tool) => !reachable(spec.permissions, tool))
@@ -69,10 +69,16 @@ describe("registered Banyan tools are reachable", () => {
     })
   }
 
-  test("researcher explicitly allows every registered Banyan tool", () => {
-    const spec = agent("researcher")
+  test("coder reaches every tool except the ones that steer other agents", () => {
+    const spec = agent("coder")
     const unreachable = registeredToolIds.filter((tool) => !reachable(spec.permissions, tool))
-    expect(unreachable).toEqual([])
+    expect(unreachable).toEqual([...MESH_TOOL_NAMES].sort())
+  })
+
+  test("researcher reads code and shares notes, and cannot rename, build or steer agents", () => {
+    const spec = agent("researcher")
+    const reached = registeredToolIds.filter((tool) => reachable(spec.permissions, tool))
+    expect(reached).toEqual(["code_find", "repo", SHARED_MEMORY_TOOL])
   })
 
   // Read-only recon agents get only the code-reading tools: every extra tool
@@ -86,9 +92,9 @@ describe("registered Banyan tools are reachable", () => {
     })
   }
 
-  test("reviewer allows the read-only tools and denies mesh writes", () => {
+  test("reviewer reads code and checks impact, and cannot act", () => {
     const spec = agent("reviewer")
-    const unreachable = registeredToolIds.filter((tool) => !reachable(spec.permissions, tool))
-    expect(unreachable).toEqual([...MESH_TOOL_NAMES, SHARED_MEMORY_TOOL].sort())
+    const reached = registeredToolIds.filter((tool) => reachable(spec.permissions, tool))
+    expect(reached).toEqual(["change_check", "code_find", "codegraph", "repo"])
   })
 })

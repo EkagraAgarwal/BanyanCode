@@ -140,21 +140,19 @@ it.live(
         system: [],
         messages: [],
         options: {},
-        tools: {},
+        tools: { subagent: { description: "Start a subagent", input: { type: "object" } } },
       })
       const texts = policy.system.map((part: { text: string }) => part.text)
-      expect(texts.some((text: string) => text.includes("Repository intelligence is the canonical interface"))).toBe(
-        true,
-      )
-      expect(texts.some((text: string) => text.includes("BanyanCode orchestration"))).toBe(true)
+      expect(texts.some((text: string) => text.includes("## Code graph"))).toBe(true)
+      expect(texts.some((text: string) => text.includes("## Working with subagents"))).toBe(true)
       // Live graph changes must not rewrite the system prefix before conversation history.
       const graph = policy.system.find((part: { text: string }) => part.text.startsWith("Graph state:"))
       expect(graph).toBeUndefined()
       const stable = policy.system.find((part: { text: string }) =>
-        part.text.includes("Repository intelligence is the canonical interface"),
+        part.text.includes("## Code graph"),
       )
       expect(stable?.text).not.toContain("Graph state:")
-      expect(stable?.text).toContain("inspect live graph status")
+      expect(stable?.text).toContain("codegraph")
 
       // ── storage ──────────────────────────────────────────────────────────
       const status = yield* rpc.call("banyancode", "status", {})
