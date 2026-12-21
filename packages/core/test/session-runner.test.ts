@@ -5305,6 +5305,40 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("cuts a failed tool's message to the tool output limits", function* (s) {
+    const registry = yield* Tool.Service
+    const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
+    yield* transformTools(
+      registry,
+      {
+        failing: {
+          name: "failing",
+          description: "Fail with a long message",
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          execute: () => Effect.fail(new Tool.Error({ message: lines.join("\n") })),
+        },
+      },
+      { codemode: false },
+    )
+    yield* s.admit("Run failing tool")
+    yield* s.llm.push(TestLLM.toolCall("call-failing", "failing", {}), TestLLM.stop())
+
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(2)
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Run failing tool"),
+      Expected.assistant({}, [
+        Expected.failedTool(
+          { id: "call-failing" },
+          { error: { message: expect.stringContaining("\nline 2000\n[showing lines 1-2000 of 2400;") } },
+        ),
+      ]),
+      { type: "assistant", finish: "stop" },
+    ])
+  })
+
   scenario("interrupts runner continuation on a decline after settling an ordinary tool error", function* (s) {
     const registry = yield* Tool.Service
     yield* transformTools(

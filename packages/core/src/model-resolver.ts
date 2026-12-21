@@ -254,7 +254,10 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
           ...runtime.defaults,
           http: mergeHttpOptions(
             runtime.defaults?.http,
-            new HttpOptions({ ...Provider.timeouts(configured), encoding: Provider.encoding(configured) }),
+            new HttpOptions({
+              ...Provider.timeouts(configured, resolved.family),
+              encoding: Provider.encoding(configured),
+            }),
           ),
         },
       })

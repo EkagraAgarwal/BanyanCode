@@ -1974,6 +1974,7 @@ describe("Bedrock Converse route", () => {
         ai.request({
           id: "req_image_bytes",
           model,
+          cache: "none",
           messages: [
             Message.user([{ type: "media", media: Media.bytes(new Uint8Array([1, 2, 3, 4, 5]), "image/png") }]),
           ],

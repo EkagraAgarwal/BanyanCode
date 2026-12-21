@@ -2555,4 +2555,28 @@ describe("Anthropic Messages route", () => {
       expect(body.messages[0]?.content[0]?.cache_control).toBeUndefined()
     }),
   )
+
+  it.effect("keeps a cache marker placed on an assistant tool call", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          cache: { tools: false, system: false, messages: "latest-assistant" },
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+          messages: [
+            Message.user("Question"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+        }),
+      )
+      expect(prepared.body).toMatchObject({
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [{ type: "tool_use", cache_control: { type: "ephemeral" } }] },
+          { role: "user" },
+        ],
+      })
+    }),
+  )
 })
