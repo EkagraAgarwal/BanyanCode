@@ -24,11 +24,12 @@ Clearing events account for 71% of the uncached tokens on DeepSeek V4.1 Flash (2
 | 8/8/60K (26.12.4 default) | $8.29 | 45.0M | 41K | 1,737 | 433 |
 | 8/48/200K | $7.31 | 33.3M | 59K | 165 | 89 |
 | size gated: trigger 300K, clear at least 150K | $7.44 | 33.7M | 61K | 161 | 131 |
+| size gated: trigger 240K, clear at least 120K (chosen) | $7.50 | 35.1M | 57K | 243 | 166 |
 
 ### Codegraph
 
 - 1,946 of 1,946 indexed files were fresh, yet the status said "stale, 9 days old, consider rebuilding". Staleness was the age of the last full build and ignored the watcher's incremental updates. It also turned off grep/glob routing.
-- File-level callers of uniquely named exported functions, counting `calls`, `references` and `tested_by` edges: recall BEFORE_ALL (source files BEFORE_SRC, test files BEFORE_TEST).
+- File-level callers of uniquely named exported functions, counting `calls`, `references` and `tested_by` edges: recall 0.662 (source files 0.699, test files 0.603).
 - Causes, all in `rebuildDerivedGraph` rather than the Rust extractor: calls outside any extracted symbol have no owner (module level, `test(...)` callbacks), workspace-package imports (`@opencode/core/x`) are never resolved, and barrel re-exports are not followed.
 - In 475 sessions the coder made 7 direct `repo` calls against 5,948 reads. Inside Code Mode `repo` was used 139 times.
 
@@ -39,3 +40,50 @@ Estimated tokens for the first request: coder 13.2K system plus 3.6K tools, buil
 ### MCP server
 
 `banyan_task_list` returned every task ever run (about 40 KB). Cost showed as 0 after a restart. Code tools returned hashes and raw code. Nothing told the lead how to choose a model or write a task packet.
+
+### Defects found on the way
+
+- Finished MCP tasks could have their worktree removed with uncommitted edits still in it.
+- In a linked worktree, `glob`, `grep` and `read` were answered from the main checkout's index, so a worker received paths into the user's own tree.
+- Verification results were cached for an hour without looking at the source, so a check after an edit could repeat the old pass.
+
+## After
+
+Changes: one short, role-specific prompt per agent; clearing gated on how much it frees; short task receipts over MCP with the report, diff and transcript on request; `banyan_models` and rejection of unknown models; module-level, workspace-package and barrel call edges; upstream fixes (see `../v2-patches.md`); and fixes for the three defects above.
+
+### Prompt size, estimated tokens for the first request
+
+| agent | before | after |
+| --- | --- | --- |
+| coder | 16,867 | 12,955 |
+| build | 16,741 | 14,090 |
+| orchestrator | 18,457 | 14,072 |
+| explore | 10,295 | 7,485 |
+| scout | 9,972 | 7,154 |
+| reviewer | 14,983 | 8,098 |
+| researcher | 14,995 | 11,877 |
+
+### Codegraph callers
+
+| | before | after |
+| --- | --- | --- |
+| recall, all | 0.662 | 0.906 |
+| recall, source files | 0.699 | 0.870 |
+| recall, test files | 0.603 | 0.964 |
+| precision | 0.951 | 0.941 |
+| functions with no caller found | 63 of 352 | 16 of 358 |
+
+### Side by side, 26.12.4 against this branch
+
+Ten fixture tasks, three runs each, run at the same time. Both versions passed all of their runs (120 of 120).
+
+| | median steps | fresh input tokens | cache reads | median seconds |
+| --- | --- | --- | --- | --- |
+| DeepSeek V4.1 Flash, coder | 6 to 5 | 551,712 to 348,796 (-37%) | 3,053,679 to 1,474,202 | 34 to 32 |
+| Muse Ember 1.1, build | 9 to 7 | 666,773 to 292,075 (-56%) | 6,010,092 to 2,833,816 | 36 to 32 |
+
+These tasks are small and use one agent. They do not exercise orchestration or clearing, and every run passed on both sides, so they show lower cost at equal results, not better results. The clearing numbers come from replaying old sessions, not from new ones. The side-by-side ran before the worktree and verification fixes.
+
+### MCP results
+
+A live run (DeepSeek worker in a new worktree) returned a 629-character result and checkups of about 400 to 600 characters. Every path the worker saw was in its worktree and the main checkout was unchanged.
