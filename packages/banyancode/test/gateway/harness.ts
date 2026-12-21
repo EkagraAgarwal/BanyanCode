@@ -22,6 +22,8 @@ export interface HarnessOptions {
   }) => Effect.Effect<{ readonly snapshots: ReadonlyArray<unknown> }, unknown>
   /** The agent's permission rules, as the host resolves them for a request. */
   readonly permissions?: Permission.Ruleset
+  /** Main checkout, when `directory` is a linked worktree of it. */
+  readonly canonical?: string
 }
 
 export interface Harness {
@@ -53,7 +55,7 @@ export const makeContext = (directory: string, options: HarnessOptions = {}): Ha
   const ctx = {
     location: {
       directory,
-      project: { directory, canonical: directory },
+      project: { directory, canonical: options.canonical ?? directory },
     },
     agent: {
       get: (input: { readonly agentID: string }) =>

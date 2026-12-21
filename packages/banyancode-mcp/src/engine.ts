@@ -252,6 +252,8 @@ const LOCAL_KEY = "banyan_local_provider"
 const DEFAULT_SWEEP_INTERVAL_MS = 7_500
 const MIN_SWEEP_INTERVAL_MS = 1_000
 const DEFAULT_EVENT_QUEUE_BOUND = 1024
+const MODEL_LOAD_RETRIES = 8
+const MODEL_LOAD_DELAY_MS = 250
 const REHYDRATE_LIST_LIMIT = 200
 const REHYDRATE_CACHE_MS = 10_000
 // A default checkup reports a finished task once, and only if it finished this
@@ -1273,13 +1275,21 @@ export class TaskEngine {
     }
   }
 
+  /** A server that has just started answers with an empty catalog until its providers load. */
+  private async loadedModels(retries = MODEL_LOAD_RETRIES): Promise<PortModel[]> {
+    const models = await this.availableModels()
+    if (models.length > 0 || retries === 0) return models
+    await Bun.sleep(MODEL_LOAD_DELAY_MS)
+    return this.loadedModels(retries - 1)
+  }
+
   async searchModels(input: { query?: string; limit?: number }): Promise<ModelSearchResult> {
     const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 20) || 20))
     const words = (input.query ?? "")
       .toLowerCase()
       .split(/\s+/)
       .filter((word) => word !== "")
-    const all = await this.availableModels()
+    const all = await this.loadedModels()
     const filtered =
       words.length === 0
         ? all

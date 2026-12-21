@@ -1,3 +1,4 @@
+import { Checkout } from "../checkout.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Tool } from "@opencode/schema/tool"
 import { Cause, Effect, Ref, Schema, type Scope } from "effect"
@@ -42,7 +43,7 @@ interface SessionGuardState {
  */
 export const register = (ctx: Context, deps: GuardDeps): Effect.Effect<void, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const root = ctx.location.project.canonical || ctx.location.project.directory
+    const root = Checkout.root(ctx.location)
     const locationDirectory = ctx.location.directory
     const reportDir = path.join(path.dirname(deps.storage.path), "guard")
     const sessions = pluginSessionPort(ctx.session)

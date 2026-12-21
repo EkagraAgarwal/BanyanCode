@@ -69,7 +69,8 @@ A worker's "done" is a claim, but checking it should not cost you its whole tran
 
 1. `banyan_task_result` returns a receipt: status, a few-sentence summary, changed files with line
    counts, and the worktree. For most tasks that is enough to know what happened.
-2. Run the check yourself, for example with `banyan_verify`.
+2. Run the check yourself, for example `banyan_verify` with `directory` set to that worktree. Without
+   `directory` it checks your own checkout, not the task's.
 3. Look closer only where it matters: `git diff` on the files that carry risk, `detail: "report"` for
    the worker's full final message, `"diff"` for every patch, `"transcript"` when you need to know why.
 

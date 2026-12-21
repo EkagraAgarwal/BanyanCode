@@ -1,7 +1,10 @@
+import { realpathSync } from "node:fs"
+import { mkdir, rm } from "node:fs/promises"
+import path, { join } from "node:path"
+import { Checkout } from "../../src/checkout.js"
 import { describe, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Tool } from "@opencode/schema/tool"
-import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { Effect } from "effect"
 import { register as registerIntel } from "../../src/intel/index.js"
@@ -26,7 +29,7 @@ interface RegisteredRpc {
   readonly handlers: Readonly<Record<string, unknown>>
 }
 
-const makeContext = (directory: string = process.cwd()) => {
+const makeContext = (directory: string = process.cwd(), canonical: string = directory) => {
   const tools: Tool.Info[] = []
   const rpc: RegisteredRpc[] = []
   const namespaces: string[] = []
@@ -35,7 +38,7 @@ const makeContext = (directory: string = process.cwd()) => {
     app: { name: "banyancode", version: "26.10.9", channel: "dev" },
     location: {
       directory,
-      project: { id: "project-1", directory, canonical: directory },
+      project: { id: "project-1", directory, canonical },
     },
     permission: { assert: () => Effect.void },
     tool: {
@@ -140,6 +143,42 @@ describe("workstream 3c registration", () => {
     expect(harness.rpc.length).toBe(1)
     expect(harness.rpc[0]?.definition.id).toBe("banyancode.verify")
     expect(Object.keys(harness.rpc[0]?.definition.methods).sort()).toEqual(["lint", "test", "typecheck"])
+  })
+
+  test("in a linked worktree, index paths point at the worktree and verification runs there", async () => {
+    const root = path.join(tmpdir(), `banyan-worktree-${crypto.randomUUID()}`)
+    const main = path.join(root, "main")
+    const checkout = path.join(root, "checkout")
+    await Promise.all([main, checkout].map((directory) => mkdir(directory, { recursive: true })))
+    try {
+      const slashed = (directory: string) => realpathSync.native(directory).replaceAll("\\", "/")
+      const file = {
+        id: "f1",
+        path: `${slashed(main)}/src/a.ts`,
+        language: "typescript",
+        contentHash: "h",
+        sizeBytes: 1,
+        mtimeMs: 1,
+        indexedAt: 1,
+      }
+      const harness = makeContext(checkout, main)
+      const port = makeFixture({ files: [file], nodes: [], edges: [] }).port
+      await Effect.runPromise(Effect.scoped(registerIntel(harness.ctx, { storage, config, codegraph: port })))
+      const repo = harness.tools.find((tool) => tool.name === "repo")!
+      const result = await Effect.runPromise(
+        repo.execute({ op: "files", pattern: "**/a.ts" } as never, { sessionID: "s", agent: "coder" } as never),
+      )
+      expect(JSON.stringify(result)).not.toContain(slashed(main))
+      expect(JSON.stringify(result)).toContain(`${slashed(checkout)}/src/a.ts`)
+      expect(result.content as string).toContain("built from the main checkout")
+
+      await Bun.write(path.join(checkout, "package.json"), JSON.stringify({ scripts: { typecheck: "echo in-worktree" } }))
+      const verify = makeContext(checkout, main)
+      await Effect.runPromise(Effect.scoped(registerVerify(verify.ctx, { storage, config, codegraph: port })))
+      expect(Checkout.root(verify.ctx.location)).toBe(checkout)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   test("verify tool rejects a path that escapes the project root before spawning", async () => {

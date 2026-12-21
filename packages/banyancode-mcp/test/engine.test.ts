@@ -1111,6 +1111,15 @@ describe("TaskEngine model checks", () => {
     h.close()
   })
 
+  test("searchModels waits for a server that is still loading its models", async () => {
+    const h = harness()
+    const pending = h.engine.searchModels({ query: "sonnet" })
+    seedModels(h)
+    expect((await pending).total).toBe(1)
+    expect(h.port.calls.listModels.length).toBeGreaterThan(1)
+    h.close()
+  })
+
   test("searchModels matches query words in any order, case-insensitively, and bounds the result", async () => {
     const h = harness()
     seedModels(h)

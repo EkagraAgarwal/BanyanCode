@@ -1,3 +1,4 @@
+import { Checkout } from "../checkout.js"
 import { Effect, type Scope } from "effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Interface as ConfigInterface } from "../config/service.js"
@@ -25,7 +26,7 @@ export interface LspDeps {
 export const register = (ctx: Context, deps: LspDeps): Effect.Effect<void, never, Scope.Scope> =>
   Effect.gen(function* () {
     const directory = ctx.location.directory
-    const worktree = ctx.location.project.canonical || ctx.location.project.directory || directory
+    const worktree = Checkout.root(ctx.location) || directory
     const instance = { directory, worktree }
 
     const resolve = async () => {

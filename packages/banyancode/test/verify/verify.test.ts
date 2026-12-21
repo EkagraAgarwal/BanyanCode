@@ -94,6 +94,17 @@ const withProject = async (
   await fn(root)
 }
 
+const commitAll = async (root: string) => {
+  await writeFile(join(root, ".gitignore"), ".banyancode-db/\n", "utf8")
+  for (const args of [
+    ["init", "-q"],
+    ["add", "-A"],
+    ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "base"],
+  ]) {
+    expect(await Bun.spawn(["git", ...args], { cwd: root, stdout: "ignore", stderr: "ignore" }).exited).toBe(0)
+  }
+}
+
 interface RunRow {
   readonly kind: string
   readonly target: string
@@ -125,6 +136,7 @@ const openDeps = (root: string) =>
 describe("verify service", () => {
   test("typecheck runs the project script and caches the run for one hour", async () => {
     await withProject(async (root) => {
+      await commitAll(root)
       const outcome = await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
@@ -152,6 +164,33 @@ describe("verify service", () => {
       expect(outcome.rows[0]?.duration_ms).not.toBeNull()
       expect(outcome.rows[0]?.cache_key?.length).toBe(16)
       expect(JSON.parse(outcome.rows[0]?.summary ?? "{}")).toEqual({})
+    })
+  })
+
+  test("an edit or a new file runs the check again instead of answering from the cache", async () => {
+    await withProject(async (root) => {
+      await commitAll(root)
+      const outcome = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const { verifier } = yield* openDeps(root)
+            const check = verifier.test({ path: "src/sum.test.ts", projectRoot: root })
+            const first = yield* check
+            const repeat = yield* check
+            yield* Effect.promise(() => writeFile(join(root, "src", "sum.ts"), "export const sum = () => 0\n", "utf8"))
+            const edited = yield* check
+            yield* Effect.promise(() => writeFile(join(root, "src", "new.ts"), "export const added = 1\n", "utf8"))
+            const added = yield* check
+            return [first, repeat, edited, added].map((run) => [run.status, run.cacheHit])
+          }),
+        ),
+      )
+      expect(outcome).toEqual([
+        ["passed", false],
+        ["passed", true],
+        ["failed", false],
+        ["failed", false],
+      ])
     })
   })
 
