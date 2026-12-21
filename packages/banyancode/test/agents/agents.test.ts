@@ -147,13 +147,12 @@ describe("banyancode agents", () => {
 
   test("loads the ported prompts and renders the subagent cap", () => {
     const { agents } = materialize(state({}, { banyancode_max_subagents: 7 }))
-    expect(agents.get("orchestrator")?.system).toContain("orchestrator agent for the BanyanCode mesh")
-    expect(agents.get("orchestrator")?.system).toContain("Fan-out cap is 7")
-    expect(agents.get("orchestrator")?.system).toContain("Parallelism and tool calls")
-    expect(agents.get("coder")?.system).toContain("focused executor")
-    expect(agents.get("scout")?.system).toContain("fan-out cap 7")
-    expect(agents.get("explore")?.system).toContain("reconnaissance specialist")
-    expect(agents.get("researcher")?.system).toContain("Use the `websearch` tool first")
+    expect(agents.get("orchestrator")?.system).toContain("You are the BanyanCode orchestrator")
+    expect(agents.get("orchestrator")?.system).toContain("Up to 7 subagents can run at once")
+    expect(agents.get("coder")?.system).toContain("Do not weaken, skip or special-case")
+    expect(agents.get("scout")?.system).toContain("one fast, read-only lookup")
+    expect(agents.get("explore")?.system).toContain("You read; you never change anything")
+    expect(agents.get("researcher")?.system).toContain("Search with the `websearch` tool")
     expect(agents.get("reviewer")?.system).toContain("VERDICT: pass")
     // v1 parity: build/plan keep the provider prompt.
     expect(agents.get("build")?.system).toBeUndefined()
@@ -163,6 +162,7 @@ describe("banyancode agents", () => {
       expect(agent.system ?? "").not.toContain("v2")
       expect(agent.system ?? "").not.toContain("v1")
       expect(agent.system ?? "").not.toContain("bash")
+      expect(agent.system ?? "").not.toMatch(/\{\{\w+\}\}|\b(MUST|ALWAYS|NEVER)\b/)
     }
   })
 
@@ -200,7 +200,11 @@ describe("banyancode agents", () => {
     expect(lastEffect(agents.get("scout")!.permissions, "webfetch")).toBe("deny")
     expect(lastEffect(agents.get("reviewer")!.permissions, "question")).toBe("deny")
     expect(lastEffect(agents.get("reviewer")!.permissions, "websearch")).toBe("deny")
-    // The reviewer prompt forbids mesh writes; the permission layer must agree.
+    // Read-only is enforced here, not only asked for in the prompt.
+    for (const id of ["reviewer", "researcher"]) {
+      for (const action of ["safe_rename", "banyan_test", "banyan_typecheck", "mesh_control"])
+        expect(lastEffect(agents.get(id)!.permissions, action)).toBe("deny")
+    }
     for (const action of ["shared_memory", "mesh_control", "mesh_subscribe", "subagent_message"]) {
       expect(lastEffect(agents.get("reviewer")!.permissions, action)).toBe("deny")
     }
@@ -216,15 +220,14 @@ describe("banyancode agents", () => {
     expect(lastEffect(rules, "subagent", "coder")).toBe("deny")
   })
 
-  test("coder executes and may only delegate recon to explore/researcher", () => {
+  test("coder executes and does not delegate", () => {
     const { agents } = materialize(state())
     const rules = agents.get("coder")!.permissions
     expect(lastEffect(rules, "edit", "src/a.ts")).toBe("allow")
     expect(lastEffect(rules, "shell")).toBe("allow")
     expect(lastEffect(rules, "question")).toBe("allow")
-    expect(lastEffect(rules, "subagent", "explore")).toBe("allow")
-    expect(lastEffect(rules, "subagent", "researcher")).toBe("allow")
-    expect(lastEffect(rules, "subagent", "reviewer")).toBe("deny")
+    for (const child of ["explore", "researcher", "reviewer"])
+      expect(lastEffect(rules, "subagent", child)).toBe("deny")
     expect(lastEffect(rules, "read", ".env")).toBe("ask")
   })
 

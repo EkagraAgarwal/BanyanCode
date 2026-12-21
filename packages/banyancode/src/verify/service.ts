@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import path from "node:path"
 import { Effect, Semaphore } from "effect"
+import { git } from "../guard/git.js"
 import type { Interface as ConfigInterface } from "../config/service.js"
 import type { Interface as StorageInterface } from "../storage/service.js"
 import type {
@@ -26,7 +27,8 @@ import type {
  *      otherwise Bun/pnpm/yarn/npm detection + package.json scripts),
  *   2. spawn a real process with a timeout and a 64 KB output cap,
  *   3. persist the structured result in `verification_runs` and serve a
- *      one-hour cache hit for the same (kind, target, command, config hash).
+ *      one-hour cache hit for the same (kind, target, command, config hash) on
+ *      unchanged source; outside git nothing is cached.
  *
  * Concurrency is bounded by one semaphore across every kind so an agent firing
  * typecheck + test + lint concurrently can't saturate the host.
@@ -75,6 +77,36 @@ const truncateTail = (raw: string, byteLimit: number): string => {
 }
 
 const safeHash = (value: string): string => createHash("sha256").update(value).digest("hex").slice(0, 16)
+
+/**
+ * Identifies the source a run checked: HEAD, tracked changes, and the size and
+ * mtime of untracked files. Undefined when git cannot say, and then the run is
+ * not cached, because an old pass must never answer for edited code.
+ */
+const sourceFingerprint = (projectRoot: string): Effect.Effect<string | undefined> =>
+  Effect.gen(function* () {
+    const top = (yield* git(projectRoot, ["rev-parse", "--show-toplevel"])).trim()
+    const [head, diff, untracked] = yield* Effect.all(
+      [
+        git(top, ["rev-parse", "HEAD"]),
+        git(top, ["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD"]),
+        git(top, ["ls-files", "--others", "--exclude-standard", "-z"]),
+      ],
+      { concurrency: "unbounded" },
+    )
+    const files = yield* Effect.tryPromise(() =>
+      Promise.all(
+        untracked
+          .split("\0")
+          .filter((file) => file.length > 0)
+          .map(async (file) => {
+            const info = await stat(path.join(top, file))
+            return `${file}|${info.size}|${info.mtimeMs}`
+          }),
+      ),
+    )
+    return safeHash(JSON.stringify([head, diff, files]))
+  }).pipe(Effect.orElseSucceed(() => undefined))
 
 const describeCommand = (command: Command): string =>
   command.shell
@@ -383,11 +415,12 @@ export const make = (options: Options): Interface => {
     Effect.gen(function* () {
       const description = describeCommand(input.command)
       const configHash = yield* configSignature()
+      const source = yield* sourceFingerprint(input.projectRoot)
       const cacheKey = safeHash(
-        `${input.kind}|${input.target}|${input.projectRoot}|${description}|${configHash}`,
+        `${input.kind}|${input.target}|${input.projectRoot}|${description}|${configHash}|${source}`,
       )
 
-      const cached = yield* findCached(cacheKey)
+      const cached = source === undefined ? undefined : yield* findCached(cacheKey)
       if (cached) {
         let summary: VerificationSummary = {}
         if (cached.summary) {

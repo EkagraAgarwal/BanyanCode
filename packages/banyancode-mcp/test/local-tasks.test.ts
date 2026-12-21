@@ -192,7 +192,7 @@ describe("local slot queue", () => {
     settle(h, first, "succeeded")
     await h.engine.checkup({ cursorState: {} })
     expect(h.engine.get(second.handle).status).toBe("running")
-    expect(h.port.calls.prompt.map((call) => call.text)).toEqual(["first", "second"])
+    expect(h.port.calls.prompt.map((call) => call.text.split("\n")[0])).toEqual(["first", "second"])
     h.close()
   })
 
@@ -225,7 +225,7 @@ describe("local slot queue", () => {
     expect(h.engine.get(second.handle).status).toBe("cancelled")
     // Cancelling the running task released the slot: the queued task started
     // before the kill switch reached it.
-    expect(h.port.calls.prompt.map((call) => call.text)).toEqual(["first", "second"])
+    expect(h.port.calls.prompt.map((call) => call.text.split("\n")[0])).toEqual(["first", "second"])
     const after = await h.engine.start({ prompt: "after the kill", model: LOCAL_MODEL })
     expect(after.status).toBe("running")
     h.close()
@@ -266,7 +266,7 @@ describe("local queue visibility", () => {
     expect(task.stuck).toBeUndefined()
     expect(task.next_checkup_in_s).toBeGreaterThan(0)
 
-    const node = h.engine.tree().find((item) => item.task_id === second.handle)!
+    const node = h.engine.tree().tasks.find((item) => item.task_id === second.handle)!
     expect(node.status).toBe("queued")
     expect(node.queue).toEqual({ provider: LOCAL, position: 1 })
     expect(h.engine.get(first.handle).status).toBe("running")

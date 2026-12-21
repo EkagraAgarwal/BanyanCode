@@ -1,5 +1,6 @@
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, type Scope } from "effect"
+import { Checkout } from "../checkout.js"
 import type { Interface as ConfigInterface } from "../config/service.js"
 import type { Interface as StorageInterface } from "../storage/service.js"
 import type { CodegraphPort } from "../intel/codegraph-port.js"
@@ -21,7 +22,7 @@ export interface VerifyDeps {
 
 export const register = (ctx: Context, deps: VerifyDeps): Effect.Effect<void, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const projectRoot = ctx.location.project.canonical || ctx.location.project.directory
+    const projectRoot = Checkout.root(ctx.location)
     const verifier = make({ storage: deps.storage, config: deps.config, projectRoot })
     const tools = buildTools(ctx, verifier)
 

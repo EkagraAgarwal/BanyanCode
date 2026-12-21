@@ -12,11 +12,13 @@ const loaded = (values: Record<string, unknown>): Loaded =>
     errors: [],
   }) as unknown as Loaded
 
+type HookEvent = { agent: string; system: Record<string, unknown>[]; tools: Record<string, unknown> }
+
 const harness = (config: Record<string, unknown>) => {
-  let hook: ((event: { system: Record<string, unknown>[] }) => Effect.Effect<void>) | undefined
+  let hook: ((event: HookEvent) => Effect.Effect<void>) | undefined
   const ctx = {
     session: {
-      hook: (_name: string, callback: (event: { system: Record<string, unknown>[] }) => Effect.Effect<void>) =>
+      hook: (_name: string, callback: (event: HookEvent) => Effect.Effect<void>) =>
         Effect.sync(() => {
           hook = callback
           return { dispose: Effect.void }
@@ -25,37 +27,42 @@ const harness = (config: Record<string, unknown>) => {
   } as unknown as Context
   return {
     ctx,
-    run: async (system: Record<string, unknown>[] = []) => {
+    run: async (
+      system: Record<string, unknown>[] = [],
+      event: Omit<HookEvent, "system"> = { agent: "build", tools: { subagent: {} } },
+    ) => {
       await Effect.runPromise(Effect.scoped(register(ctx, { config: { get: () => Effect.succeed(loaded(config)) } })))
-      await Effect.runPromise(hook!({ system }))
+      await Effect.runPromise(hook!({ ...event, system }))
       return system
     },
   }
 }
 
-describe("orchestration system block (v1 parity)", () => {
-  test("renders the v2 tool names and drops memory + bash wording", () => {
+describe("delegation guidance", () => {
+  test("names current tools only and stays short", () => {
     const text = orchestrationText(7)
-    expect(text).toContain("Cap: 7 parallel subagents")
-    expect(text).toContain("`subagent(background: true)`")
-    expect(text).not.toContain("task(background")
-    expect(text).not.toContain("memory_store")
-    expect(text).not.toContain("memory_recall")
-    expect(text).not.toContain("`bash`")
-    // Mesh rules that v2 actually implements stay.
-    expect(text).toContain("shared_memory")
-    expect(text).toContain("subagent_message")
-    expect(text).toContain("mesh_subscribe")
+    expect(text).toContain("Up to 7 can run at once")
+    expect(text).toContain("`background: true`")
+    expect(text).toContain("does not see this conversation")
+    for (const gone of ["memory_store", "memory_recall", "`bash`", "mesh_subscribe", "Effect.sleep"])
+      expect(text).not.toContain(gone)
+    // Every request of a lead session carries this block.
+    expect(text.length).toBeLessThanOrEqual(2_200)
+    expect(text).not.toMatch(/\b(MUST|ALWAYS|NEVER)\b/)
   })
 
-  test("appends one stable block for every agent, capped by banyancode_max_subagents", async () => {
-    const system: Record<string, unknown>[] = [{ type: "text", text: "agent prompt" }]
-    const result = await harness({ banyancode_max_subagents: 4 }).run(system)
+  test("goes to agents that can delegate, capped by banyancode_max_subagents", async () => {
+    const result = await harness({ banyancode_max_subagents: 4 }).run([{ type: "text", text: "agent prompt" }])
     expect(result).toHaveLength(2)
-    expect(result[1]!.text).toContain("Cap: 4 parallel subagents")
+    expect(result[1]!.text).toContain("Up to 4 can run at once")
     expect(result[1]!.metadata).toEqual({ banyancode: { source: "orchestration" } })
     // No manual cache hint: it would spend the auto policy's tail breakpoint.
     expect(result[1]!.cache).toBeUndefined()
+  })
+
+  test("skips agents without the subagent tool and the orchestrator's own prompt", async () => {
+    expect(await harness({}).run([], { agent: "explore", tools: { read: {} } })).toEqual([])
+    expect(await harness({}).run([], { agent: "orchestrator", tools: { subagent: {} } })).toEqual([])
   })
 
   test("clamps the subagent cap and ignores the stable-prefix key here", async () => {
@@ -64,6 +71,6 @@ describe("orchestration system block (v1 parity)", () => {
       banyancode_max_subagents: 99,
     }).run()
     expect(part!.cache).toBeUndefined()
-    expect(part!.text).toContain("Cap: 20 parallel subagents")
+    expect(part!.text).toContain("Up to 20 can run at once")
   })
 })

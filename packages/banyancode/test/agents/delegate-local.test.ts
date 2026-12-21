@@ -567,14 +567,14 @@ const orchestrationHook = async (values: Record<string, unknown>) => {
 describe("orchestrator guidance", () => {
   test("non-lean agents get the worker-local guidance", async () => {
     const hook = await orchestrationHook({})
-    const event: HookEvent = { agent: "build", system: [], tools: {} }
+    const event: HookEvent = { agent: "build", system: [], tools: { subagent: {} } }
     await Effect.runPromise(hook(event))
     const text = event.system.map((part) => part.text as string).join("\n")
 
     expect(text).toContain("### Local workers (worker-local)")
     expect(text).toContain("`delegate_local`")
-    expect(text).toContain('subagent(agent="worker-local"')
-    expect(text).toContain("Always verify the worker's diff")
+    expect(text).toContain("`repo op=excerpt`")
+    expect(text).toContain("Verify its diff")
   })
 
   test("lean agents get only LEAN_POLICY", async () => {
@@ -589,10 +589,10 @@ describe("orchestrator guidance", () => {
 
   test("the guidance block stays under 700 characters and is byte-stable", () => {
     const blockOf = (value: string) =>
-      value.slice(value.indexOf("### Local workers (worker-local)"), value.indexOf("### Mesh discipline")).trimEnd()
+      value.slice(value.indexOf("### Local workers (worker-local)")).trimEnd()
     const block = blockOf(orchestrationText(5))
     expect(block.length).toBeLessThanOrEqual(700)
-    // No dynamic values: the cap is in the delegation-gate block, not here.
+    // No dynamic values: the cap is in the delegation block, not here.
     expect(block).toBe(blockOf(orchestrationText(20)))
   })
 })

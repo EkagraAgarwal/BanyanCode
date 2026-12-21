@@ -27,16 +27,20 @@ const handler = Effect.fn("cli.codegraph.build")(function* (
   println(dim(`  force:  ${input.force}`))
   println("")
 
-  if (before.build.status === "running") {
+  const running = before.build.status === "running"
+  if (running && input.force) {
     return yield* Effect.fail(
       new Error("A codegraph build is already running. Use `banyancode codegraph cancel` to stop it first."),
     )
   }
-
-  yield* Effect.tryPromise({
-    try: () => codegraph.build({ root, force: input.force }, location),
-    catch: (cause) => cause,
-  })
+  // Opening a project starts its first build, so follow that one. Leaving here would also end a
+  // --standalone server and the build with it.
+  if (running) println(dim("  A build is already running; following it."))
+  if (!running)
+    yield* Effect.tryPromise({
+      try: () => codegraph.build({ root, force: input.force }, location),
+      catch: (cause) => cause,
+    })
 
   const deadline = input.timeout > 0 ? Date.now() + input.timeout * 1000 : undefined
   // v1 streamed every state in a TTY and only the terminal one when piped.

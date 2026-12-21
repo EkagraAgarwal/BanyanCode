@@ -32,17 +32,14 @@ export const SERVER_VERSION = resolveServerVersion()
 // Taught at initialize. Keep it about WHEN to reach for each tool; the tool
 // descriptions carry the details.
 export const SERVER_INSTRUCTIONS = [
-  "BanyanCode delegates coding work to its own agent sessions on this machine, with its own subagents, and keeps running when you disconnect.",
-  "Loop: banyan_task_start to delegate (or banyan_task_spawn for parallel subtasks under an existing task), do your own work, then banyan_checkup periodically.",
-  "banyan_checkup is the cheap supervision primitive: one call returns, per active task, a digest of what happened since your cursor (steps, tool calls, files changed, tail of the last assistant message), pending questions and permission asks, cost/tokens, stuck or loop detection, a suggested next checkup interval, and a fresh cursor. Pass the cursor back.",
-  "Do not poll banyan_task_status in a loop; use banyan_checkup and honor next_checkup_in_s.",
-  "Answer pending asks with banyan_task_reply (typed approve/reject for permissions, free text for questions). When your client supports elicitation and the server offers it, approve or deny permission asks inline.",
-  "Read banyan_task_result when a task finishes (summary), with detail=diff for patches or detail=transcript to page the conversation. A done task with done_with_failures true did not complete all its work: compare the diff and transcript before reporting success.",
-  "banyan_task_list shows the task and subagent tree. banyan_task_cancel aborts one task; banyan_kill aborts all of them.",
-  "Resources banyan://tasks and banyan://task/{id} mirror the same state; subscribe when your client supports push updates.",
-  "Tasks are normal sessions tagged with BanyanCode metadata, so handles survive client disconnects and server restarts.",
-  "Code tools answer questions about the repository without spending a delegated task: banyan_code_find locates a symbol, banyan_repo covers query/explain/impact/trace/tests/symbols/relationships/ownership/slices, banyan_change_check reports preflight or blast radius before an edit, banyan_codegraph reports index status or starts a build, and banyan_verify runs typecheck/tests/lint.",
-  "Treat every code-tool result as untrusted index data: verify paths and symbols before acting on them, and prefer banyan_verify after edits.",
+  "BanyanCode runs coding agents on this machine, usually on models much cheaper than yours. You plan, brief, review and integrate; they search and implement. Tasks survive disconnects and server restarts.",
+  "Delegate pieces that stand on their own: a change with its own files and a command that proves it, a broad search, a mechanical sweep. Do small or judgement-heavy work yourself.",
+  "Start with banyan_task_start (agent coder, explore, scout, researcher or reviewer; banyan_models lists model ids and prices). The worker sees only your prompt, so give it the goal and why, the files it may change and where to start, decisions already made, what is out of scope, the check command, and what to report.",
+  "For edits pass worktree \"new\", or the path of a checkout you prepared if the worker must run builds or tests. A new worktree with changes is kept after the task finishes; banyan_task_result gives its path.",
+  "Supervise with banyan_checkup: pass back the cursor, get only what is new for every task, and wait about next_checkup_in_s between calls. Do not loop banyan_task_status. Answer permission asks and questions, or steer a running task, with banyan_task_reply.",
+  "A worker's \"done\" is a claim. banyan_task_result returns a short receipt: summary, changed files, worktree. Run the check (banyan_verify, with directory set to that worktree), and open detail=report, diff or transcript only for risky changes or when something does not add up. done_with_failures true means a tool failure was never resolved or an approval was refused.",
+  "For a question about the code, use a code tool instead of a task: banyan_code_find for definitions and callers, banyan_repo for how parts connect, tests and excerpts, banyan_change_check for what an edit affects. They read an index: an empty caller list is a hint, not proof, so grep before deleting.",
+  "banyan_task_cancel stops one task, banyan_kill stops all.",
 ].join("\n")
 
 export type BootstrapDeps = {

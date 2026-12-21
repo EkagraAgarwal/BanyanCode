@@ -1,5 +1,6 @@
 export * as Gateway from "./gateway.js"
 
+import { Checkout } from "../checkout.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Tool } from "@opencode/schema/tool"
 import type { Permission } from "@opencode/schema/permission"
@@ -249,12 +250,15 @@ export const register = (ctx: Context, deps: GatewayDeps): Effect.Effect<void, n
   Effect.gen(function* () {
     const worktree = ctx.location.project.canonical || ctx.location.project.directory
     const root = normalizePath(worktree)
+    // The index describes the main checkout. Answering a search in a linked worktree from it would
+    // hand the agent paths into someone else's tree, so there the real tools run untouched.
+    const inWorktree = Checkout.linked(ctx.location) !== undefined
     const pending = new Map<string, PendingRoute>()
     const ledgers = makeLedgers()
 
     yield* ctx.tool.hook("execute.before", (event) =>
       Effect.gen(function* () {
-        if (!GATEWAY_TOOLS.has(event.tool)) return
+        if (inWorktree || !GATEWAY_TOOLS.has(event.tool)) return
         const config = yield* loadConfig(deps)
         if (routerOff(config) || !routeAllowed(config, event.tool)) return
 

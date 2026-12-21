@@ -652,6 +652,12 @@ const lowerToolResultOutput = Effect.fnUntraced(function* (
 
 const DEFAULT_EFFORT = "medium"
 
+// A call's output only follows the whole assistant turn, and Meta's Muse models, directly or through a gateway,
+// reject a commentary message replayed while a call is waiting for it. Text after a call keeps its place without
+// the phase there; other providers accept it and keep the phase.
+const rejectsPendingCommentary = (request: LLMRequest) =>
+  request.model.provider === "meta" || /(?:^|\/)muse-/i.test(request.model.id)
+
 const lowerMessages = Effect.fnUntraced(function* (
   request: LLMRequest,
   adapter: ProviderAdapter,
@@ -659,6 +665,7 @@ const lowerMessages = Effect.fnUntraced(function* (
   const input: OpenResponsesInputItem[] = []
   const providerMetadataKey = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
+  const pendingCommentaryRejected = rejectsPendingCommentary(request)
   const customTool = (part: ToolCallPart | ToolResultPart) =>
     part.namespace === undefined ? custom.get(part.name) : undefined
 
@@ -693,6 +700,7 @@ const lowerMessages = Effect.fnUntraced(function* (
       const content: TextPart[] = []
       const reasoningItems: Record<string, OpenResponsesReasoningInput> = {}
       const hostedToolItems = new Set<string>()
+      let calledTool = false
       const flushText = () => {
         if (content.length === 0) return
         const groups = content.reduce<
@@ -701,7 +709,8 @@ const lowerMessages = Effect.fnUntraced(function* (
           const partMetadata = part.providerMetadata?.[providerMetadataKey]
           const id = itemID(part.providerMetadata, providerMetadataKey) ?? metadata?.itemId
           const partPhase = messagePhase(partMetadata?.phase)
-          const phase = partPhase === undefined ? metadata?.phase : partPhase
+          const declared = partPhase === undefined ? metadata?.phase : partPhase
+          const phase = calledTool && declared === "commentary" && pendingCommentaryRejected ? undefined : declared
           const group = groups.at(-1)
           if (group && group.id === id && group.phase === phase) group.parts.push(part)
           else groups.push({ id, phase, parts: [part] })
@@ -753,6 +762,7 @@ const lowerMessages = Effect.fnUntraced(function* (
           flushText()
           if (part.providerExecuted === true) continue
           input.push(lowerToolCall(part, providerMetadataKey, customTool(part)))
+          calledTool = true
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted === true) {

@@ -46,11 +46,11 @@ const SCOUT = ["code_find", "codegraph", "glob", "grep", "read", "repo"]
 const UNCHANGED: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["build", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "delegate_local", "goal", "mesh_control", "mesh_status", "mesh_subscribe", "question", "repo", "safe_rename", "shared_memory", "subagent_message", "system_status", "systeminfo"]],
   ["plan", ["banyan_tool_search", "change_check", "code_find", "question", "repo", "system_status", "systeminfo"]],
-  ["coder", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "mesh_control", "mesh_status", "mesh_subscribe", "question", "repo", "safe_rename", "shared_memory", "subagent_message", "system_status", "systeminfo", "todowrite"]],
+  ["coder", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "question", "repo", "safe_rename", "shared_memory", "system_status", "systeminfo", "todowrite"]],
   ["worker-local", ["code_find", "edit", "grep", "read", "shell"]],
-  ["reviewer", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "glob", "grep", "read", "repo", "safe_rename", "system_status", "systeminfo", "webfetch"]],
+  ["reviewer", ["change_check", "code_find", "codegraph", "glob", "grep", "read", "repo", "webfetch"]],
   ["verifier", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "glob", "grep", "read", "repo", "safe_rename", "shell", "system_status", "systeminfo", "webfetch"]],
-  ["researcher", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "glob", "grep", "mesh_control", "mesh_status", "mesh_subscribe", "read", "repo", "safe_rename", "shared_memory", "subagent_message", "system_status", "systeminfo", "webfetch", "websearch"]],
+  ["researcher", ["code_find", "glob", "grep", "read", "repo", "shared_memory", "webfetch", "websearch"]],
   ["orchestrator", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "delegate_local", "goal", "mesh_control", "mesh_status", "mesh_subscribe", "question", "repo", "safe_rename", "shared_memory", "subagent_message", "system_status", "systeminfo", "todowrite"]],
   ["compaction", ["codegraph_staleness", "mesh_status"]],
   ["title", ["codegraph_staleness", "mesh_status"]],
@@ -92,7 +92,7 @@ describe("recon agent tool sets", () => {
     for (const id of ["explore", "scout"]) {
       const system = agent(id).system ?? ""
       for (const name of dropped) expect(system, `${id} prompt names ${name}`).not.toContain(name)
-      expect(system).toContain("repo op=impact")
+      for (const name of ["code_find", "repo", "grep", "glob", "read"]) expect(system).toContain(`\`${name}\``)
     }
   })
 })

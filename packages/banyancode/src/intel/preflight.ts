@@ -338,7 +338,7 @@ export const computePreflight = (
         message: `${httpRoutes.length} HTTP route${httpRoutes.length === 1 ? "" : "s"} defined in files referencing this symbol; API contract may shift`,
       })
     }
-    const stale = isStale(meta ? { graphBuiltAt: meta.graphBuiltAt, graphCoverage: meta.graphCoverage } : undefined)
+    const stale = isStale(meta ? { graphCoverage: meta.graphCoverage } : undefined)
     if (stale.stale && stale.reason) {
       risks.push({
         kind: "stale-graph",

@@ -1,3 +1,4 @@
+import { Checkout } from "../checkout.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
@@ -28,8 +29,8 @@ export const NAME_COMPILE = "banyan_compile"
 
 const DEFAULT_OUTPUT_LIMIT = 65_536
 
-/** The location's project root, never the server process cwd. */
-const projectRootOf = (ctx: Context): string => ctx.location.project.canonical || ctx.location.project.directory
+/** The checkout this location works in, never the server process cwd or another worktree. */
+const projectRootOf = (ctx: Context): string => Checkout.root(ctx.location)
 
 const clampOutput = (raw: string | undefined, limit: number | undefined): string | undefined => {
   const cap = limit ?? DEFAULT_OUTPUT_LIMIT
@@ -108,7 +109,7 @@ export const makeTypecheckTool = (
     "Avoid when\n" +
     "  you only need a quick syntax check — the lint tool is cheaper.\n" +
     "After this, often: test (to run impacted suites), change_check op=blast_radius (if failures span files).\n" +
-    "Cache: 1-hour TTL on (path, package.json hash, tsconfig.json hash). Re-runs within the window return `cacheHit: true`.",
+    "Cache: a repeat within the hour on unchanged source returns `cacheHit: true`; any edit runs it again.",
   input: TypecheckInput,
   output: TypecheckOutput,
   options: { permission: NAME_TYPECHECK },

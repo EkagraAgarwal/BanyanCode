@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { TaskEngine, SharedWriteConflictError, UnknownTaskError } from "../src/engine"
+import { REPORT_REQUEST } from "../src/receipt"
+import { TaskEngine, SharedWriteConflictError, UnknownModelError, UnknownTaskError } from "../src/engine"
 import { resolveConfig, type ResolvedConfig } from "../src/config"
 import { decodeCursor } from "../src/digest"
 import { createFakePort, type FakePort, event, form, permission } from "./fake-port"
@@ -63,7 +64,7 @@ describe("TaskEngine start", () => {
     expect(session.location).toBe(cwd)
     expect(session.title).toBe("[banyan] fix the bug")
     expect(h.port.calls.prompt).toHaveLength(1)
-    expect(h.port.calls.prompt[0]?.text).toBe("fix the bug\nwith context")
+    expect(h.port.calls.prompt[0]?.text).toBe(`fix the bug\nwith context\n\n${REPORT_REQUEST}`)
     h.close()
   })
 
@@ -135,7 +136,7 @@ describe("TaskEngine start", () => {
     h.close()
   })
 
-  test("worktree: new allocates a checkout, roots the session there, and removes it on cancel", async () => {
+  test("worktree: new allocates a checkout, roots the session there, and removes it when nothing changed", async () => {
     const h = harness({ config: { worktree: "new" } })
     const record = await h.engine.start({ prompt: "isolated" })
     expect(h.port.calls.createWorktree).toHaveLength(1)
@@ -143,9 +144,44 @@ describe("TaskEngine start", () => {
     expect(record.isolation).toBe("worktree")
     await h.engine.cancel(record.handle)
     expect(h.port.calls.removeWorktree).toEqual([
-      { projectID: "prj_1", directory: h.port.worktreeDirectory, force: true },
+      { projectID: "prj_1", directory: h.port.worktreeDirectory, force: false },
     ])
     expect(h.engine.get(record.handle).worktree).toBeUndefined()
+    h.close()
+  })
+
+  test("a new worktree with changes outlives the task and is reported", async () => {
+    const h = harness({ config: { worktree: "new" } })
+    h.port.diff = async () => [{ file: "a.ts", status: "modified", additions: 2, deletions: 1, patch: "" }]
+    const finished = await h.engine.start({ prompt: "isolated edit" })
+    h.port.sessions.get(finished.sessionID)!.outcome = "succeeded"
+    await h.engine.checkup({ cursorState: {} })
+    const result = await h.engine.result(finished.handle, "summary")
+    expect(result.status).toBe("done")
+    expect(result.summary.worktree).toBe(h.port.worktreeDirectory)
+
+    const cancelled = await h.engine.start({ prompt: "stopped half way" })
+    await h.engine.cancel(cancelled.handle)
+    expect(h.engine.get(cancelled.handle).worktree?.directory).toBe(h.port.worktreeDirectory)
+    expect(h.port.calls.removeWorktree).toHaveLength(0)
+    h.close()
+  })
+
+  test("a worktree whose diff cannot be read, or that git refuses to remove, is kept", async () => {
+    const h = harness({ config: { worktree: "new" } })
+    h.port.removeWorktree = async () => {
+      throw new Error("contains modified or untracked files")
+    }
+    const refused = await h.engine.start({ prompt: "untracked output" })
+    await h.engine.cancel(refused.handle)
+    expect(h.engine.get(refused.handle).worktree?.directory).toBe(h.port.worktreeDirectory)
+
+    h.port.diff = async () => {
+      throw new Error("no diff")
+    }
+    const unread = await h.engine.start({ prompt: "unknown diff" })
+    await h.engine.cancel(unread.handle)
+    expect(h.engine.get(unread.handle).worktree?.directory).toBe(h.port.worktreeDirectory)
     h.close()
   })
 
@@ -665,9 +701,13 @@ describe("TaskEngine spawn and tree", () => {
       expect(child.parentHandle).toBe(parent.handle)
     }
     const tree = h.engine.tree()
-    expect(tree).toHaveLength(1)
-    expect(tree[0]?.task_id).toBe(parent.handle)
-    expect(tree[0]?.children.map((node) => node.task_id).sort()).toEqual(children.map((child) => child.handle).sort())
+    expect(tree.tasks).toHaveLength(1)
+    expect(tree.total).toBe(1)
+    expect(tree.omitted).toBe(0)
+    expect(tree.tasks[0]?.task_id).toBe(parent.handle)
+    expect(tree.tasks[0]?.children?.map((node) => node.task_id).sort()).toEqual(
+      children.map((child) => child.handle).sort(),
+    )
     h.close()
   })
 
@@ -764,6 +804,7 @@ describe("TaskEngine honesty after a refused task", () => {
     expect(assistant?.text).toContain("permission denied")
     expect(assistant?.tool_calls?.[0]).toEqual({
       name: "edit",
+      target: "reply-probe.txt",
       status: "error",
       error: "permission denied by the server policy",
     })
@@ -939,6 +980,158 @@ describe("TaskEngine consistency and startup latency", () => {
     expect(Date.now() - startedAt).toBeLessThan(10_000)
     expect(record.status).toBe("running")
     expect(record.phase).toBe("executing")
+    h.close()
+  })
+})
+
+describe("TaskEngine tree bounds", () => {
+  test("status filters: active excludes finished, recent keeps the last 24 h, all keeps everything", async () => {
+    const h = harness()
+    const old = await h.engine.start({ prompt: "old task" })
+    await h.engine.cancel(old.handle)
+    const live = await h.engine.start({ prompt: "live task" })
+    expect(h.engine.tree({ status: "active" }).tasks.map((node) => node.task_id)).toEqual([live.handle])
+    expect(h.engine.tree({ status: "recent" }).total).toBe(2)
+    h.advance(25 * 60 * 60 * 1000)
+    expect(h.engine.tree({ status: "recent" }).tasks.map((node) => node.task_id)).toEqual([live.handle])
+    expect(h.engine.tree({ status: "all" }).total).toBe(2)
+    expect(h.engine.tree().tasks.map((node) => node.task_id)).toEqual([live.handle])
+    h.close()
+  })
+
+  test("a root is included when only a descendant matches the status filter", async () => {
+    const h = harness()
+    const parent = await h.engine.start({ prompt: "parent" })
+    const children = await h.engine.spawn(parent.handle, [{ prompt: "child work" }])
+    await h.engine.cancel(parent.handle)
+    h.advance(25 * 60 * 60 * 1000)
+    const active = h.engine.tree({ status: "active" })
+    expect(active.tasks.map((node) => node.task_id)).toEqual([parent.handle])
+    expect(active.tasks[0]?.children?.map((node) => node.task_id)).toEqual([children[0]!.handle])
+    h.close()
+  })
+
+  test("limit caps roots newest-first and reports total/omitted; nodes carry title/updated_at and drop empties", async () => {
+    const h = harness()
+    const a = await h.engine.start({ prompt: "first line\nsecond line" })
+    h.advance(1000)
+    const b = await h.engine.start({ prompt: `b${"x".repeat(100)}` })
+    h.advance(1000)
+    const c = await h.engine.start({ prompt: "third" })
+    const bounded = h.engine.tree({ status: "all", limit: 2 })
+    expect(bounded.total).toBe(3)
+    expect(bounded.omitted).toBe(1)
+    expect(bounded.tasks.map((node) => node.task_id)).toEqual([c.handle, b.handle])
+    const full = h.engine.tree({ status: "all" })
+    const nodeA = full.tasks.find((node) => node.task_id === a.handle)!
+    expect(nodeA.title).toBe("first line")
+    expect(nodeA.updated_at).toBe(new Date(1_000_000).toISOString())
+    expect(nodeA.pending).toBeUndefined()
+    expect(nodeA.children).toBeUndefined()
+    const nodeB = full.tasks.find((node) => node.task_id === b.handle)!
+    expect(nodeB.title.length).toBeLessThanOrEqual(80)
+    h.close()
+  })
+
+  test("taskId returns only that subtree, and an unknown id throws UnknownTaskError", async () => {
+    const h = harness()
+    const parent = await h.engine.start({ prompt: "parent" })
+    const other = await h.engine.start({ prompt: "other" })
+    const children = await h.engine.spawn(parent.handle, [{ prompt: "kid" }])
+    const scoped = h.engine.tree({ taskId: parent.handle })
+    expect(scoped.tasks.map((node) => node.task_id)).toEqual([parent.handle])
+    expect(scoped.total).toBe(1)
+    expect(scoped.omitted).toBe(0)
+    expect(scoped.tasks[0]?.children?.map((node) => node.task_id)).toEqual([children[0]!.handle])
+    expect(h.engine.tree({ taskId: other.handle }).tasks.map((node) => node.task_id)).toEqual([other.handle])
+    expect(() => h.engine.tree({ taskId: "missing" })).toThrow(UnknownTaskError)
+    h.close()
+  })
+})
+
+describe("TaskEngine model checks", () => {
+  const seedModels = (h: Harness): void => {
+    h.port.models = [
+      { model: "anthropic/claude-sonnet-4-5", name: "Claude Sonnet 4.5", context: 200_000, cost: { input: 3, output: 15, cache_read: 0.3 } },
+      { model: "openai/gpt-5", name: "GPT-5", context: 400_000 },
+      { model: "vendor/disabled", name: "Disabled", context: 128_000, enabled: false },
+    ]
+  }
+
+  test("start rejects an unknown model before creating a session, with closest ids", async () => {
+    const h = harness()
+    seedModels(h)
+    const error = await h.engine.start({ prompt: "x", model: "anthropic/claude-sonet-4-5" }).then(
+      () => null,
+      (caught: unknown) => caught,
+    )
+    expect(error).toBeInstanceOf(UnknownModelError)
+    expect((error as UnknownModelError).message).toContain("anthropic/claude-sonnet-4-5")
+    expect(h.port.calls.createSession).toHaveLength(0)
+    expect(h.port.calls.createWorktree).toHaveLength(0)
+    h.close()
+  })
+
+  test("start accepts a known model with a #variant suffix and rejects disabled models", async () => {
+    const h = harness()
+    seedModels(h)
+    const record = await h.engine.start({ prompt: "x", model: "anthropic/claude-sonnet-4-5#high" })
+    expect(record.model).toBe("anthropic/claude-sonnet-4-5#high")
+    await expect(h.engine.start({ prompt: "y", model: "vendor/disabled" })).rejects.toBeInstanceOf(UnknownModelError)
+    h.close()
+  })
+
+  test("an unreadable model list never blocks start", async () => {
+    const h = harness()
+    h.port.modelsError = new Error("server down")
+    const record = await h.engine.start({ prompt: "x", model: "anything/at-all" })
+    expect(record.model).toBe("anything/at-all")
+    h.close()
+  })
+
+  test("spawn fetches the model list once and rejects before creating any child", async () => {
+    const h = harness()
+    seedModels(h)
+    const parent = await h.engine.start({ prompt: "parent" })
+    const sessionsBefore = h.port.calls.createSession.length
+    await expect(
+      h.engine.spawn(parent.handle, [
+        { prompt: "ok", model: "openai/gpt-5" },
+        { prompt: "bad", model: "openai/gpt-6" },
+      ]),
+    ).rejects.toBeInstanceOf(UnknownModelError)
+    expect(h.port.calls.createSession).toHaveLength(sessionsBefore)
+    expect(h.port.calls.listModels).toHaveLength(1)
+    const children = await h.engine.spawn(parent.handle, [
+      { prompt: "one", model: "openai/gpt-5" },
+      { prompt: "two", model: "anthropic/claude-sonnet-4-5#low" },
+    ])
+    expect(children).toHaveLength(2)
+    expect(h.port.calls.listModels).toHaveLength(2)
+    h.close()
+  })
+
+  test("searchModels waits for a server that is still loading its models", async () => {
+    const h = harness()
+    const pending = h.engine.searchModels({ query: "sonnet" })
+    seedModels(h)
+    expect((await pending).total).toBe(1)
+    expect(h.port.calls.listModels.length).toBeGreaterThan(1)
+    h.close()
+  })
+
+  test("searchModels matches query words in any order, case-insensitively, and bounds the result", async () => {
+    const h = harness()
+    seedModels(h)
+    const byWords = await h.engine.searchModels({ query: "Sonnet ANTHROPIC" })
+    expect(byWords.models.map((model) => model.model)).toEqual(["anthropic/claude-sonnet-4-5"])
+    expect(byWords.models[0]?.cost).toEqual({ input: 3, output: 15, cache_read: 0.3 })
+    const bounded = await h.engine.searchModels({ limit: 1 })
+    expect(bounded.total).toBe(2)
+    expect(bounded.omitted).toBe(1)
+    expect(bounded.models).toHaveLength(1)
+    const disabled = await h.engine.searchModels({ query: "disabled" })
+    expect(disabled.total).toBe(0)
     h.close()
   })
 })

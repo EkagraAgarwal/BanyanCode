@@ -179,7 +179,8 @@ describe("real v2 server integration", () => {
         const task = report.tasks.find((item) => item.task_id === record.handle)!
         expect(task).toBeDefined()
         expect(typeof report.cursor).toBe("string")
-        expect(Object.keys(decodeCursor(report.cursor))).toContain(record.handle)
+        // A finished task leaves the cursor; a running one stays in it.
+        expect(Object.keys(decodeCursor(report.cursor)).includes(record.handle)).toBe(task.status === "running")
         // The digest saw the run no matter which source (log/live/transcript).
         const digested = task.progress.steps + task.progress.tool_calls
         expect(digested).toBeGreaterThanOrEqual(settled.status === "failed" ? 0 : 1)
@@ -189,7 +190,7 @@ describe("real v2 server integration", () => {
         expect(typeof result.summary.steps).toBe("number")
 
         const tree = engine.tree()
-        expect(tree.some((node) => node.task_id === record.handle)).toBe(true)
+        expect(tree.tasks.some((node) => node.task_id === record.handle)).toBe(true)
 
         // Restart recovery: a fresh engine (as after an MCP client restart)
         // rehydrates the handle from session metadata and rebuilds the digest

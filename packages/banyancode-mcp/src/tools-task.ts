@@ -7,10 +7,12 @@ import { z } from "zod"
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server"
 import type { ResolvedConfig } from "./config"
 import { decodeCursor } from "./digest"
+import { checkup, receipt } from "./receipt"
 import {
   McpKilledError,
   SharedWriteConflictError,
   TaskEngine,
+  UnknownModelError,
   UnknownTaskError,
   taskDoneWithFailures,
   taskFilesChanged,
@@ -31,6 +33,7 @@ export const TaskToolNames = [
   "banyan_task_reply",
   "banyan_task_cancel",
   "banyan_task_list",
+  "banyan_models",
   "banyan_kill",
 ] as const
 export type TaskToolName = (typeof TaskToolNames)[number]
@@ -146,9 +149,9 @@ type StatusArgs = z.infer<typeof StatusInput>
 const ResultInput = z.object({
   task_id: z.string().min(1).max(128).describe("Opaque handle returned by banyan_task_start."),
   detail: z
-    .enum(["summary", "diff", "transcript"])
+    .enum(["summary", "report", "diff", "transcript"])
     .optional()
-    .describe("summary carries counts, diff adds patches, transcript pages the conversation."),
+    .describe("Default summary is a short receipt. report, diff and transcript add detail; ask only when the receipt is not enough."),
   cursor: z.string().min(1).max(16_384).optional().describe("Transcript page cursor from a previous result."),
 })
 type ResultArgs = z.infer<typeof ResultInput>
@@ -179,7 +182,37 @@ const CancelInput = z.object({
 })
 type CancelArgs = z.infer<typeof CancelInput>
 
-const ListInput = z.object({})
+const ListInput = z.object({
+  status: z
+    .enum(["active", "recent", "all"])
+    .optional()
+    .describe('Which tasks to include: "active" (not finished), "recent" (active plus finished in the last 24 h, default), or "all".'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("Maximum number of root tasks returned, newest first (default 20)."),
+  task_id: z
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe("Only this task and its children."),
+})
+type ListArgs = z.infer<typeof ListInput>
+
+const ModelsInput = z.object({
+  query: z
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe("Substring match over provider/model id and name; query words may match in any order."),
+  limit: z.number().int().min(1).max(100).optional().describe("Maximum number of models returned (default 20)."),
+})
+type ModelsArgs = z.infer<typeof ModelsInput>
 
 // --- output schemas ----------------------------------------------------------
 
@@ -229,7 +262,6 @@ const StatusOutput = z.object({
 })
 
 const CheckupOutput = z.object({
-  now: z.number().int().min(0),
   cursor: z.string(),
   summary: z.object({
     active: z.number().int().min(0),
@@ -240,74 +272,52 @@ const CheckupOutput = z.object({
   tasks: z.array(
     z.object({
       task_id: z.string(),
+      title: z.string(),
       status: z.string(),
-      phase: z.string(),
-      agent: z.string().optional(),
-      model: z.string().optional(),
-      progress: z.object({
-        steps: z.number().int().min(0),
-        tool_calls: z.number().int().min(0),
-        tool_failures: z.number().int().min(0),
-        retries: z.number().int().min(0),
-        compactions: z.number().int().min(0),
-        files: z.array(z.string()),
-        files_count: z.number().int().min(0),
-        tools: z.array(z.object({ name: z.string(), count: z.number().int().min(0) })),
-        last_text: z.string().optional(),
-        cost: z.number(),
-        tokens: z.object({ input: z.number(), output: z.number() }),
-        last_event_at: z.number().optional(),
-        total_steps: z.number().int().min(0),
-        total_tool_calls: z.number().int().min(0),
-        total_tool_failures: z.number().int().min(0),
-      }),
-      pending: z.array(PendingSchema),
       files_changed: z.number().int().min(0),
+      cost: z.number().optional(),
+      // Finished tasks.
       done_with_failures: z.boolean().optional(),
-      cost: z.number(),
-      tokens: z.object({ input: z.number(), output: z.number() }),
+      error: z.string().optional(),
+      error_code: z.string().optional(),
+      summary: z.string().optional(),
+      worktree: z.string().optional(),
+      // Tasks still going.
+      steps: z.number().int().min(0).optional(),
+      max_steps: z.number().int().min(0).optional(),
+      since_last: z
+        .object({
+          steps: z.number().int().min(0),
+          tools: z.record(z.string(), z.number().int().min(0)),
+          tool_failures: z.number().int().min(0).optional(),
+          files: z.array(z.string()).optional(),
+          last_text: z.string().optional(),
+        })
+        .optional(),
+      pending: z.array(PendingSchema).optional(),
       queue: QueueSchema.optional(),
       stuck: z.object({ kind: z.enum(["no_progress", "loop"]), detail: z.string() }).optional(),
       next_checkup_in_s: z.number().int().min(0).optional(),
-      budget: z.object({
-        max_steps: z.number().int().min(0),
-        max_cost: z.number(),
-        timeout_s: z.number().int().min(0).optional(),
-        steps: z.number().int().min(0),
-      }),
-    }),
-  ),
-  terminal: z.array(
-    z.object({
-      task_id: z.string(),
-      status: z.string(),
-      error: z.string().optional(),
-      error_code: z.string().optional(),
     }),
   ),
 })
 
 const ResultOutput = z.object({
   task_id: z.string(),
+  title: z.string(),
   status: z.string(),
-  detail: z.enum(["summary", "diff", "transcript"]),
-  summary: z.object({
-    status: z.string(),
-    phase: z.string(),
-    cost: z.number(),
-    tokens: z.object({ input: z.number(), output: z.number() }),
-    files_changed: z.number().int().min(0),
-    additions: z.number().int().min(0),
-    deletions: z.number().int().min(0),
-    steps: z.number().int().min(0),
-    tool_calls: z.number().int().min(0),
-    tool_failures: z.number().int().min(0),
-    done_with_failures: z.boolean().optional(),
-    last_text: z.string().optional(),
-    error: z.string().optional(),
-    error_code: z.string().optional(),
-    worktree: z.string().optional(),
-  }),
+  done_with_failures: z.boolean().optional(),
+  error: z.string().optional(),
+  error_code: z.string().optional(),
+  summary: z.string().optional(),
+  files_changed: z.number().int().min(0),
+  additions: z.number().int().min(0),
+  deletions: z.number().int().min(0),
+  files: z.array(z.string()).optional(),
+  files_omitted: z.number().int().min(0).optional(),
+  worktree: z.string().optional(),
+  cost: z.number().optional(),
+  report: z.string().optional(),
   diff: z
     .array(
       z.object({
@@ -329,6 +339,7 @@ const ResultOutput = z.object({
             .array(
               z.object({
                 name: z.string(),
+                target: z.string().optional(),
                 status: z.string().optional(),
                 error: z.string().optional(),
               }),
@@ -353,8 +364,64 @@ const CancelOutput = z.object({
   cancelled: z.array(z.object({ task_id: z.string(), status: z.string() })),
 })
 
+type TreeNodeOut = {
+  task_id: string
+  title: string
+  status: string
+  phase: string
+  agent?: string
+  model?: string
+  isolation: "shared" | "worktree"
+  cost: number
+  pending?: number
+  queue?: { provider: string; position: number }
+  last_text?: string
+  updated_at: string
+  children?: TreeNodeOut[]
+}
+
+const TreeNodeSchema: z.ZodType<TreeNodeOut> = z.lazy(() =>
+  z.object({
+    task_id: z.string(),
+    title: z.string(),
+    status: z.string(),
+    phase: z.string(),
+    agent: z.string().optional(),
+    model: z.string().optional(),
+    isolation: z.enum(["shared", "worktree"]),
+    cost: z.number(),
+    pending: z.number().int().min(0).optional(),
+    queue: QueueSchema.optional(),
+    last_text: z.string().optional(),
+    updated_at: z.string(),
+    children: z.array(TreeNodeSchema).optional(),
+  }),
+)
+
 const ListOutput = z.object({
-  tasks: z.array(z.unknown()),
+  tasks: z.array(TreeNodeSchema),
+  total: z.number().int().min(0),
+  omitted: z.number().int().min(0),
+})
+
+const ModelsOutput = z.object({
+  models: z.array(
+    z.object({
+      model: z.string(),
+      name: z.string(),
+      context: z.number(),
+      cost_per_mtok: z
+        .object({
+          input: z.number(),
+          output: z.number(),
+          cache_read: z.number(),
+        })
+        .optional(),
+    }),
+  ),
+  default_model: z.string().optional(),
+  total: z.number().int().min(0),
+  omitted: z.number().int().min(0),
 })
 
 const KillOutput = z.object({
@@ -381,6 +448,7 @@ const invalidArguments = (message: string): ToolResult => errorResult("INVALID_A
 
 const mapError = (error: unknown): ToolResult => {
   if (error instanceof UnknownTaskError) return errorResult("UNKNOWN_TASK", error.message)
+  if (error instanceof UnknownModelError) return errorResult("UNKNOWN_MODEL", error.message)
   if (error instanceof SharedWriteConflictError) return errorResult("SHARED_WRITE_CONFLICT", error.message)
   if (error instanceof McpKilledError) return errorResult("MCP_KILLED", error.message)
   const message = messageOf(error)
@@ -585,13 +653,10 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
     {
       title: "Check up on delegated tasks",
       description:
-        "One cheap supervision call for every active task: status, progress digest of new durable events " +
-        "since the cursor (steps, tool calls, files, last assistant text), pending questions and permission " +
-        "asks, cost/tokens, stuck or loop detection, a suggested next checkup interval, and a new cursor. " +
-        "A local task waiting for a provider slot is queued with its queue provider and position. " +
-        "A task that finished within the last hour appears once; after that, pass its handle in task_ids " +
-        "or read banyan_task_result. " +
-        "Prefer this over repeated banyan_task_status calls.",
+        "One cheap supervision call for every active task. A running task reports what is new since the cursor " +
+        "(steps, tools, files, last text), pending questions and permission asks, stuck or loop detection and " +
+        "when to look again. A finished task appears once, as a short summary; after that use " +
+        "banyan_task_result. Prefer this over repeated banyan_task_status calls.",
       inputSchema: CheckupInput,
       outputSchema: CheckupOutput,
       annotations: { readOnlyHint: true },
@@ -611,7 +676,7 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
           ...(args.max_text_chars !== undefined ? { maxTextChars: args.max_text_chars } : {}),
           ...(deps.elicitPermission !== undefined ? { elicit: deps.elicitPermission } : {}),
         })
-        const output = CheckupOutput.parse(report)
+        const output = CheckupOutput.parse(checkup(report, (handle) => engine.get(handle), args.max_text_chars))
         // Keep the wire payload small: JSON without indentation.
         return { content: [{ type: "text", text: text(output) }], structuredContent: output }
       } catch (error) {
@@ -653,10 +718,10 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
     {
       title: "Task result",
       description:
-        "Bounded result for a finished (or running) task: counts, verification outcome, cost and the tail of " +
-        "the last assistant message. summary carries done_with_failures when the task finished but a tool " +
-        "failed or an approval was refused. detail=diff adds patches, detail=transcript pages the " +
-        "conversation with a cursor. " +
+        "Short receipt for a task: status, a few-sentence summary, changed files with line counts, the worktree " +
+        "holding the changes, and any error. That is normally all you need. Ask for more only when you have to: " +
+        "detail=report for the worker's full final message, diff for patches, transcript to page the " +
+        "conversation. done_with_failures means a tool failure was never resolved or an approval was refused. " +
         HANDLE_LIFETIME,
       inputSchema: ResultInput,
       outputSchema: ResultOutput,
@@ -667,7 +732,7 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
         assertAlive()
         const detail: ResultDetail = args.detail ?? "summary"
         const result = await engine.result(args.task_id, detail, args.cursor)
-        const output = ResultOutput.parse(result)
+        const output = ResultOutput.parse(receipt(engine.get(args.task_id), result))
         return { content: [{ type: "text", text: text(output) }], structuredContent: output }
       } catch (error) {
         return mapError(error)
@@ -714,8 +779,8 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
     {
       title: "Cancel a task",
       description:
-        "Abort a running or queued task and free its concurrency slot (worktrees the engine created are " +
-        "removed). Pass all: true to cancel every active task — the global kill switch. " +
+        "Abort a running or queued task and free its concurrency slot. A worktree with changes is kept. " +
+        "Pass all: true to cancel every active task — the global kill switch. " +
         HANDLE_LIFETIME,
       inputSchema: CancelInput,
       outputSchema: CancelOutput,
@@ -744,17 +809,62 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
     {
       title: "List tasks",
       description:
-        "The task and subagent tree: handle, status, agent, model, cost, pending ask count and the task's own " +
-        "children. Survives restarts by rehydrating from session metadata.",
+        "Bounded task and subagent tree, newest first: handle, title, status, agent, model, cost, updated_at " +
+        'and pending ask count. status "active" lists unfinished tasks, "recent" (default) also includes tasks ' +
+        'finished in the last 24 h, "all" includes everything. limit caps root tasks; total and omitted report ' +
+        "how many matched. task_id returns only that task and its children. Survives restarts by rehydrating " +
+        "from session metadata.",
       inputSchema: ListInput,
       outputSchema: ListOutput,
       annotations: { readOnlyHint: true },
     },
-    async (): Promise<ToolResult> => {
+    async (args: ListArgs): Promise<ToolResult> => {
       try {
         assertAlive()
         await engine.ensureRehydrated()
-        const output = { tasks: engine.tree() }
+        const output = engine.tree({
+          ...(args.status !== undefined ? { status: args.status } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          ...(args.task_id !== undefined ? { taskId: args.task_id } : {}),
+        })
+        return { content: [{ type: "text", text: text(output) }], structuredContent: output }
+      } catch (error) {
+        return mapError(error)
+      }
+    },
+  )
+
+  mcp.registerTool(
+    "banyan_models",
+    {
+      title: "List models",
+      description:
+        "Lists models the server can run, so you can pass an exact model id to banyan_task_start or " +
+        "banyan_task_spawn without guessing. Each entry has the full provider/model id, display name, context " +
+        "tokens and cost per million tokens when known. Only usable (connected) providers are listed. " +
+        "default_model is this server's configured default. query matches substrings of the id and name in any order.",
+      inputSchema: ModelsInput,
+      outputSchema: ModelsOutput,
+      annotations: { readOnlyHint: true },
+    },
+    async (args: ModelsArgs): Promise<ToolResult> => {
+      try {
+        assertAlive()
+        const result = await engine.searchModels({
+          ...(args.query !== undefined ? { query: args.query } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        })
+        const output = ModelsOutput.parse({
+          models: result.models.map((model) => ({
+            model: model.model,
+            name: model.name,
+            context: model.context,
+            ...(model.cost !== undefined ? { cost_per_mtok: model.cost } : {}),
+          })),
+          ...(deps.config.defaultModel !== undefined ? { default_model: deps.config.defaultModel } : {}),
+          total: result.total,
+          omitted: result.omitted,
+        })
         return { content: [{ type: "text", text: text(output) }], structuredContent: output }
       } catch (error) {
         return mapError(error)

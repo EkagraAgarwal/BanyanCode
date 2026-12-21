@@ -82,6 +82,7 @@ describe("MCP task tools", () => {
         "banyan_code_find",
         "banyan_codegraph",
         "banyan_kill",
+        "banyan_models",
         "banyan_repo",
         "banyan_verify",
         "banyan_task_cancel",
@@ -130,8 +131,12 @@ describe("MCP task tools", () => {
     const report = structured(checkup)
     const task = (report["tasks"] as Array<Record<string, unknown>>)[0]!
     expect(task["task_id"]).toBe(taskID)
-    expect((task["progress"] as Record<string, unknown>)["steps"]).toBe(1)
-    expect((task["progress"] as Record<string, unknown>)["last_text"]).toBe("added the test")
+    expect(task["since_last"]).toEqual({
+      steps: 1,
+      tools: { edit: 1 },
+      files: ["src/a.ts"],
+      last_text: "added the test",
+    })
     expect(typeof report["cursor"]).toBe("string")
 
     const second = await r.client.callTool({
@@ -139,22 +144,61 @@ describe("MCP task tools", () => {
       arguments: { cursor: report["cursor"] },
     })
     const secondTask = (structured(second)["tasks"] as Array<Record<string, unknown>>)[0]!
-    expect((secondTask["progress"] as Record<string, unknown>)["steps"]).toBe(0)
+    expect(secondTask["since_last"]).toBeUndefined()
 
     const status = await r.client.callTool({ name: "banyan_task_status", arguments: { task_id: taskID } })
     expect(structured(status)["status"]).toBe("running")
     expect(structured(status)["files_changed"]).toBe(1)
 
     const result = await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID } })
-    const summary = structured(result)["summary"] as Record<string, unknown>
-    expect(summary["steps"]).toBe(1)
-    expect(summary["last_text"]).toBe("added the test")
+    expect(structured(result)["summary"]).toBe("added the test")
 
     const list = await r.client.callTool({ name: "banyan_task_list", arguments: {} })
     expect((structured(list)["tasks"] as unknown[]).length).toBe(1)
 
     const cancelled = await r.client.callTool({ name: "banyan_task_cancel", arguments: { task_id: taskID } })
     expect((structured(cancelled)["cancelled"] as Array<Record<string, unknown>>)[0]?.["status"]).toBe("cancelled")
+  }, 15_000)
+
+  test("a finished task returns a short receipt; the report and diff are opt-in", async () => {
+    const r = await rig()
+    rigs.push(r)
+    const started = await r.client.callTool({ name: "banyan_task_start", arguments: { prompt: "fix it\nlong brief" } })
+    const taskID = structured(started)["task_id"] as string
+    const session = r.port.sessions.get(r.engine.get(taskID).sessionID)!
+    const report = `Fixed the parser; tests pass.\n\n${"A long changelog line.\n".repeat(400)}`
+    session.log = [event(1, "session.step.started"), event(2, "session.text.ended", { text: report })]
+    session.outcome = "succeeded"
+    r.port.diff = async () =>
+      Array.from({ length: 40 }, (_, index) => ({
+        file: `src/file-${index}.ts`,
+        status: "modified",
+        additions: 3,
+        deletions: 1,
+        patch: "x".repeat(3_000),
+      }))
+
+    const checkup = await r.client.callTool({ name: "banyan_checkup", arguments: {} })
+    expect(JSON.stringify(structured(checkup)).length).toBeLessThan(900)
+
+    const result = structured(await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID } }))
+    expect(JSON.stringify(result).length).toBeLessThan(1_500)
+    expect(result["title"]).toBe("fix it")
+    expect(result["status"]).toBe("done")
+    expect(result["summary"] as string).toStartWith("Fixed the parser; tests pass.")
+    expect(result["files_changed"]).toBe(40)
+    expect((result["files"] as string[])[0]).toBe("src/file-0.ts +3 -1")
+    expect(result["files_omitted"]).toBe(25)
+    expect(result["diff"]).toBeUndefined()
+
+    const full = structured(
+      await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID, detail: "report" } }),
+    )
+    expect((full["report"] as string).length).toBeGreaterThan(5_000)
+    const diff = structured(
+      await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID, detail: "diff" } }),
+    )
+    expect((diff["diff"] as unknown[]).length).toBeGreaterThan(0)
   }, 15_000)
 
   test("unknown handles return the coded UNKNOWN_TASK error", async () => {
@@ -212,7 +256,7 @@ describe("MCP task tools", () => {
 
     const list = structured(await r.client.callTool({ name: "banyan_task_list", arguments: {} }))
     const nodes = list["tasks"] as Array<Record<string, unknown>>
-    expect(nodes[1]?.["queue"]).toEqual({ provider: "qwen4-local", position: 1 })
+    expect(nodes.find((node) => node["task_id"] === taskID)?.["queue"]).toEqual({ provider: "qwen4-local", position: 1 })
   }, 15_000)
 
   test("kill switch: banyan_kill cancels everything and BANYANCODE_MCP_KILL gates calls", async () => {
@@ -308,4 +352,79 @@ describe("MCP resources", () => {
     expect(structured(shared)["isolation"]).toBe("shared")
     expect(r.port.calls.createWorktree).toHaveLength(1)
   }, 15_000)
+
+  test("banyan_models lists usable models with cost, default_model and bounds", async () => {
+    const r = await rig({ defaultModel: "anthropic/claude-sonnet-4-5" })
+    rigs.push(r)
+    r.port.models = [
+      {
+        model: "anthropic/claude-sonnet-4-5",
+        name: "Claude Sonnet 4.5",
+        context: 200_000,
+        cost: { input: 3, output: 15, cache_read: 0.3 },
+      },
+      { model: "openai/gpt-5", name: "GPT-5", context: 400_000 },
+      { model: "vendor/disabled", name: "Disabled", context: 1, enabled: false },
+    ]
+    const all = structured(
+      await r.client.callTool({ name: "banyan_models", arguments: {} }),
+    )
+    expect(all["default_model"]).toBe("anthropic/claude-sonnet-4-5")
+    expect(all["total"]).toBe(2)
+    expect(all["omitted"]).toBe(0)
+    const models = all["models"] as Array<Record<string, unknown>>
+    expect(models.map((model) => model["model"])).toEqual(["anthropic/claude-sonnet-4-5", "openai/gpt-5"])
+    expect(models[0]?.["cost_per_mtok"]).toEqual({ input: 3, output: 15, cache_read: 0.3 })
+    expect(models[0]?.["context"]).toBe(200_000)
+    expect(models[1]?.["cost_per_mtok"]).toBeUndefined()
+
+    const bounded = structured(
+      await r.client.callTool({ name: "banyan_models", arguments: { query: "sonnet", limit: 1 } }),
+    )
+    expect(bounded["total"]).toBe(1)
+    expect((bounded["models"] as unknown[]).length).toBe(1)
+  })
+
+  test("banyan_task_start rejects an unknown model before creating a session", async () => {
+    const r = await rig()
+    rigs.push(r)
+    r.port.models = [{ model: "anthropic/claude-sonnet-4-5", name: "Claude Sonnet 4.5", context: 200_000 }]
+    const rejected = await r.client.callTool({
+      name: "banyan_task_start",
+      arguments: { prompt: "edit files", model: "anthropic/claude-sonet-4-5" },
+    })
+    expect(rejected.isError).toBe(true)
+    expect(resourceText(rejected.content[0] as { text?: string })).toContain("UNKNOWN_MODEL")
+    expect(resourceText(rejected.content[0] as { text?: string })).toContain("anthropic/claude-sonnet-4-5")
+    expect(r.port.calls.createSession).toHaveLength(0)
+  })
+
+  test("banyan_task_list is bounded and reports total/omitted, title and updated_at", async () => {
+    const r = await rig()
+    rigs.push(r)
+    const start = async (prompt: string): Promise<string> =>
+      String(structured(await r.client.callTool({ name: "banyan_task_start", arguments: { prompt } }))["task_id"])
+    const first = await start("alpha task\nmore detail")
+    await start("beta task")
+    const bounded = structured(
+      await r.client.callTool({ name: "banyan_task_list", arguments: { status: "all", limit: 1 } }),
+    )
+    expect(bounded["total"]).toBe(2)
+    expect(bounded["omitted"]).toBe(1)
+    const all = structured(await r.client.callTool({ name: "banyan_task_list", arguments: { status: "all" } }))
+    const nodes = all["tasks"] as Array<Record<string, unknown>>
+    const alpha = nodes.find((node) => node["task_id"] === first)!
+    expect(alpha["title"]).toBe("alpha task")
+    expect(typeof alpha["updated_at"]).toBe("string")
+    expect(alpha["pending"]).toBeUndefined()
+    expect(alpha["children"]).toBeUndefined()
+    const scoped = structured(
+      await r.client.callTool({ name: "banyan_task_list", arguments: { task_id: first } }),
+    )
+    expect((scoped["tasks"] as Array<Record<string, unknown>>).map((node) => node["task_id"])).toEqual([first])
+
+    const unknown = await r.client.callTool({ name: "banyan_task_list", arguments: { task_id: "missing" } })
+    expect(unknown.isError).toBe(true)
+    expect(resourceText(unknown.content[0] as { text?: string })).toContain("UNKNOWN_TASK")
+  })
 })

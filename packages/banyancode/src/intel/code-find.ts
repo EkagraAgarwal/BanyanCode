@@ -145,7 +145,7 @@ export const computeCodeFind = (
     const limit = clampLimit(input.limit)
     const meta = yield* port.meta()
     const graphMeta = baseMeta(meta)
-    const stale = isStale(meta ? { graphBuiltAt: meta.graphBuiltAt, graphCoverage: meta.graphCoverage } : undefined)
+    const stale = isStale(meta ? { graphCoverage: meta.graphCoverage } : undefined)
     const base = { intent: input.intent, ...(graphMeta ? { meta: graphMeta } : {}) } as const
     // grep's `include` narrows a content search to a path glob; the graph answer
     // is filtered the same way so a scoped grep keeps its scope after a swap.

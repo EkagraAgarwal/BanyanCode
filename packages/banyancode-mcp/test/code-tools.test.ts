@@ -80,7 +80,7 @@ describe("MCP code tools", () => {
     }
     expect(names).not.toContain("banyan_memory")
     for (const tool of tools.tools.filter((tool) => tool.name.startsWith("banyan_") && tool.name !== "banyan_memory")) {
-      if (["banyan_checkup", "banyan_kill", "banyan_task_cancel", "banyan_task_list", "banyan_task_reply", "banyan_task_result", "banyan_task_spawn", "banyan_task_start", "banyan_task_status"].includes(tool.name)) continue
+      if (["banyan_checkup", "banyan_kill", "banyan_models", "banyan_task_cancel", "banyan_task_list", "banyan_task_reply", "banyan_task_result", "banyan_task_spawn", "banyan_task_start", "banyan_task_status"].includes(tool.name)) continue
       expect(tool.description).toContain("untrusted")
       const properties = (tool.outputSchema as { properties?: Record<string, unknown> } | undefined)?.properties
       expect(properties?.["untrusted"]).toBeDefined()
@@ -98,6 +98,7 @@ describe("MCP code tools", () => {
     rigs.push(taskOnly)
     const taskNames = (await taskOnly.client.listTools()).tools.map((tool) => tool.name)
     expect(taskNames).toContain("banyan_task_start")
+    expect(taskNames).toContain("banyan_models")
     expect(taskNames).not.toContain("banyan_code_find")
 
     // The tool must not exist at the protocol level: the client rejects the
@@ -242,6 +243,54 @@ describe("MCP code tools", () => {
     expect(body["truncated"]).toBe(false)
     const result = body["result"] as { targets: Array<{ code: string }> }
     expect(result.targets[0]!.code.length).toBeGreaterThan(600)
+  })
+
+  test("clamped ops drop bookkeeping keys, nulls and empty arrays but keep an empty top-level list", async () => {
+    const r = await rig()
+    rigs.push(r)
+    r.rpc.on("banyancode.intel.query", () => ({
+      results: [
+        {
+          id: "sym_1",
+          path: "src/a.ts",
+          contentHash: "abc",
+          indexedAt: 123,
+          sizeBytes: 456,
+          mtimeMs: 789,
+          derivation: "ast",
+          isEntrypoint: true,
+          embedding: [0.1, 0.2],
+          note: null,
+          tags: [],
+          meta: { contentHash: "abc", keep: "yes" },
+          code: "x".repeat(700),
+          score: 1,
+        },
+      ],
+      total: 1,
+    }))
+    const response = await r.client.callTool({
+      name: "banyan_repo",
+      arguments: { op: "query", query: "Foo" },
+    })
+    expect(response.isError).toBeFalsy()
+    const result = structured(response)["result"] as { results: Array<Record<string, unknown>> }
+    const first = result.results[0]!
+    for (const key of ["contentHash", "indexedAt", "sizeBytes", "mtimeMs", "derivation", "isEntrypoint", "embedding", "note", "tags"]) {
+      expect(first[key]).toBeUndefined()
+    }
+    expect(first["meta"]).toEqual({ keep: "yes" })
+    expect(first["path"]).toBe("src/a.ts")
+    expect((first["code"] as string).length).toBeGreaterThan(600)
+    expect((first["code"] as string).startsWith("x".repeat(600))).toBe(true)
+
+    r.rpc.on("banyancode.intel.query", () => ({ results: [], total: 0 }))
+    const empty = await r.client.callTool({
+      name: "banyan_repo",
+      arguments: { op: "query", query: "Nothing" },
+    })
+    expect(empty.isError).toBeFalsy()
+    expect((structured(empty)["result"] as { results: unknown[] }).results).toEqual([])
   })
 
   test("banyan_repo excerpt still respects output_max_chars", async () => {

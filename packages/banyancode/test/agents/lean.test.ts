@@ -200,8 +200,6 @@ const readiness = (totalFiles: number) => ({
   status: () => Effect.succeed({ reason: "ready", autoBuilt: false, totalFiles } as const),
 })
 
-const TOOL_GUIDE = [{ id: "codegraph", description: "Build (or rebuild) the code graph. Extra detail." }]
-
 const runHooks = async (
   event: SessionContext,
   order: "orchestration-first" | "policy-first",
@@ -209,7 +207,7 @@ const runHooks = async (
 ) => {
   const orchestration = await orchestrationHook(values)
   const policy = (target: SessionContext) =>
-    Effect.runPromise(appendPolicy(target, { readiness: readiness(42), config: config(values), toolGuide: TOOL_GUIDE }))
+    Effect.runPromise(appendPolicy(target, { readiness: readiness(42), config: config(values) }))
   if (order === "orchestration-first") {
     await Effect.runPromise(orchestration(event))
     await policy(event)
@@ -245,9 +243,8 @@ describe("lean context", () => {
       expect(event.tools).toEqual(slimTools(tools()))
       // Nothing from the orchestration or repository-intelligence blocks leaks in.
       const text = event.system.map((part) => part.text).join("\n")
-      expect(text).not.toContain("BanyanCode orchestration")
-      expect(text).not.toContain("Repository intelligence is the canonical interface")
-      expect(text).not.toContain("## BanyanCode tool guide")
+      expect(text).not.toContain("## Working with subagents")
+      expect(text).not.toContain("## Code graph")
     }
   })
 
@@ -259,13 +256,13 @@ describe("lean context", () => {
     expect(event.system).toEqual(once)
   })
 
-  test("a non-lean agent (build) is byte-for-byte unchanged", async () => {
+  test("a non-lean agent (build) gets both blocks and keeps its tools", async () => {
     const event = context("build")
+    event.tools.subagent = structuredClone(event.tools.read!)
     const before = structuredClone(event.tools)
     await runHooks(event, "orchestration-first")
 
     const expectedPolicy = policySystemParts({
-      tools: TOOL_GUIDE,
       graph: { state: "ready", symbols: 42 },
       stablePrefix: true,
     })

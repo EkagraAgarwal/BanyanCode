@@ -23,11 +23,12 @@ import {
 import { detectStuck, suggestCheckupSeconds } from "./stuck"
 import { DEFAULT_MAX_STEPS, evaluateBudget, type Budget } from "./budget"
 import path from "node:path"
+import { REPORT_REQUEST } from "./receipt"
 import { newTaskHandle } from "./task-handle"
 import { BUILTIN_PROFILE_NAMES, autoDecision, decide, profileRules, resolveProfile } from "./autonomy"
 import type { EngineEvent } from "./events"
 import { SYNTHETIC_AGGREGATE, transcriptEvents, type TranscriptMessage } from "./transcript"
-import type { FormSummary, PermissionRequest, SessionPort, SessionSummary } from "./session-client"
+import type { FormSummary, PermissionRequest, PortModel, SessionPort, SessionSummary } from "./session-client"
 import { DEFAULT_LOCAL_SLOTS, type LocalProvider, type ResolvedConfig } from "./config"
 
 export type TaskStatus = "queued" | "running" | "needs_input" | "done" | "failed" | "cancelled"
@@ -47,8 +48,10 @@ export type PendingAsk = {
 export type TaskWorktree = {
   directory: string
   projectID: string
-  /** True when the engine created the checkout and must remove it on settle. */
+  /** True when the engine created the checkout; it is removed on settle only when the task changed nothing. */
   created: boolean
+  /** The finished task left changes here, so the checkout belongs to the caller now. */
+  kept?: boolean
 }
 
 /** Where a queued local task sits in its provider's FIFO line. */
@@ -158,7 +161,7 @@ export type CheckupReport = {
   summary: { active: number; needs_input: number; done: number; failed: number }
 }
 
-export type ResultDetail = "summary" | "diff" | "transcript"
+export type ResultDetail = "summary" | "report" | "diff" | "transcript"
 
 export type TaskResult = {
   task_id: string
@@ -181,13 +184,16 @@ export type TaskResult = {
     error?: string
     error_code?: string
     worktree?: string
+    files?: Array<{ file: string; additions: number; deletions: number }>
   }
+  /** The worker's whole final message (detail "report"). */
+  report?: string
   diff?: Array<{ file: string; status: string; additions: number; deletions: number; patch?: string }>
   transcript?: {
     messages: Array<{
       role: string
       text: string
-      tool_calls?: Array<{ name: string; status?: string; error?: string }>
+      tool_calls?: Array<{ name: string; target?: string; status?: string; error?: string }>
     }>
     cursor?: string
     truncated: boolean
@@ -196,16 +202,32 @@ export type TaskResult = {
 
 export type TaskTreeNode = {
   task_id: string
+  title: string
   status: TaskStatus
   phase: TaskPhase
   agent?: string
   model?: string
   isolation: "shared" | "worktree"
   cost: number
-  pending: number
+  pending?: number
   queue?: TaskQueue
   last_text?: string
-  children: TaskTreeNode[]
+  updated_at: string
+  children?: TaskTreeNode[]
+}
+
+export type TreeStatusFilter = "active" | "recent" | "all"
+
+export type TreeResult = {
+  tasks: TaskTreeNode[]
+  total: number
+  omitted: number
+}
+
+export type ModelSearchResult = {
+  models: PortModel[]
+  total: number
+  omitted: number
 }
 
 export type TaskEngineOptions = {
@@ -230,6 +252,8 @@ const LOCAL_KEY = "banyan_local_provider"
 const DEFAULT_SWEEP_INTERVAL_MS = 7_500
 const MIN_SWEEP_INTERVAL_MS = 1_000
 const DEFAULT_EVENT_QUEUE_BOUND = 1024
+const MODEL_LOAD_RETRIES = 8
+const MODEL_LOAD_DELAY_MS = 250
 const REHYDRATE_LIST_LIMIT = 200
 const REHYDRATE_CACHE_MS = 10_000
 // A default checkup reports a finished task once, and only if it finished this
@@ -259,6 +283,21 @@ export class UnknownTaskError extends Error {
   readonly code = "UNKNOWN_TASK" as const
   constructor(handle: string) {
     super(`unknown or expired task handle: ${handle}. Start a new task with banyan_task_start.`)
+  }
+}
+
+export class UnknownModelError extends Error {
+  readonly code = "UNKNOWN_MODEL" as const
+  readonly model: string
+  readonly suggestions: string[]
+  constructor(model: string, suggestions: string[]) {
+    super(
+      suggestions.length > 0
+        ? `unknown model "${model}". Closest known models: ${suggestions.join(", ")}. Use banyan_models to list valid ids.`
+        : `unknown model "${model}". Use banyan_models to list valid ids.`,
+    )
+    this.model = model
+    this.suggestions = suggestions
   }
 }
 
@@ -419,6 +458,7 @@ export class TaskEngine {
     if (this.closed) throw new McpKilledError()
     assertAllowed(this.config, input)
     this.assertKnownProfile(input.autonomy)
+    if (input.model !== undefined) await this.assertModelKnown(input.model)
     const profile = resolveProfile(this.config.autonomy, input.autonomy)
     return this.createWithIsolation(input, profile.name, undefined)
   }
@@ -491,7 +531,7 @@ export class TaskEngine {
         directory: worktree?.directory ?? this.root,
       })
     } catch (error) {
-      if (worktree !== undefined) await this.releaseWorktree(worktree).catch(() => undefined)
+      if (worktree !== undefined) await this.releaseWorktree(worktree, true).catch(() => undefined)
       throw error
     }
     const record: TaskRecord = {
@@ -558,6 +598,12 @@ export class TaskEngine {
       throw new Error(`spawn requested ${subtasks.length} subtasks but max_subagents is ${cap}`)
     }
     for (const subtask of subtasks) this.assertKnownProfile(subtask.autonomy)
+    const models = subtasks.some((subtask) => subtask.model !== undefined) ? await this.availableModels() : undefined
+    if (models !== undefined) {
+      for (const subtask of subtasks) {
+        if (subtask.model !== undefined) await this.assertModelKnown(subtask.model, models)
+      }
+    }
     const created: TaskRecord[] = []
     for (const subtask of subtasks) {
       created.push(
@@ -603,7 +649,7 @@ export class TaskEngine {
 
   private async deliverPrompt(handle: string, record: TaskRecord): Promise<void> {
     try {
-      await this.port.prompt({ sessionID: record.sessionID, text: record.prompt })
+      await this.port.prompt({ sessionID: record.sessionID, text: `${record.prompt}\n\n${REPORT_REQUEST}` })
       await this.refresh(handle).catch(() => undefined)
     } catch (error) {
       this.patch(handle, {
@@ -681,7 +727,7 @@ export class TaskEngine {
       if (current.status === "running" || current.status === "queued" || current.status === "needs_input") {
         await this.refresh(current.handle).catch(() => undefined)
       }
-      const after = input.cursorState[current.handle] ?? 0
+      const after = input.cursorState[current.handle] ?? (isTerminal(current.status) ? current.lastCheckupSeq : 0)
       const drained = this.drainLive(current.handle)
       const events = await this.selectEvents(current.sessionID, after, drained)
       // Seed the call-id names: a call's name may have arrived before the cursor.
@@ -770,6 +816,9 @@ export class TaskEngine {
         },
       })
       await this.maybeSettle(final.handle).catch(() => undefined)
+      // A finished task has nothing new to page; keep it out of the cursor so
+      // the cursor does not grow with every task ever run.
+      if (isTerminal(final.status)) delete cursorOut[final.handle]
     }
     this.updateSweepTimer()
     return {
@@ -985,14 +1034,13 @@ export class TaskEngine {
     await this.port
       .updateMetadata({ sessionID: record.sessionID, metadata: { [STATE_KEY]: failure !== undefined ? "failed" : "cancelled" } })
       .catch(() => undefined)
-    if (record.worktree !== undefined) await this.releaseWorktree(record.worktree).catch(() => undefined)
     this.patch(handle, {
       status: failure !== undefined ? "failed" : "cancelled",
       phase: "finished",
       pending: [],
-      ...(record.worktree !== undefined ? { worktree: undefined } : {}),
       ...(failure !== undefined ? { errorCode: failure.errorCode, error: failure.error } : {}),
     })
+    await this.settleWorktree(handle)
     await this.dequeueNext().catch(() => undefined)
     return this.get(handle)
   }
@@ -1015,7 +1063,11 @@ export class TaskEngine {
           this.patch(handle, { digest: transcriptDigest })
         } else if (transcriptDigest.toolFailures > current.digest.toolFailures) {
           this.patch(handle, {
-            digest: { ...current.digest, toolFailures: transcriptDigest.toolFailures },
+            digest: {
+              ...current.digest,
+              toolFailures: transcriptDigest.toolFailures,
+              unresolvedFailures: transcriptDigest.unresolvedFailures,
+            },
           })
         }
         current = this.get(handle)
@@ -1050,6 +1102,7 @@ export class TaskEngine {
       summary.files_changed = diff.length
       summary.additions = diff.reduce((total, file) => total + file.additions, 0)
       summary.deletions = diff.reduce((total, file) => total + file.deletions, 0)
+      summary.files = diff.map((file) => ({ file: file.file, additions: file.additions, deletions: file.deletions }))
       // Only a terminal task's diff is final; caching a running diff would keep
       // reporting stale counts after later edits.
       if (isTerminal(current.status)) this.patch(handle, { diffFiles: diff.length, diffChecked: true })
@@ -1076,6 +1129,9 @@ export class TaskEngine {
 
     const result: TaskResult = { task_id: current.handle, status: current.status, detail, summary }
     if (diffResult !== undefined) result.diff = diffResult
+    if (detail === "report" && current.digest.lastText !== undefined) {
+      result.report = clip(current.digest.lastText.trim(), budgetChars)
+    }
     if (detail === "transcript") {
       const page = await this.port.messagePage({
         sessionID: current.sessionID,
@@ -1086,7 +1142,7 @@ export class TaskEngine {
       const messages: Array<{
         role: string
         text: string
-        tool_calls?: Array<{ name: string; status?: string; error?: string }>
+        tool_calls?: Array<{ name: string; target?: string; status?: string; error?: string }>
       }> = []
       let used = 0
       let truncated = false
@@ -1094,6 +1150,7 @@ export class TaskEngine {
         const text = clip(message.text ?? "", 600)
         const toolCalls = message.tools?.map((tool) => ({
           name: tool.name,
+          ...toolTarget(tool.input),
           ...(tool.status !== undefined ? { status: tool.status } : {}),
           ...(tool.error !== undefined ? { error: clip(tool.error, 300) } : {}),
         }))
@@ -1107,7 +1164,7 @@ export class TaskEngine {
                 toolCalls
                   .map(
                     (tool) =>
-                      `${tool.name}${tool.status === "error" ? " failed" : ""}` +
+                      `${tool.name}${tool.target !== undefined ? ` ${tool.target}` : ""}${tool.status === "error" ? " failed" : ""}` +
                       `${tool.error !== undefined ? `: ${tool.error}` : ""}`,
                   )
                   .join("; "),
@@ -1136,35 +1193,124 @@ export class TaskEngine {
 
   // --- list tree ------------------------------------------------------------
 
-  tree(): TaskTreeNode[] {
+  tree(input?: { status?: TreeStatusFilter; limit?: number; taskId?: string }): TreeResult {
+    const status: TreeStatusFilter = input?.status ?? "recent"
+    const limit = Math.min(200, Math.max(1, Math.floor(input?.limit ?? 20) || 20))
+    if (input?.taskId !== undefined && !this.records.has(input.taskId)) throw new UnknownTaskError(input.taskId)
     const nodes = new Map<string, TaskTreeNode>()
+    const updated = new Map<string, number>()
     for (const record of this.records.values()) {
       const queue = this.queueOf(record)
       const node: TaskTreeNode = {
         task_id: record.handle,
+        title: taskTitle(record.prompt),
         status: record.status,
         phase: record.phase,
         ...(record.agent !== undefined ? { agent: record.agent } : {}),
         ...(record.model !== undefined ? { model: record.model } : {}),
         isolation: record.isolation,
         cost: Math.round(record.cost * 10_000) / 10_000,
-        pending: record.pending.length,
+        ...(record.pending.length > 0 ? { pending: record.pending.length } : {}),
         ...(queue !== undefined ? { queue } : {}),
         ...(record.digest.lastText !== undefined
           ? { last_text: clip(record.digest.lastText.trim(), 120) }
           : {}),
-        children: [],
+        updated_at: new Date(record.updatedAt).toISOString(),
       }
       nodes.set(record.handle, node)
+      updated.set(record.handle, record.updatedAt)
     }
+    const childHandles = new Map<string, string[]>()
     const roots: TaskTreeNode[] = []
     for (const record of this.records.values()) {
       const node = nodes.get(record.handle)!
-      const parent = record.parentHandle !== undefined ? nodes.get(record.parentHandle) : undefined
-      if (parent !== undefined) parent.children.push(node)
-      else roots.push(node)
+      const parentHandle = record.parentHandle
+      if (parentHandle !== undefined && nodes.has(parentHandle)) {
+        const siblings = childHandles.get(parentHandle) ?? []
+        siblings.push(record.handle)
+        childHandles.set(parentHandle, siblings)
+      } else {
+        roots.push(node)
+      }
     }
-    return roots
+    const attach = (node: TaskTreeNode): void => {
+      const kids = (childHandles.get(node.task_id) ?? [])
+        .map((handle) => nodes.get(handle)!)
+        .sort((a, b) => (updated.get(b.task_id) ?? 0) - (updated.get(a.task_id) ?? 0))
+      for (const kid of kids) attach(kid)
+      if (kids.length > 0) node.children = kids
+    }
+    if (input?.taskId !== undefined) {
+      const root = nodes.get(input.taskId)!
+      attach(root)
+      return { tasks: [root], total: 1, omitted: 0 }
+    }
+    for (const root of roots) attach(root)
+    const matches = (node: TaskTreeNode): boolean => {
+      const record = this.records.get(node.task_id)!
+      if (status === "all") return true
+      if (record.phase !== "finished") return true
+      if (status === "active") return false
+      const finishedAt = record.finishedAt ?? record.updatedAt
+      return this.now() - finishedAt <= RECENT_MS
+    }
+    const subtreeMatches = (node: TaskTreeNode): boolean =>
+      matches(node) || (node.children ?? []).some(subtreeMatches)
+    const included = roots
+      .filter(subtreeMatches)
+      .sort((a, b) => (updated.get(b.task_id) ?? 0) - (updated.get(a.task_id) ?? 0))
+    const tasks = included.slice(0, limit)
+    return { tasks, total: included.length, omitted: included.length - tasks.length }
+  }
+
+  /** Usable models from the server port; an empty or unreadable list yields []. */
+  async availableModels(): Promise<PortModel[]> {
+    try {
+      const models = await this.port.listModels({ directory: this.root })
+      return models
+        .filter((model) => model.enabled !== false)
+        .sort((a, b) => a.model.localeCompare(b.model))
+    } catch {
+      return []
+    }
+  }
+
+  /** A server that has just started answers with an empty catalog until its providers load. */
+  private async loadedModels(retries = MODEL_LOAD_RETRIES): Promise<PortModel[]> {
+    const models = await this.availableModels()
+    if (models.length > 0 || retries === 0) return models
+    await Bun.sleep(MODEL_LOAD_DELAY_MS)
+    return this.loadedModels(retries - 1)
+  }
+
+  async searchModels(input: { query?: string; limit?: number }): Promise<ModelSearchResult> {
+    const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 20) || 20))
+    const words = (input.query ?? "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((word) => word !== "")
+    const all = await this.loadedModels()
+    const filtered =
+      words.length === 0
+        ? all
+        : all.filter((model) => {
+            const haystack = `${model.model} ${model.name}`.toLowerCase()
+            return words.every((word) => haystack.includes(word))
+          })
+    const models = filtered.slice(0, limit)
+    return { models, total: filtered.length, omitted: filtered.length - models.length }
+  }
+
+  /**
+   * Reject a model the server does not know, before any session or worktree
+   * exists. A model list that cannot be read (or is empty) never rejects.
+   */
+  async assertModelKnown(model: string, known?: PortModel[] | null): Promise<void> {
+    const base = model.split("#")[0]
+    const models = known ?? (await this.availableModels())
+    if (models.length === 0) return
+    if (models.some((entry) => entry.model === base)) return
+    throw new UnknownModelError(model, closestModels(base, models.map((entry) => entry.model)))
   }
 
   // --- rehydrate ------------------------------------------------------------
@@ -1797,19 +1943,32 @@ export class TaskEngine {
     return { directory: created.directory, projectID: rootProject.id, created: true }
   }
 
-  private async releaseWorktree(worktree: TaskWorktree): Promise<void> {
+  private async releaseWorktree(worktree: TaskWorktree, force: boolean): Promise<void> {
     if (!worktree.created) return
-    await this.port.removeWorktree({ projectID: worktree.projectID, directory: worktree.directory, force: true })
+    await this.port.removeWorktree({ projectID: worktree.projectID, directory: worktree.directory, force })
+  }
+
+  // The checkout is the only place a worker's uncommitted edits exist, so it is
+  // removed only when the diff is known to be empty. The removal is not forced:
+  // files the diff missed make git refuse, and the checkout stays.
+  private async settleWorktree(handle: string): Promise<void> {
+    await this.reconcileDiff(handle)
+    const record = this.records.get(handle)
+    if (record?.worktree?.created !== true || record.worktree.kept === true) return
+    const removed =
+      record.diffFiles === 0 &&
+      (await this.releaseWorktree(record.worktree, false).then(
+        () => true,
+        () => false,
+      ))
+    this.patch(handle, { worktree: removed ? undefined : { ...record.worktree, kept: true } })
   }
 
   private async maybeSettle(handle: string): Promise<void> {
     const record = this.records.get(handle)
     if (!record) return
     if (record.status !== "done" && record.status !== "failed" && record.status !== "cancelled") return
-    if (record.worktree !== undefined) {
-      await this.releaseWorktree(record.worktree).catch(() => undefined)
-      this.patch(handle, { worktree: undefined })
-    }
+    await this.settleWorktree(handle)
     await this.dequeueNext().catch(() => undefined)
     this.updateSweepTimer()
   }
@@ -1880,6 +2039,45 @@ export class TaskEngine {
 
 const clip = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`
+
+// The one argument that says what a call was about, so a transcript page reads
+// as "read src/a.ts" instead of "read".
+const TARGET_KEYS = ["path", "filePath", "file_path", "file", "command", "pattern", "query", "url", "description"] as const
+const toolTarget = (input: Record<string, unknown> | undefined): { target?: string } => {
+  const target = TARGET_KEYS.map((key) => input?.[key]).find((value) => typeof value === "string" && value !== "")
+  return typeof target === "string" ? { target: clip(target.replace(/\s+/g, " "), 100) } : {}
+}
+
+const RECENT_MS = 24 * 60 * 60 * 1000
+
+export const taskTitle = (prompt: string): string => {
+  const raw = prompt.replace(/^\[banyan\]\s*/, "")
+  const first = raw.split("\n")[0]?.trim() ?? ""
+  return first.length > 80 ? `${first.slice(0, 79)}…` : first
+}
+
+const editDistance = (a: string, b: string): number => {
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i++) {
+    let previous = row[0]
+    row[0] = i
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j]
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1))
+      previous = above
+    }
+  }
+  return row[b.length]
+}
+
+const closestModels = (model: string, known: string[]): string[] => {
+  const target = model.toLowerCase()
+  return known
+    .map((id) => ({ id, distance: editDistance(target, id.toLowerCase()) }))
+    .sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id))
+    .slice(0, 5)
+    .map((entry) => entry.id)
+}
 
 const sessionTitle = (prompt: string): string => {
   const first = prompt.split("\n")[0]?.trim() ?? ""
@@ -1953,13 +2151,14 @@ const budgetFromMetadata = (raw: string | undefined, fallbackCost: number): Budg
 const isTerminal = (status: TaskStatus): boolean =>
   status === "done" || status === "failed" || status === "cancelled"
 
-// `done` alone is not honest when the only action failed or was refused.
+// `done` alone is not honest when an action failed for good or was refused. A
+// failure the worker retried and got past is normal work, not a warning.
 export const taskFilesChanged = (record: TaskRecord): number =>
   isTerminal(record.status) && record.diffFiles !== undefined ? record.diffFiles : record.digest.files.length
 
 export const taskDoneWithFailures = (record: TaskRecord): boolean =>
   record.status === "done" &&
-  (record.digest.toolFailures > 0 || record.digest.executionsFailed > 0 || record.refusedApprovals > 0)
+  (record.digest.unresolvedFailures.length > 0 || record.digest.executionsFailed > 0 || record.refusedApprovals > 0)
 
 const statusFromSession = (session: SessionSummary): TaskStatus => {
   if (session.outcome === "failed") return "failed"

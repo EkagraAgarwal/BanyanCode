@@ -109,6 +109,26 @@ describe("gateway execute hooks", () => {
     })
   })
 
+  test("a linked worktree searches its own files, never the main checkout's index", async () => {
+    const routed = async (directory: string, options: HarnessOptions) => {
+      const event = before("grep", { pattern: "AuthManager" })
+      await withGateway(
+        directory,
+        {},
+        probeOf({ symbolHits: 2 }),
+        (harness) => Effect.runPromise(callHook(harness.tool.get("execute.before"), event)),
+        options,
+      )
+      return event.tool
+    }
+    await withTemp((main) =>
+      withTemp(async (directory) => {
+        expect(await routed(main, {})).toBe("code_find")
+        expect(await routed(directory, { canonical: main })).toBe("grep")
+      }),
+    )
+  })
+
   test("an unbuilt graph falls back, runs grep, and says why", async () => {
     await withTemp(async (directory) => {
       await withGateway(directory, {}, probeOf({ graphBuilt: false, stale: true }), async (harness, storage) => {

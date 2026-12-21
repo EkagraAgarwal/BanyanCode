@@ -57,6 +57,36 @@ describe("codegraph commands against a real server", () => {
     }
   }, 180_000)
 
+  test("build follows a build that is already running instead of leaving it", async () => {
+    let polls = 0
+    const started: string[] = []
+    const fake = fakeServer((_request, url) => {
+      if (url.pathname === "/api/rpc/banyancode.codegraph/build") {
+        started.push(url.pathname)
+        return rpcOutput({ ok: true })
+      }
+      if (url.pathname !== "/api/rpc/banyancode.codegraph/status") return undefined
+      polls += 1
+      const base = { done: polls, total: 3, startedAt: 1 }
+      return rpcOutput({
+        databasePath: "graph.db",
+        build:
+          polls < 3
+            ? { ...base, status: "running", phase: "parsing" }
+            : { ...base, status: "completed", result: { indexed: 3, skipped: 0, duration_ms: 1000 } },
+      })
+    })
+    try {
+      const result = await cli(root, ["codegraph", "build", "--server", fake.url])
+      expect(plain(result.stderr)).toContain("following it")
+      expect(plain(result.stderr)).toContain("✓ codegraph built (indexed 3")
+      expect(result.exitCode).toBe(0)
+      expect(started).toEqual([])
+    } finally {
+      fake.stop()
+    }
+  }, 180_000)
+
   test("build indexes the root, remove clears it, and a second remove is a no-op", async () => {
     const build = await cli(root, ["codegraph", "build", "--root", project, "--timeout", "120", "--server", server.url])
     expect(build.exitCode).toBe(0)

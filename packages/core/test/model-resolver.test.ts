@@ -19,6 +19,7 @@ interface ModelOptions {
   readonly providerID?: Provider.ID
   readonly canonical?: Provider.ID
   readonly modelID?: string
+  readonly family?: string
   readonly compatibility?: Compatibility
   readonly settings?: Info["settings"]
   readonly headers?: Info["headers"]
@@ -33,6 +34,7 @@ function model(packageName: string | undefined, options: ModelOptions = {}) {
     modelID: ID.make(options.modelID ?? "api-test-model"),
     providerID: options.providerID ?? Provider.ID.make("test-provider"),
     canonical: options.canonical,
+    family: options.family === undefined ? undefined : Model.Family.make(options.family),
     name: "Test model",
     compatibility: options.compatibility,
     package: packageName,
@@ -1631,6 +1633,28 @@ describe("ModelResolver", () => {
             }),
         },
       )
+    }),
+  )
+
+  it.effect("waits 10 minutes for headers from Gemini and DeepSeek models unless settings say otherwise", () =>
+    Effect.gen(function* () {
+      const timeout = (providerID: string, family: string | undefined, settings: Info["settings"] = {}) =>
+        ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.make(providerID),
+            family,
+            settings: { baseURL: "https://compatible.example/v1", apiKey: "secret", ...settings },
+          }),
+        ).pipe(Effect.map((resolved) => resolved.defaults?.http?.headerTimeout))
+
+      expect(yield* timeout("google-vertex", "gemini")).toBe(600_000)
+      expect(yield* timeout("opencode", "gemini-pro")).toBe(600_000)
+      expect(yield* timeout("deepseek", "deepseek-flash")).toBe(600_000)
+      expect(yield* timeout("opencode-go", "deepseek-pro")).toBe(600_000)
+      expect(yield* timeout("opencode", "claude-sonnet")).toBe(300_000)
+      expect(yield* timeout("opencode", undefined)).toBe(300_000)
+      expect(yield* timeout("google-vertex", "gemini", { headerTimeout: 120_000 })).toBe(120_000)
+      expect(yield* timeout("deepseek", "deepseek-flash", { headerTimeout: false })).toBe(false)
     }),
   )
 
