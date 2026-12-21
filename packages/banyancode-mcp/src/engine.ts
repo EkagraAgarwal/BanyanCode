@@ -27,7 +27,7 @@ import { newTaskHandle } from "./task-handle"
 import { BUILTIN_PROFILE_NAMES, autoDecision, decide, profileRules, resolveProfile } from "./autonomy"
 import type { EngineEvent } from "./events"
 import { SYNTHETIC_AGGREGATE, transcriptEvents, type TranscriptMessage } from "./transcript"
-import type { FormSummary, PermissionRequest, SessionPort, SessionSummary } from "./session-client"
+import type { FormSummary, PermissionRequest, PortModel, SessionPort, SessionSummary } from "./session-client"
 import { DEFAULT_LOCAL_SLOTS, type LocalProvider, type ResolvedConfig } from "./config"
 
 export type TaskStatus = "queued" | "running" | "needs_input" | "done" | "failed" | "cancelled"
@@ -196,16 +196,32 @@ export type TaskResult = {
 
 export type TaskTreeNode = {
   task_id: string
+  title: string
   status: TaskStatus
   phase: TaskPhase
   agent?: string
   model?: string
   isolation: "shared" | "worktree"
   cost: number
-  pending: number
+  pending?: number
   queue?: TaskQueue
   last_text?: string
-  children: TaskTreeNode[]
+  updated_at: string
+  children?: TaskTreeNode[]
+}
+
+export type TreeStatusFilter = "active" | "recent" | "all"
+
+export type TreeResult = {
+  tasks: TaskTreeNode[]
+  total: number
+  omitted: number
+}
+
+export type ModelSearchResult = {
+  models: PortModel[]
+  total: number
+  omitted: number
 }
 
 export type TaskEngineOptions = {
@@ -259,6 +275,21 @@ export class UnknownTaskError extends Error {
   readonly code = "UNKNOWN_TASK" as const
   constructor(handle: string) {
     super(`unknown or expired task handle: ${handle}. Start a new task with banyan_task_start.`)
+  }
+}
+
+export class UnknownModelError extends Error {
+  readonly code = "UNKNOWN_MODEL" as const
+  readonly model: string
+  readonly suggestions: string[]
+  constructor(model: string, suggestions: string[]) {
+    super(
+      suggestions.length > 0
+        ? `unknown model "${model}". Closest known models: ${suggestions.join(", ")}. Use banyan_models to list valid ids.`
+        : `unknown model "${model}". Use banyan_models to list valid ids.`,
+    )
+    this.model = model
+    this.suggestions = suggestions
   }
 }
 
@@ -419,6 +450,7 @@ export class TaskEngine {
     if (this.closed) throw new McpKilledError()
     assertAllowed(this.config, input)
     this.assertKnownProfile(input.autonomy)
+    if (input.model !== undefined) await this.assertModelKnown(input.model)
     const profile = resolveProfile(this.config.autonomy, input.autonomy)
     return this.createWithIsolation(input, profile.name, undefined)
   }
@@ -558,6 +590,12 @@ export class TaskEngine {
       throw new Error(`spawn requested ${subtasks.length} subtasks but max_subagents is ${cap}`)
     }
     for (const subtask of subtasks) this.assertKnownProfile(subtask.autonomy)
+    const models = subtasks.some((subtask) => subtask.model !== undefined) ? await this.availableModels() : undefined
+    if (models !== undefined) {
+      for (const subtask of subtasks) {
+        if (subtask.model !== undefined) await this.assertModelKnown(subtask.model, models)
+      }
+    }
     const created: TaskRecord[] = []
     for (const subtask of subtasks) {
       created.push(
@@ -1136,35 +1174,116 @@ export class TaskEngine {
 
   // --- list tree ------------------------------------------------------------
 
-  tree(): TaskTreeNode[] {
+  tree(input?: { status?: TreeStatusFilter; limit?: number; taskId?: string }): TreeResult {
+    const status: TreeStatusFilter = input?.status ?? "recent"
+    const limit = Math.min(200, Math.max(1, Math.floor(input?.limit ?? 20) || 20))
+    if (input?.taskId !== undefined && !this.records.has(input.taskId)) throw new UnknownTaskError(input.taskId)
     const nodes = new Map<string, TaskTreeNode>()
+    const updated = new Map<string, number>()
     for (const record of this.records.values()) {
       const queue = this.queueOf(record)
       const node: TaskTreeNode = {
         task_id: record.handle,
+        title: taskTitle(record.prompt),
         status: record.status,
         phase: record.phase,
         ...(record.agent !== undefined ? { agent: record.agent } : {}),
         ...(record.model !== undefined ? { model: record.model } : {}),
         isolation: record.isolation,
         cost: Math.round(record.cost * 10_000) / 10_000,
-        pending: record.pending.length,
+        ...(record.pending.length > 0 ? { pending: record.pending.length } : {}),
         ...(queue !== undefined ? { queue } : {}),
         ...(record.digest.lastText !== undefined
           ? { last_text: clip(record.digest.lastText.trim(), 120) }
           : {}),
-        children: [],
+        updated_at: new Date(record.updatedAt).toISOString(),
       }
       nodes.set(record.handle, node)
+      updated.set(record.handle, record.updatedAt)
     }
+    const childHandles = new Map<string, string[]>()
     const roots: TaskTreeNode[] = []
     for (const record of this.records.values()) {
       const node = nodes.get(record.handle)!
-      const parent = record.parentHandle !== undefined ? nodes.get(record.parentHandle) : undefined
-      if (parent !== undefined) parent.children.push(node)
-      else roots.push(node)
+      const parentHandle = record.parentHandle
+      if (parentHandle !== undefined && nodes.has(parentHandle)) {
+        const siblings = childHandles.get(parentHandle) ?? []
+        siblings.push(record.handle)
+        childHandles.set(parentHandle, siblings)
+      } else {
+        roots.push(node)
+      }
     }
-    return roots
+    const attach = (node: TaskTreeNode): void => {
+      const kids = (childHandles.get(node.task_id) ?? [])
+        .map((handle) => nodes.get(handle)!)
+        .sort((a, b) => (updated.get(b.task_id) ?? 0) - (updated.get(a.task_id) ?? 0))
+      for (const kid of kids) attach(kid)
+      if (kids.length > 0) node.children = kids
+    }
+    if (input?.taskId !== undefined) {
+      const root = nodes.get(input.taskId)!
+      attach(root)
+      return { tasks: [root], total: 1, omitted: 0 }
+    }
+    for (const root of roots) attach(root)
+    const matches = (node: TaskTreeNode): boolean => {
+      const record = this.records.get(node.task_id)!
+      if (status === "all") return true
+      if (record.phase !== "finished") return true
+      if (status === "active") return false
+      const finishedAt = record.finishedAt ?? record.updatedAt
+      return this.now() - finishedAt <= RECENT_MS
+    }
+    const subtreeMatches = (node: TaskTreeNode): boolean =>
+      matches(node) || (node.children ?? []).some(subtreeMatches)
+    const included = roots
+      .filter(subtreeMatches)
+      .sort((a, b) => (updated.get(b.task_id) ?? 0) - (updated.get(a.task_id) ?? 0))
+    const tasks = included.slice(0, limit)
+    return { tasks, total: included.length, omitted: included.length - tasks.length }
+  }
+
+  /** Usable models from the server port; an empty or unreadable list yields []. */
+  async availableModels(): Promise<PortModel[]> {
+    try {
+      const models = await this.port.listModels({ directory: this.root })
+      return models
+        .filter((model) => model.enabled !== false)
+        .sort((a, b) => a.model.localeCompare(b.model))
+    } catch {
+      return []
+    }
+  }
+
+  async searchModels(input: { query?: string; limit?: number }): Promise<ModelSearchResult> {
+    const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 20) || 20))
+    const words = (input.query ?? "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((word) => word !== "")
+    const all = await this.availableModels()
+    const filtered =
+      words.length === 0
+        ? all
+        : all.filter((model) => {
+            const haystack = `${model.model} ${model.name}`.toLowerCase()
+            return words.every((word) => haystack.includes(word))
+          })
+    const models = filtered.slice(0, limit)
+    return { models, total: filtered.length, omitted: filtered.length - models.length }
+  }
+
+  /**
+   * Reject a model the server does not know, before any session or worktree
+   * exists. A model list that cannot be read (or is empty) never rejects.
+   */
+  async assertModelKnown(model: string, known?: PortModel[] | null): Promise<void> {
+    const base = model.split("#")[0]
+    const models = known ?? (await this.availableModels())
+    if (models.length === 0) return
+    if (models.some((entry) => entry.model === base)) return
+    throw new UnknownModelError(model, closestModels(base, models.map((entry) => entry.model)))
   }
 
   // --- rehydrate ------------------------------------------------------------
@@ -1880,6 +1999,37 @@ export class TaskEngine {
 
 const clip = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`
+
+const RECENT_MS = 24 * 60 * 60 * 1000
+
+const taskTitle = (prompt: string): string => {
+  const raw = prompt.replace(/^\[banyan\]\s*/, "")
+  const first = raw.split("\n")[0]?.trim() ?? ""
+  return first.length > 80 ? `${first.slice(0, 79)}…` : first
+}
+
+const editDistance = (a: string, b: string): number => {
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i++) {
+    let previous = row[0]
+    row[0] = i
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j]
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1))
+      previous = above
+    }
+  }
+  return row[b.length]
+}
+
+const closestModels = (model: string, known: string[]): string[] => {
+  const target = model.toLowerCase()
+  return known
+    .map((id) => ({ id, distance: editDistance(target, id.toLowerCase()) }))
+    .sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id))
+    .slice(0, 5)
+    .map((entry) => entry.id)
+}
 
 const sessionTitle = (prompt: string): string => {
   const first = prompt.split("\n")[0]?.trim() ?? ""
