@@ -7,7 +7,8 @@
 // Semantics ported from v1 packages/opencode/script/publish.ts:
 //   - every staged package version must match the resolved version
 //   - `npm view <name>@<version>` short-circuits an already-published package
-//   - per-platform packages publish first, the `banyancode` umbrella last
+//   - an upload npm already has counts as done, so a retried upload cannot fail a release
+//   - per-platform packages publish first; the `banyancode` umbrella follows once npm lists them all
 //   - the npm dist-tag is the release channel (latest | dev | next)
 //
 // `--dry-run` never touches the network: it runs `npm pack` for each staged
@@ -18,6 +19,7 @@ import { mkdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { BanyanVersion } from "./version"
 import { BanyanPlatforms } from "./platforms"
+import { NpmRegistry } from "./npm-registry"
 
 const args = process.argv.slice(2)
 const flag = (name: string): string | undefined => {
@@ -109,7 +111,11 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(failure)
   throw new Error(`${failures.length} platform package(s) failed; the umbrella was not published. Re-run to fill the gaps.`)
 }
+// npm accepts an upload minutes before it can be installed. An umbrella that goes
+// live first would install without its platform binary.
+if (!dryRun) await NpmRegistry.waitUntilVisible(platforms.map((entry) => ({ name: entry.name, version })))
 await release(umbrella)
+if (!dryRun) await NpmRegistry.waitUntilVisible([{ name: umbrella.name, version }])
 
 async function release(entry: (typeof manifests)[number]) {
   // pack() finds its tarball by listing the destination, so parallel packs each get their own.
@@ -193,15 +199,10 @@ async function listTarball(archive: string): Promise<string[]> {
   return result.stdout.toString().split(/\r?\n/).filter(Boolean)
 }
 
-async function published(name: string, packageVersion: string): Promise<boolean> {
-  return (await $`npm view ${name}@${packageVersion} version`.nothrow().quiet()).exitCode === 0
-}
-
 async function publish(entry: { name: string; directory: string }, archive: string): Promise<void> {
-  if (await published(entry.name, version)) {
+  if (await NpmRegistry.isVisible({ name: entry.name, version })) {
     console.log(`  already published ${entry.name}@${version}`)
     return
   }
-  await $`npm publish ${archive} --access public --tag ${channel}`.cwd(work)
-  console.log(`  published ${entry.name}@${version} (${channel})`)
+  console.log(`  ${await NpmRegistry.upload({ name: entry.name, version }, archive, channel)} ${entry.name}@${version} (${channel})`)
 }
