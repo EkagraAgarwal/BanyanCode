@@ -131,8 +131,12 @@ describe("MCP task tools", () => {
     const report = structured(checkup)
     const task = (report["tasks"] as Array<Record<string, unknown>>)[0]!
     expect(task["task_id"]).toBe(taskID)
-    expect((task["progress"] as Record<string, unknown>)["steps"]).toBe(1)
-    expect((task["progress"] as Record<string, unknown>)["last_text"]).toBe("added the test")
+    expect(task["since_last"]).toEqual({
+      steps: 1,
+      tools: { edit: 1 },
+      files: ["src/a.ts"],
+      last_text: "added the test",
+    })
     expect(typeof report["cursor"]).toBe("string")
 
     const second = await r.client.callTool({
@@ -140,22 +144,61 @@ describe("MCP task tools", () => {
       arguments: { cursor: report["cursor"] },
     })
     const secondTask = (structured(second)["tasks"] as Array<Record<string, unknown>>)[0]!
-    expect((secondTask["progress"] as Record<string, unknown>)["steps"]).toBe(0)
+    expect(secondTask["since_last"]).toBeUndefined()
 
     const status = await r.client.callTool({ name: "banyan_task_status", arguments: { task_id: taskID } })
     expect(structured(status)["status"]).toBe("running")
     expect(structured(status)["files_changed"]).toBe(1)
 
     const result = await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID } })
-    const summary = structured(result)["summary"] as Record<string, unknown>
-    expect(summary["steps"]).toBe(1)
-    expect(summary["last_text"]).toBe("added the test")
+    expect(structured(result)["summary"]).toBe("added the test")
 
     const list = await r.client.callTool({ name: "banyan_task_list", arguments: {} })
     expect((structured(list)["tasks"] as unknown[]).length).toBe(1)
 
     const cancelled = await r.client.callTool({ name: "banyan_task_cancel", arguments: { task_id: taskID } })
     expect((structured(cancelled)["cancelled"] as Array<Record<string, unknown>>)[0]?.["status"]).toBe("cancelled")
+  }, 15_000)
+
+  test("a finished task returns a short receipt; the report and diff are opt-in", async () => {
+    const r = await rig()
+    rigs.push(r)
+    const started = await r.client.callTool({ name: "banyan_task_start", arguments: { prompt: "fix it\nlong brief" } })
+    const taskID = structured(started)["task_id"] as string
+    const session = r.port.sessions.get(r.engine.get(taskID).sessionID)!
+    const report = `Fixed the parser; tests pass.\n\n${"A long changelog line.\n".repeat(400)}`
+    session.log = [event(1, "session.step.started"), event(2, "session.text.ended", { text: report })]
+    session.outcome = "succeeded"
+    r.port.diff = async () =>
+      Array.from({ length: 40 }, (_, index) => ({
+        file: `src/file-${index}.ts`,
+        status: "modified",
+        additions: 3,
+        deletions: 1,
+        patch: "x".repeat(3_000),
+      }))
+
+    const checkup = await r.client.callTool({ name: "banyan_checkup", arguments: {} })
+    expect(JSON.stringify(structured(checkup)).length).toBeLessThan(900)
+
+    const result = structured(await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID } }))
+    expect(JSON.stringify(result).length).toBeLessThan(1_500)
+    expect(result["title"]).toBe("fix it")
+    expect(result["status"]).toBe("done")
+    expect(result["summary"] as string).toStartWith("Fixed the parser; tests pass.")
+    expect(result["files_changed"]).toBe(40)
+    expect((result["files"] as string[])[0]).toBe("src/file-0.ts +3 -1")
+    expect(result["files_omitted"]).toBe(25)
+    expect(result["diff"]).toBeUndefined()
+
+    const full = structured(
+      await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID, detail: "report" } }),
+    )
+    expect((full["report"] as string).length).toBeGreaterThan(5_000)
+    const diff = structured(
+      await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID, detail: "diff" } }),
+    )
+    expect((diff["diff"] as unknown[]).length).toBeGreaterThan(0)
   }, 15_000)
 
   test("unknown handles return the coded UNKNOWN_TASK error", async () => {

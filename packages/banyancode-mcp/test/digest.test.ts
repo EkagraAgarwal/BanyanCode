@@ -68,6 +68,29 @@ describe("digest fold", () => {
     expect(state.files).toEqual(["b.ts"])
   })
 
+  test("a failure counts as unresolved until the same target is tried again", () => {
+    const failed = foldDigest(emptyDigest(), [
+      event(1, "session.tool.called", { id: "c1", name: "edit", input: { path: "src/a.ts" } }),
+      event(2, "session.tool.failed", { id: "c1" }),
+      event(3, "session.tool.called", { id: "c2", name: "edit", input: { path: "src/b.ts" } }),
+    ])
+    expect(failed.unresolvedFailures).toEqual(["edit src/a.ts"])
+    const retried = foldDigest(failed, [
+      event(4, "session.tool.called", { id: "c3", name: "edit", input: { path: "src/a.ts" } }),
+    ])
+    expect(retried.unresolvedFailures).toEqual([])
+    expect(retried.toolFailures).toBe(1)
+  })
+
+  test("one file named absolutely and relatively is listed once", () => {
+    const state = foldDigest(emptyDigest(), [
+      event(1, "session.tool.called", { name: "edit", input: { path: "D:\\repo\\src\\a.ts" } }),
+      event(2, "session.step.ended", { files: ["src/a.ts"] }),
+      event(3, "session.tool.called", { name: "edit", input: { path: "D:/repo/src/a.ts" } }),
+    ])
+    expect(state.files).toEqual(["src/a.ts"])
+  })
+
   test("summarize truncates text and the tool list", () => {
     const state = foldDigest(emptyDigest(), [
       event(1, "session.text.ended", { text: "x".repeat(500) }),

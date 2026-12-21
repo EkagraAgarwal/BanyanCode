@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { REPORT_REQUEST } from "../src/receipt"
 import { TaskEngine, SharedWriteConflictError, UnknownModelError, UnknownTaskError } from "../src/engine"
 import { resolveConfig, type ResolvedConfig } from "../src/config"
 import { decodeCursor } from "../src/digest"
@@ -63,7 +64,7 @@ describe("TaskEngine start", () => {
     expect(session.location).toBe(cwd)
     expect(session.title).toBe("[banyan] fix the bug")
     expect(h.port.calls.prompt).toHaveLength(1)
-    expect(h.port.calls.prompt[0]?.text).toBe("fix the bug\nwith context")
+    expect(h.port.calls.prompt[0]?.text).toBe(`fix the bug\nwith context\n\n${REPORT_REQUEST}`)
     h.close()
   })
 
@@ -135,7 +136,7 @@ describe("TaskEngine start", () => {
     h.close()
   })
 
-  test("worktree: new allocates a checkout, roots the session there, and removes it on cancel", async () => {
+  test("worktree: new allocates a checkout, roots the session there, and removes it when nothing changed", async () => {
     const h = harness({ config: { worktree: "new" } })
     const record = await h.engine.start({ prompt: "isolated" })
     expect(h.port.calls.createWorktree).toHaveLength(1)
@@ -143,9 +144,44 @@ describe("TaskEngine start", () => {
     expect(record.isolation).toBe("worktree")
     await h.engine.cancel(record.handle)
     expect(h.port.calls.removeWorktree).toEqual([
-      { projectID: "prj_1", directory: h.port.worktreeDirectory, force: true },
+      { projectID: "prj_1", directory: h.port.worktreeDirectory, force: false },
     ])
     expect(h.engine.get(record.handle).worktree).toBeUndefined()
+    h.close()
+  })
+
+  test("a new worktree with changes outlives the task and is reported", async () => {
+    const h = harness({ config: { worktree: "new" } })
+    h.port.diff = async () => [{ file: "a.ts", status: "modified", additions: 2, deletions: 1, patch: "" }]
+    const finished = await h.engine.start({ prompt: "isolated edit" })
+    h.port.sessions.get(finished.sessionID)!.outcome = "succeeded"
+    await h.engine.checkup({ cursorState: {} })
+    const result = await h.engine.result(finished.handle, "summary")
+    expect(result.status).toBe("done")
+    expect(result.summary.worktree).toBe(h.port.worktreeDirectory)
+
+    const cancelled = await h.engine.start({ prompt: "stopped half way" })
+    await h.engine.cancel(cancelled.handle)
+    expect(h.engine.get(cancelled.handle).worktree?.directory).toBe(h.port.worktreeDirectory)
+    expect(h.port.calls.removeWorktree).toHaveLength(0)
+    h.close()
+  })
+
+  test("a worktree whose diff cannot be read, or that git refuses to remove, is kept", async () => {
+    const h = harness({ config: { worktree: "new" } })
+    h.port.removeWorktree = async () => {
+      throw new Error("contains modified or untracked files")
+    }
+    const refused = await h.engine.start({ prompt: "untracked output" })
+    await h.engine.cancel(refused.handle)
+    expect(h.engine.get(refused.handle).worktree?.directory).toBe(h.port.worktreeDirectory)
+
+    h.port.diff = async () => {
+      throw new Error("no diff")
+    }
+    const unread = await h.engine.start({ prompt: "unknown diff" })
+    await h.engine.cancel(unread.handle)
+    expect(h.engine.get(unread.handle).worktree?.directory).toBe(h.port.worktreeDirectory)
     h.close()
   })
 
@@ -768,6 +804,7 @@ describe("TaskEngine honesty after a refused task", () => {
     expect(assistant?.text).toContain("permission denied")
     expect(assistant?.tool_calls?.[0]).toEqual({
       name: "edit",
+      target: "reply-probe.txt",
       status: "error",
       error: "permission denied by the server policy",
     })

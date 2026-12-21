@@ -26,6 +26,8 @@ export type DigestState = {
   steps: number
   toolCalls: number
   toolFailures: number
+  /** Failed calls (tool and file) that no later call to the same target followed. */
+  unresolvedFailures: string[]
   retries: number
   compactions: number
   executionsStarted: number
@@ -38,7 +40,8 @@ export type DigestState = {
   toolNames: Record<string, number>
   /**
    * Tool name by call id. `session.tool.called` carries only the call id; the
-   * name arrives earlier in `session.tool.input.started`.
+   * name arrives earlier in `session.tool.input.started`. Once called, an edit
+   * becomes "name file", which a later `session.tool.failed` is matched by.
    */
   toolIDs: Record<string, string>
   /** Recent tool-call signatures, oldest first. Drives loop detection. */
@@ -57,6 +60,7 @@ export const emptyDigest = (): DigestState => ({
   steps: 0,
   toolCalls: 0,
   toolFailures: 0,
+  unresolvedFailures: [],
   retries: 0,
   compactions: 0,
   executionsStarted: 0,
@@ -108,7 +112,7 @@ const safeJson = (value: unknown): unknown => {
   }
 }
 
-const EDIT_TOOL_NAMES = new Set([
+export const EDIT_TOOL_NAMES = new Set([
   "edit",
   "write",
   "patch",
@@ -125,6 +129,28 @@ const addUniqueBounded = (list: string[], value: string, bound: number): void =>
   if (list.includes(value)) return
   list.push(value)
   if (list.length > bound) list.splice(0, list.length - bound)
+}
+
+/** The file an edit-family call works on. */
+export const editedFile = (input: Record<string, unknown>): string | undefined =>
+  FILE_KEYS.map((key) => input[key]).find((value): value is string => typeof value === "string" && value !== "")
+
+const slashes = (file: string): string => file.replaceAll("\\", "/")
+
+/** What a call was aimed at: the tool, plus the file for an edit. */
+export const callTarget = (name: string, file: string | undefined): string =>
+  file === undefined ? name : `${name} ${slashes(file)}`
+
+const isAbsolute = (file: string): boolean => /^([A-Za-z]:)?\//.test(file)
+
+// A tool call names a file absolutely and the step's file list relatively, so
+// the same edit arrives twice. Keep the shorter relative form.
+const addFile = (list: string[], value: string): void => {
+  const file = slashes(value)
+  if (isAbsolute(file) && list.some((known) => !isAbsolute(known) && file.endsWith(`/${known}`))) return
+  const absolute = isAbsolute(file) ? -1 : list.findIndex((known) => isAbsolute(known) && known.endsWith(`/${file}`))
+  if (absolute !== -1) list.splice(absolute, 1)
+  addUniqueBounded(list, file, MAX_FILES)
 }
 
 const asNumber = (value: unknown): number =>
@@ -148,6 +174,7 @@ export function foldDigest(state: DigestState, events: readonly DurableEvent[]):
     ...state,
     files: [...state.files],
     toolNames: { ...state.toolNames },
+    unresolvedFailures: [...state.unresolvedFailures],
     toolIDs: { ...state.toolIDs },
     recentCalls: [...state.recentCalls],
     tokens: { ...state.tokens },
@@ -167,7 +194,7 @@ export function foldDigest(state: DigestState, events: readonly DurableEvent[]):
         addTokens(next.tokens, data["tokens"])
         const files = data["files"]
         if (Array.isArray(files)) {
-          for (const file of files) if (typeof file === "string") addUniqueBounded(next.files, file, MAX_FILES)
+          for (const file of files) if (typeof file === "string") addFile(next.files, file)
         }
         break
       }
@@ -192,21 +219,25 @@ export function foldDigest(state: DigestState, events: readonly DurableEvent[]):
           typeof data["name"] === "string" ? data["name"] : (id !== undefined ? next.toolIDs[id] : undefined) ?? "unknown"
         next.toolNames[name] = (next.toolNames[name] ?? 0) + 1
         const input = asRecord(data["input"])
-        if (EDIT_TOOL_NAMES.has(name)) {
-          for (const key of FILE_KEYS) {
-            const file = input[key]
-            if (typeof file === "string" && file !== "") {
-              addUniqueBounded(next.files, file, MAX_FILES)
-              break
-            }
-          }
-        }
+        const file = EDIT_TOOL_NAMES.has(name) ? editedFile(input) : undefined
+        if (file !== undefined) addFile(next.files, file)
+        // Trying again settles an earlier failure; failing again records it anew.
+        const target = callTarget(name, file)
+        next.unresolvedFailures = next.unresolvedFailures.filter((failed) => failed !== target)
+        if (id !== undefined) next.toolIDs[id] = target
         next.recentCalls.push(hashCall(name, input))
         if (next.recentCalls.length > MAX_RECENT_CALLS) next.recentCalls.splice(0, next.recentCalls.length - MAX_RECENT_CALLS)
         break
       }
       case "session.tool.failed":
         next.toolFailures += 1
+        addUniqueBounded(
+          next.unresolvedFailures,
+          typeof data["target"] === "string"
+            ? data["target"]
+            : ((typeof data["id"] === "string" ? next.toolIDs[data["id"]] : undefined) ?? "unknown"),
+          MAX_FILES,
+        )
         break
       case "session.retry.scheduled":
         next.retries += 1

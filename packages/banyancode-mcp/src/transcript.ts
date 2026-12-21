@@ -8,7 +8,7 @@
 // that ordinal as a NEGATIVE cursor value so it can never be confused with a
 // real durable sequence.
 
-import type { DurableEvent } from "./digest"
+import { callTarget, editedFile, EDIT_TOOL_NAMES, type DurableEvent } from "./digest"
 
 /** Marks digest events synthesized from the transcript (no durable log). */
 export const SYNTHETIC_AGGREGATE = "transcript" as const
@@ -52,7 +52,11 @@ export function transcriptEvents(messages: readonly TranscriptMessage[], afterOr
           type: "session.tool.failed",
           created: message.created,
           durable,
-          data: { name: tool.name, error: tool.error ?? "tool call failed" },
+          data: {
+            name: tool.name,
+            target: callTarget(tool.name, editTarget(tool)),
+            error: tool.error ?? "tool call failed",
+          },
         })
         continue
       }
@@ -88,3 +92,6 @@ export function transcriptEvents(messages: readonly TranscriptMessage[], afterOr
 export const transcriptOrdinal = (messages: readonly TranscriptMessage[]): number => messages.length
 
 export * as Transcript from "./transcript"
+
+const editTarget = (tool: TranscriptTool): string | undefined =>
+  EDIT_TOOL_NAMES.has(tool.name) ? editedFile(tool.input) : undefined

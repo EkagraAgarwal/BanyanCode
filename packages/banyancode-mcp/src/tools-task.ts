@@ -7,6 +7,7 @@ import { z } from "zod"
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server"
 import type { ResolvedConfig } from "./config"
 import { decodeCursor } from "./digest"
+import { checkup, receipt } from "./receipt"
 import {
   McpKilledError,
   SharedWriteConflictError,
@@ -148,9 +149,9 @@ type StatusArgs = z.infer<typeof StatusInput>
 const ResultInput = z.object({
   task_id: z.string().min(1).max(128).describe("Opaque handle returned by banyan_task_start."),
   detail: z
-    .enum(["summary", "diff", "transcript"])
+    .enum(["summary", "report", "diff", "transcript"])
     .optional()
-    .describe("summary carries counts, diff adds patches, transcript pages the conversation."),
+    .describe("Default summary is a short receipt. report, diff and transcript add detail; ask only when the receipt is not enough."),
   cursor: z.string().min(1).max(16_384).optional().describe("Transcript page cursor from a previous result."),
 })
 type ResultArgs = z.infer<typeof ResultInput>
@@ -261,7 +262,6 @@ const StatusOutput = z.object({
 })
 
 const CheckupOutput = z.object({
-  now: z.number().int().min(0),
   cursor: z.string(),
   summary: z.object({
     active: z.number().int().min(0),
@@ -272,74 +272,52 @@ const CheckupOutput = z.object({
   tasks: z.array(
     z.object({
       task_id: z.string(),
+      title: z.string(),
       status: z.string(),
-      phase: z.string(),
-      agent: z.string().optional(),
-      model: z.string().optional(),
-      progress: z.object({
-        steps: z.number().int().min(0),
-        tool_calls: z.number().int().min(0),
-        tool_failures: z.number().int().min(0),
-        retries: z.number().int().min(0),
-        compactions: z.number().int().min(0),
-        files: z.array(z.string()),
-        files_count: z.number().int().min(0),
-        tools: z.array(z.object({ name: z.string(), count: z.number().int().min(0) })),
-        last_text: z.string().optional(),
-        cost: z.number(),
-        tokens: z.object({ input: z.number(), output: z.number() }),
-        last_event_at: z.number().optional(),
-        total_steps: z.number().int().min(0),
-        total_tool_calls: z.number().int().min(0),
-        total_tool_failures: z.number().int().min(0),
-      }),
-      pending: z.array(PendingSchema),
       files_changed: z.number().int().min(0),
+      cost: z.number().optional(),
+      // Finished tasks.
       done_with_failures: z.boolean().optional(),
-      cost: z.number(),
-      tokens: z.object({ input: z.number(), output: z.number() }),
+      error: z.string().optional(),
+      error_code: z.string().optional(),
+      summary: z.string().optional(),
+      worktree: z.string().optional(),
+      // Tasks still going.
+      steps: z.number().int().min(0).optional(),
+      max_steps: z.number().int().min(0).optional(),
+      since_last: z
+        .object({
+          steps: z.number().int().min(0),
+          tools: z.record(z.string(), z.number().int().min(0)),
+          tool_failures: z.number().int().min(0).optional(),
+          files: z.array(z.string()).optional(),
+          last_text: z.string().optional(),
+        })
+        .optional(),
+      pending: z.array(PendingSchema).optional(),
       queue: QueueSchema.optional(),
       stuck: z.object({ kind: z.enum(["no_progress", "loop"]), detail: z.string() }).optional(),
       next_checkup_in_s: z.number().int().min(0).optional(),
-      budget: z.object({
-        max_steps: z.number().int().min(0),
-        max_cost: z.number(),
-        timeout_s: z.number().int().min(0).optional(),
-        steps: z.number().int().min(0),
-      }),
-    }),
-  ),
-  terminal: z.array(
-    z.object({
-      task_id: z.string(),
-      status: z.string(),
-      error: z.string().optional(),
-      error_code: z.string().optional(),
     }),
   ),
 })
 
 const ResultOutput = z.object({
   task_id: z.string(),
+  title: z.string(),
   status: z.string(),
-  detail: z.enum(["summary", "diff", "transcript"]),
-  summary: z.object({
-    status: z.string(),
-    phase: z.string(),
-    cost: z.number(),
-    tokens: z.object({ input: z.number(), output: z.number() }),
-    files_changed: z.number().int().min(0),
-    additions: z.number().int().min(0),
-    deletions: z.number().int().min(0),
-    steps: z.number().int().min(0),
-    tool_calls: z.number().int().min(0),
-    tool_failures: z.number().int().min(0),
-    done_with_failures: z.boolean().optional(),
-    last_text: z.string().optional(),
-    error: z.string().optional(),
-    error_code: z.string().optional(),
-    worktree: z.string().optional(),
-  }),
+  done_with_failures: z.boolean().optional(),
+  error: z.string().optional(),
+  error_code: z.string().optional(),
+  summary: z.string().optional(),
+  files_changed: z.number().int().min(0),
+  additions: z.number().int().min(0),
+  deletions: z.number().int().min(0),
+  files: z.array(z.string()).optional(),
+  files_omitted: z.number().int().min(0).optional(),
+  worktree: z.string().optional(),
+  cost: z.number().optional(),
+  report: z.string().optional(),
   diff: z
     .array(
       z.object({
@@ -361,6 +339,7 @@ const ResultOutput = z.object({
             .array(
               z.object({
                 name: z.string(),
+                target: z.string().optional(),
                 status: z.string().optional(),
                 error: z.string().optional(),
               }),
@@ -674,13 +653,10 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
     {
       title: "Check up on delegated tasks",
       description:
-        "One cheap supervision call for every active task: status, progress digest of new durable events " +
-        "since the cursor (steps, tool calls, files, last assistant text), pending questions and permission " +
-        "asks, cost/tokens, stuck or loop detection, a suggested next checkup interval, and a new cursor. " +
-        "A local task waiting for a provider slot is queued with its queue provider and position. " +
-        "A task that finished within the last hour appears once; after that, pass its handle in task_ids " +
-        "or read banyan_task_result. " +
-        "Prefer this over repeated banyan_task_status calls.",
+        "One cheap supervision call for every active task. A running task reports what is new since the cursor " +
+        "(steps, tools, files, last text), pending questions and permission asks, stuck or loop detection and " +
+        "when to look again. A finished task appears once, as a short summary; after that use " +
+        "banyan_task_result. Prefer this over repeated banyan_task_status calls.",
       inputSchema: CheckupInput,
       outputSchema: CheckupOutput,
       annotations: { readOnlyHint: true },
@@ -700,7 +676,7 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
           ...(args.max_text_chars !== undefined ? { maxTextChars: args.max_text_chars } : {}),
           ...(deps.elicitPermission !== undefined ? { elicit: deps.elicitPermission } : {}),
         })
-        const output = CheckupOutput.parse(report)
+        const output = CheckupOutput.parse(checkup(report, (handle) => engine.get(handle), args.max_text_chars))
         // Keep the wire payload small: JSON without indentation.
         return { content: [{ type: "text", text: text(output) }], structuredContent: output }
       } catch (error) {
@@ -742,10 +718,10 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
     {
       title: "Task result",
       description:
-        "Bounded result for a finished (or running) task: counts, verification outcome, cost and the tail of " +
-        "the last assistant message. summary carries done_with_failures when the task finished but a tool " +
-        "failed or an approval was refused. detail=diff adds patches, detail=transcript pages the " +
-        "conversation with a cursor. " +
+        "Short receipt for a task: status, a few-sentence summary, changed files with line counts, the worktree " +
+        "holding the changes, and any error. That is normally all you need. Ask for more only when you have to: " +
+        "detail=report for the worker's full final message, diff for patches, transcript to page the " +
+        "conversation. done_with_failures means a tool failure was never resolved or an approval was refused. " +
         HANDLE_LIFETIME,
       inputSchema: ResultInput,
       outputSchema: ResultOutput,
@@ -756,7 +732,7 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
         assertAlive()
         const detail: ResultDetail = args.detail ?? "summary"
         const result = await engine.result(args.task_id, detail, args.cursor)
-        const output = ResultOutput.parse(result)
+        const output = ResultOutput.parse(receipt(engine.get(args.task_id), result))
         return { content: [{ type: "text", text: text(output) }], structuredContent: output }
       } catch (error) {
         return mapError(error)
@@ -803,8 +779,8 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
     {
       title: "Cancel a task",
       description:
-        "Abort a running or queued task and free its concurrency slot (worktrees the engine created are " +
-        "removed). Pass all: true to cancel every active task — the global kill switch. " +
+        "Abort a running or queued task and free its concurrency slot. A worktree with changes is kept. " +
+        "Pass all: true to cancel every active task — the global kill switch. " +
         HANDLE_LIFETIME,
       inputSchema: CancelInput,
       outputSchema: CancelOutput,

@@ -37,7 +37,7 @@ export const SERVER_INSTRUCTIONS = [
   "Start with banyan_task_start (agent coder, explore, scout, researcher or reviewer; banyan_models lists model ids and prices). The worker sees only your prompt, so give it the goal and why, the files it may change and where to start, decisions already made, what is out of scope, the check command, and what to report.",
   "For edits pass worktree \"new\", or the path of a checkout you prepared if the worker must run builds or tests. A new worktree with changes is kept after the task finishes; banyan_task_result gives its path.",
   "Supervise with banyan_checkup: pass back the cursor, get only what is new for every task, and wait about next_checkup_in_s between calls. Do not loop banyan_task_status. Answer permission asks and questions, or steer a running task, with banyan_task_reply.",
-  "A worker's \"done\" is a claim. Read the diff (banyan_task_result detail=diff) and run the check (banyan_verify) before you rely on it. done_with_failures true means a tool failed or an approval was refused.",
+  "A worker's \"done\" is a claim. banyan_task_result returns a short receipt: summary, changed files, worktree. Run the check (banyan_verify), and open detail=report, diff or transcript only for risky changes or when something does not add up. done_with_failures true means a tool failure was never resolved or an approval was refused.",
   "For a question about the code, use a code tool instead of a task: banyan_code_find for definitions and callers, banyan_repo for how parts connect, tests and excerpts, banyan_change_check for what an edit affects. They read an index: an empty caller list is a hint, not proof, so grep before deleting.",
   "banyan_task_cancel stops one task, banyan_kill stops all.",
 ].join("\n")

@@ -23,6 +23,7 @@ import {
 import { detectStuck, suggestCheckupSeconds } from "./stuck"
 import { DEFAULT_MAX_STEPS, evaluateBudget, type Budget } from "./budget"
 import path from "node:path"
+import { REPORT_REQUEST } from "./receipt"
 import { newTaskHandle } from "./task-handle"
 import { BUILTIN_PROFILE_NAMES, autoDecision, decide, profileRules, resolveProfile } from "./autonomy"
 import type { EngineEvent } from "./events"
@@ -47,8 +48,10 @@ export type PendingAsk = {
 export type TaskWorktree = {
   directory: string
   projectID: string
-  /** True when the engine created the checkout and must remove it on settle. */
+  /** True when the engine created the checkout; it is removed on settle only when the task changed nothing. */
   created: boolean
+  /** The finished task left changes here, so the checkout belongs to the caller now. */
+  kept?: boolean
 }
 
 /** Where a queued local task sits in its provider's FIFO line. */
@@ -158,7 +161,7 @@ export type CheckupReport = {
   summary: { active: number; needs_input: number; done: number; failed: number }
 }
 
-export type ResultDetail = "summary" | "diff" | "transcript"
+export type ResultDetail = "summary" | "report" | "diff" | "transcript"
 
 export type TaskResult = {
   task_id: string
@@ -181,13 +184,16 @@ export type TaskResult = {
     error?: string
     error_code?: string
     worktree?: string
+    files?: Array<{ file: string; additions: number; deletions: number }>
   }
+  /** The worker's whole final message (detail "report"). */
+  report?: string
   diff?: Array<{ file: string; status: string; additions: number; deletions: number; patch?: string }>
   transcript?: {
     messages: Array<{
       role: string
       text: string
-      tool_calls?: Array<{ name: string; status?: string; error?: string }>
+      tool_calls?: Array<{ name: string; target?: string; status?: string; error?: string }>
     }>
     cursor?: string
     truncated: boolean
@@ -523,7 +529,7 @@ export class TaskEngine {
         directory: worktree?.directory ?? this.root,
       })
     } catch (error) {
-      if (worktree !== undefined) await this.releaseWorktree(worktree).catch(() => undefined)
+      if (worktree !== undefined) await this.releaseWorktree(worktree, true).catch(() => undefined)
       throw error
     }
     const record: TaskRecord = {
@@ -641,7 +647,7 @@ export class TaskEngine {
 
   private async deliverPrompt(handle: string, record: TaskRecord): Promise<void> {
     try {
-      await this.port.prompt({ sessionID: record.sessionID, text: record.prompt })
+      await this.port.prompt({ sessionID: record.sessionID, text: `${record.prompt}\n\n${REPORT_REQUEST}` })
       await this.refresh(handle).catch(() => undefined)
     } catch (error) {
       this.patch(handle, {
@@ -719,7 +725,7 @@ export class TaskEngine {
       if (current.status === "running" || current.status === "queued" || current.status === "needs_input") {
         await this.refresh(current.handle).catch(() => undefined)
       }
-      const after = input.cursorState[current.handle] ?? 0
+      const after = input.cursorState[current.handle] ?? (isTerminal(current.status) ? current.lastCheckupSeq : 0)
       const drained = this.drainLive(current.handle)
       const events = await this.selectEvents(current.sessionID, after, drained)
       // Seed the call-id names: a call's name may have arrived before the cursor.
@@ -808,6 +814,9 @@ export class TaskEngine {
         },
       })
       await this.maybeSettle(final.handle).catch(() => undefined)
+      // A finished task has nothing new to page; keep it out of the cursor so
+      // the cursor does not grow with every task ever run.
+      if (isTerminal(final.status)) delete cursorOut[final.handle]
     }
     this.updateSweepTimer()
     return {
@@ -1023,14 +1032,13 @@ export class TaskEngine {
     await this.port
       .updateMetadata({ sessionID: record.sessionID, metadata: { [STATE_KEY]: failure !== undefined ? "failed" : "cancelled" } })
       .catch(() => undefined)
-    if (record.worktree !== undefined) await this.releaseWorktree(record.worktree).catch(() => undefined)
     this.patch(handle, {
       status: failure !== undefined ? "failed" : "cancelled",
       phase: "finished",
       pending: [],
-      ...(record.worktree !== undefined ? { worktree: undefined } : {}),
       ...(failure !== undefined ? { errorCode: failure.errorCode, error: failure.error } : {}),
     })
+    await this.settleWorktree(handle)
     await this.dequeueNext().catch(() => undefined)
     return this.get(handle)
   }
@@ -1053,7 +1061,11 @@ export class TaskEngine {
           this.patch(handle, { digest: transcriptDigest })
         } else if (transcriptDigest.toolFailures > current.digest.toolFailures) {
           this.patch(handle, {
-            digest: { ...current.digest, toolFailures: transcriptDigest.toolFailures },
+            digest: {
+              ...current.digest,
+              toolFailures: transcriptDigest.toolFailures,
+              unresolvedFailures: transcriptDigest.unresolvedFailures,
+            },
           })
         }
         current = this.get(handle)
@@ -1088,6 +1100,7 @@ export class TaskEngine {
       summary.files_changed = diff.length
       summary.additions = diff.reduce((total, file) => total + file.additions, 0)
       summary.deletions = diff.reduce((total, file) => total + file.deletions, 0)
+      summary.files = diff.map((file) => ({ file: file.file, additions: file.additions, deletions: file.deletions }))
       // Only a terminal task's diff is final; caching a running diff would keep
       // reporting stale counts after later edits.
       if (isTerminal(current.status)) this.patch(handle, { diffFiles: diff.length, diffChecked: true })
@@ -1114,6 +1127,9 @@ export class TaskEngine {
 
     const result: TaskResult = { task_id: current.handle, status: current.status, detail, summary }
     if (diffResult !== undefined) result.diff = diffResult
+    if (detail === "report" && current.digest.lastText !== undefined) {
+      result.report = clip(current.digest.lastText.trim(), budgetChars)
+    }
     if (detail === "transcript") {
       const page = await this.port.messagePage({
         sessionID: current.sessionID,
@@ -1124,7 +1140,7 @@ export class TaskEngine {
       const messages: Array<{
         role: string
         text: string
-        tool_calls?: Array<{ name: string; status?: string; error?: string }>
+        tool_calls?: Array<{ name: string; target?: string; status?: string; error?: string }>
       }> = []
       let used = 0
       let truncated = false
@@ -1132,6 +1148,7 @@ export class TaskEngine {
         const text = clip(message.text ?? "", 600)
         const toolCalls = message.tools?.map((tool) => ({
           name: tool.name,
+          ...toolTarget(tool.input),
           ...(tool.status !== undefined ? { status: tool.status } : {}),
           ...(tool.error !== undefined ? { error: clip(tool.error, 300) } : {}),
         }))
@@ -1145,7 +1162,7 @@ export class TaskEngine {
                 toolCalls
                   .map(
                     (tool) =>
-                      `${tool.name}${tool.status === "error" ? " failed" : ""}` +
+                      `${tool.name}${tool.target !== undefined ? ` ${tool.target}` : ""}${tool.status === "error" ? " failed" : ""}` +
                       `${tool.error !== undefined ? `: ${tool.error}` : ""}`,
                   )
                   .join("; "),
@@ -1916,19 +1933,32 @@ export class TaskEngine {
     return { directory: created.directory, projectID: rootProject.id, created: true }
   }
 
-  private async releaseWorktree(worktree: TaskWorktree): Promise<void> {
+  private async releaseWorktree(worktree: TaskWorktree, force: boolean): Promise<void> {
     if (!worktree.created) return
-    await this.port.removeWorktree({ projectID: worktree.projectID, directory: worktree.directory, force: true })
+    await this.port.removeWorktree({ projectID: worktree.projectID, directory: worktree.directory, force })
+  }
+
+  // The checkout is the only place a worker's uncommitted edits exist, so it is
+  // removed only when the diff is known to be empty. The removal is not forced:
+  // files the diff missed make git refuse, and the checkout stays.
+  private async settleWorktree(handle: string): Promise<void> {
+    await this.reconcileDiff(handle)
+    const record = this.records.get(handle)
+    if (record?.worktree?.created !== true || record.worktree.kept === true) return
+    const removed =
+      record.diffFiles === 0 &&
+      (await this.releaseWorktree(record.worktree, false).then(
+        () => true,
+        () => false,
+      ))
+    this.patch(handle, { worktree: removed ? undefined : { ...record.worktree, kept: true } })
   }
 
   private async maybeSettle(handle: string): Promise<void> {
     const record = this.records.get(handle)
     if (!record) return
     if (record.status !== "done" && record.status !== "failed" && record.status !== "cancelled") return
-    if (record.worktree !== undefined) {
-      await this.releaseWorktree(record.worktree).catch(() => undefined)
-      this.patch(handle, { worktree: undefined })
-    }
+    await this.settleWorktree(handle)
     await this.dequeueNext().catch(() => undefined)
     this.updateSweepTimer()
   }
@@ -2000,9 +2030,17 @@ export class TaskEngine {
 const clip = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`
 
+// The one argument that says what a call was about, so a transcript page reads
+// as "read src/a.ts" instead of "read".
+const TARGET_KEYS = ["path", "filePath", "file_path", "file", "command", "pattern", "query", "url", "description"] as const
+const toolTarget = (input: Record<string, unknown> | undefined): { target?: string } => {
+  const target = TARGET_KEYS.map((key) => input?.[key]).find((value) => typeof value === "string" && value !== "")
+  return typeof target === "string" ? { target: clip(target.replace(/\s+/g, " "), 100) } : {}
+}
+
 const RECENT_MS = 24 * 60 * 60 * 1000
 
-const taskTitle = (prompt: string): string => {
+export const taskTitle = (prompt: string): string => {
   const raw = prompt.replace(/^\[banyan\]\s*/, "")
   const first = raw.split("\n")[0]?.trim() ?? ""
   return first.length > 80 ? `${first.slice(0, 79)}…` : first
@@ -2103,13 +2141,14 @@ const budgetFromMetadata = (raw: string | undefined, fallbackCost: number): Budg
 const isTerminal = (status: TaskStatus): boolean =>
   status === "done" || status === "failed" || status === "cancelled"
 
-// `done` alone is not honest when the only action failed or was refused.
+// `done` alone is not honest when an action failed for good or was refused. A
+// failure the worker retried and got past is normal work, not a warning.
 export const taskFilesChanged = (record: TaskRecord): number =>
   isTerminal(record.status) && record.diffFiles !== undefined ? record.diffFiles : record.digest.files.length
 
 export const taskDoneWithFailures = (record: TaskRecord): boolean =>
   record.status === "done" &&
-  (record.digest.toolFailures > 0 || record.digest.executionsFailed > 0 || record.refusedApprovals > 0)
+  (record.digest.unresolvedFailures.length > 0 || record.digest.executionsFailed > 0 || record.refusedApprovals > 0)
 
 const statusFromSession = (session: SessionSummary): TaskStatus => {
   if (session.outcome === "failed") return "failed"

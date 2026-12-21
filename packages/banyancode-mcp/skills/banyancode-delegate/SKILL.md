@@ -65,10 +65,16 @@ is cheaper than cancelling and starting over.
 
 ## Accept the work
 
-A worker's "done" is a claim. Read the diff (`banyan_task_result` with `detail: "diff"`, or `git diff`
-in the worktree) and run the check yourself, for example with `banyan_verify`. Watch for tests that
-were weakened, changes outside the brief, and `done_with_failures: true`, which means a tool failed
-or an approval was refused.
+A worker's "done" is a claim, but checking it should not cost you its whole transcript.
+
+1. `banyan_task_result` returns a receipt: status, a few-sentence summary, changed files with line
+   counts, and the worktree. For most tasks that is enough to know what happened.
+2. Run the check yourself, for example with `banyan_verify`.
+3. Look closer only where it matters: `git diff` on the files that carry risk, `detail: "report"` for
+   the worker's full final message, `"diff"` for every patch, `"transcript"` when you need to know why.
+
+Look closer when the check fails, a file outside the brief changed, tests were edited, or
+`done_with_failures` is true, which means a tool failure was never resolved or an approval was refused.
 
 Fix small things yourself. If the worker misunderstood, correct the brief; if it failed twice, take
 the piece over.
