@@ -326,7 +326,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
             })
             const meta = yield* deps.port.meta()
             const pathByID = yield* filePathMap(deps, meta)
-            const stale = isStale(meta ? { graphBuiltAt: meta.graphBuiltAt, graphCoverage: meta.graphCoverage } : undefined)
+            const stale = isStale(meta ? { graphCoverage: meta.graphCoverage } : undefined)
             const perFile = yield* countStaleFilesFor(deps.port, [
               ...result.files.map((file) => file.id),
               ...result.symbols.map((node) => node.fileID),
@@ -352,7 +352,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
             })
             const meta = yield* deps.port.meta()
             const pathByID = yield* filePathMap(deps, meta)
-            const stale = isStale(meta ? { graphBuiltAt: meta.graphBuiltAt, graphCoverage: meta.graphCoverage } : undefined)
+            const stale = isStale(meta ? { graphCoverage: meta.graphCoverage } : undefined)
             const perFile = yield* countStaleFilesFor(deps.port, [
               ...result.entrypoints.map((node) => node.fileID),
               ...result.importantSymbols.map((node) => node.fileID),

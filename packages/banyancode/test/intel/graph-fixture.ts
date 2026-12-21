@@ -52,9 +52,9 @@ export const buildProject = async (options: { stale?: boolean } = {}) => {
   const now = Date.now()
   const indexedAt = now - 60_000
   const meta: GraphMeta = {
-    graphBuiltAt: options.stale ? now - 8 * 24 * 60 * 60 * 1000 : now - 1_000,
+    graphBuiltAt: now - 1_000,
     graphVersion: 3,
-    graphCoverage: 0.93,
+    graphCoverage: options.stale ? 0.2 : 0.93,
     totalFiles: 7,
     totalNodes: 9,
     totalEdges: 8,
