@@ -63,7 +63,7 @@ export const computeBlastRadius = (
     }
 
     const meta = yield* deps.port.meta()
-    const stale = isStale(meta ? { graphBuiltAt: meta.graphBuiltAt, graphCoverage: meta.graphCoverage } : undefined)
+    const stale = isStale(meta ? { graphCoverage: meta.graphCoverage } : undefined)
     const perFileStale = yield* countStaleFilesFor(deps.port, [...seenFileIDs])
     const transitiveCount = input.maxDepth ? Math.min(transitive.length, BFS_MAX) : transitive.length
 

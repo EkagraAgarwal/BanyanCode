@@ -30,7 +30,7 @@ export const MAX_NODES_PER_INSERT = 1000
 const MAX_EDGES_PER_INSERT = 5000
 
 /** Single source of truth for the codegraph meta schema version. */
-export const CODEGRAPH_SCHEMA_VERSION = 5
+export const CODEGRAPH_SCHEMA_VERSION = 6
 
 /** Split an identifier-ish query into lowercase tokens for FTS5. */
 export const expandQueryToTokens = (query: string): string[] => {

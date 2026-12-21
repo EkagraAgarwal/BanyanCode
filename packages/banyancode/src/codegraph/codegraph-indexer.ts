@@ -1,6 +1,6 @@
 export * as CodegraphIndexer from "./codegraph-indexer"
 
-import { Cause, Effect, Fiber, Queue, Ref, Schema } from "effect"
+import { Cause, Effect, Fiber, Option, Queue, Ref, Schema } from "effect"
 import { createHash, randomUUID } from "node:crypto"
 import path from "path"
 import type { Storage } from "../storage/index.js"
@@ -20,16 +20,28 @@ import {
 } from "./langs/query-executor.js"
 import { ensureWebTreeSitterReady } from "./langs/tree-sitter.js"
 import { resolveNativeIndexerPath, runNativeIndex, type NativeFileResult } from "./langs/native.js"
-import { extractTestFileImports } from "./codegraph-helpers.js"
+import {
+  extractTestFileImports,
+  parseImportStatements,
+  parseReexportStatements,
+  stripImportStatements,
+} from "./codegraph-helpers.js"
 
 const TS_LIKE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"])
 const PY_LIKE_EXTS = new Set([".py", ".pyw"])
-
-// Import clause with its local bindings: `import { a, b as c }`,
-// `import * as Ns`, `import Default` and `import type { T }`.
-const IMPORT_BINDING_REGEX =
-  /import\s+(?:type\s+)?(?:(\{[^}]*\})|(\*\s+as\s+([A-Za-z_$][\w$]*))|([A-Za-z_$][\w$]*))?\s*from\s*["'][^"']+["']/g
-const IMPORT_PART_REGEX = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/
+const ARTIFACT_NODE_KINDS = new Set<CodegraphNodeKind>([
+  "test",
+  "route",
+  "config",
+  "build",
+  "package",
+  "generated",
+  "ci",
+  "docker",
+  "env",
+  "doc",
+  "file",
+])
 
 // Phase 3 entrypoint heuristic — kept here (not in repository-intelligence)
 // because it must run during the parse pass so the column lands in the DB
@@ -643,6 +655,14 @@ const stripEsmExtension = (base: string): string => {
   return base
 }
 
+const parseJsonObject = (text: string): Record<string, unknown> | undefined => {
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(text)
+  if (Option.isNone(decoded)) return undefined
+  const value = decoded.value
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
 const treeSitterParseWithFallback = (
   parse: Effect.Effect<ParseResult, unknown, never>,
   regexFallback: () => ParseResult,
@@ -1239,11 +1259,8 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
   }
 
   const fileByPath = new Map(allFiles.map((f) => [f.path.replace(/\\/g, "/"), f]))
-  const deriveModuleCandidates = (sourcePath: string, specifier: string): ReadonlyArray<CodegraphFile> => {
-    if (!specifier) return []
-    if (!specifier.startsWith(".") && !specifier.startsWith("/")) return []
-    const sourceDir = path.dirname(sourcePath)
-    const resolvedBase = path.resolve(sourceDir, specifier).replace(/\\/g, "/")
+
+  const resolveFileBase = (resolvedBase: string): ReadonlyArray<CodegraphFile> => {
     const swappedBase = stripEsmExtension(resolvedBase)
     const direct = fileByPath.get(resolvedBase) ?? fileByPath.get(swappedBase)
     if (direct) return [direct]
@@ -1272,6 +1289,232 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
       .filter((file): file is CodegraphFile => file !== undefined)
   }
 
+  type WorkspacePackageInfo = {
+    readonly name: string
+    readonly dir: string
+    readonly exports: unknown
+    readonly main: string | undefined
+    readonly module: string | undefined
+  }
+  const workspacePackages: WorkspacePackageInfo[] = []
+  for (const pkgFile of allFiles) {
+    if (path.basename(pkgFile.path).toLowerCase() !== "package.json") continue
+    if (threadOverBudget()) yield* yieldThread
+    const pkgNode = nodesByFileID.get(pkgFile.id)?.find((node) => node.kind === "file")
+    const text = pkgNode?.code ?? (yield* fs.readFileStringSafe(pkgFile.path))
+    if (!text) continue
+    const parsed = parseJsonObject(text)
+    if (!parsed) continue
+    const name = typeof parsed.name === "string" ? parsed.name : undefined
+    if (!name) continue
+    workspacePackages.push({
+      name,
+      dir: fileDir(pkgFile.path),
+      exports: parsed.exports,
+      main: typeof parsed.main === "string" ? parsed.main : undefined,
+      module: typeof parsed.module === "string" ? parsed.module : undefined,
+    })
+  }
+  workspacePackages.sort((a, b) => b.name.length - a.name.length)
+
+  const resolveWorkspaceTarget = (
+    pkg: WorkspacePackageInfo,
+    target: unknown,
+    wildcard: string | undefined,
+  ): ReadonlyArray<CodegraphFile> => {
+    if (typeof target === "string") {
+      if (!target.startsWith("./")) return []
+      const expanded = wildcard === undefined ? target : target.split("*").join(wildcard)
+      const base = path.resolve(pkg.dir, expanded).replace(/\\/g, "/")
+      return resolveFileBase(base)
+    }
+    if (Array.isArray(target)) {
+      for (const item of target) {
+        const resolved = resolveWorkspaceTarget(pkg, item, wildcard)
+        if (resolved.length > 0) return resolved
+      }
+      return []
+    }
+    if (typeof target === "object" && target !== null) {
+      const conditions = target as Record<string, unknown>
+      for (const condition of ["bun", "import", "default"]) {
+        if (!(condition in conditions)) continue
+        const resolved = resolveWorkspaceTarget(pkg, conditions[condition], wildcard)
+        if (resolved.length > 0) return resolved
+      }
+    }
+    return []
+  }
+
+  const resolveWorkspacePackage = (
+    specifier: string,
+  ): { pkg: WorkspacePackageInfo; subpath: string } | undefined => {
+    for (const pkg of workspacePackages) {
+      if (specifier === pkg.name) return { pkg, subpath: "." }
+      if (specifier.startsWith(`${pkg.name}/`)) {
+        return { pkg, subpath: `./${specifier.slice(pkg.name.length + 1)}` }
+      }
+    }
+    return undefined
+  }
+
+  const resolveWorkspacePackageExports = (
+    pkg: WorkspacePackageInfo,
+    subpath: string,
+  ): ReadonlyArray<CodegraphFile> => {
+    const exportsField = pkg.exports
+    if (typeof exportsField === "string") {
+      if (subpath !== ".") return []
+      const resolved = resolveWorkspaceTarget(pkg, exportsField, undefined)
+      if (resolved.length > 0) return resolved
+    }
+    if (typeof exportsField === "object" && exportsField !== null && !Array.isArray(exportsField)) {
+      const exportsMap = exportsField as Record<string, unknown>
+      const keys = Object.keys(exportsMap)
+      const isSubpathMap = keys.some((key) => key.startsWith("."))
+      if (!isSubpathMap) {
+        if (subpath === ".") {
+          const resolved = resolveWorkspaceTarget(pkg, exportsMap, undefined)
+          if (resolved.length > 0) return resolved
+        }
+      } else {
+        if (subpath in exportsMap) {
+          const resolved = resolveWorkspaceTarget(pkg, exportsMap[subpath], undefined)
+          if (resolved.length > 0) return resolved
+        }
+        for (const key of keys) {
+          const starIndex = key.indexOf("*")
+          if (starIndex < 0 || key.indexOf("*", starIndex + 1) >= 0) continue
+          const prefix = key.slice(0, starIndex)
+          const suffix = key.slice(starIndex + 1)
+          if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue
+          if (subpath.length < prefix.length + suffix.length) continue
+          const wildcard = subpath.slice(prefix.length, subpath.length - suffix.length)
+          const resolved = resolveWorkspaceTarget(pkg, exportsMap[key], wildcard)
+          if (resolved.length > 0) return resolved
+        }
+      }
+    }
+    if (subpath === ".") {
+      for (const candidate of [pkg.main, pkg.module, "./src/index.ts"]) {
+        if (!candidate) continue
+        const resolved = resolveWorkspaceTarget(pkg, candidate, undefined)
+        if (resolved.length > 0) return resolved
+      }
+      return []
+    }
+    const fallbackBase = path.resolve(pkg.dir, subpath.slice(2)).replace(/\\/g, "/")
+    return resolveFileBase(fallbackBase)
+  }
+
+  const deriveModuleCandidates = (sourcePath: string, specifier: string): ReadonlyArray<CodegraphFile> => {
+    if (!specifier) return []
+    if (specifier.startsWith(".") || specifier.startsWith("/")) {
+      const sourceDir = path.dirname(sourcePath)
+      const resolvedBase = path.resolve(sourceDir, specifier).replace(/\\/g, "/")
+      return resolveFileBase(resolvedBase)
+    }
+    const workspaceMatch = resolveWorkspacePackage(specifier)
+    if (!workspaceMatch) return []
+    return resolveWorkspacePackageExports(workspaceMatch.pkg, workspaceMatch.subpath)
+  }
+
+  const fileCodeCache = new Map<string, string | undefined>()
+  const loadFileNodeCode = (fileID: string): Effect.Effect<string | undefined> =>
+    Effect.gen(function* () {
+      if (fileCodeCache.has(fileID)) return fileCodeCache.get(fileID)
+      const cached = nodesByFileID.get(fileID)?.find((node) => node.kind === "file")?.code
+      if (cached !== undefined) {
+        fileCodeCache.set(fileID, cached)
+        return cached
+      }
+      const fetched = yield* repo.nodesByFileIDs({ fileIDs: [fileID] })
+      const fromDB = fetched.find((node) => node.kind === "file")?.code
+      if (fromDB !== undefined) {
+        fileCodeCache.set(fileID, fromDB)
+        return fromDB
+      }
+      const file = fileByID.get(fileID)
+      const fromDisk = file ? yield* fs.readFileStringSafe(file.path) : undefined
+      fileCodeCache.set(fileID, fromDisk)
+      return fromDisk
+    })
+
+  const reexportsByFileID = new Map<string, ReturnType<typeof parseReexportStatements>>()
+  const getReexports = (fileID: string): Effect.Effect<ReturnType<typeof parseReexportStatements>> =>
+    Effect.gen(function* () {
+      const cached = reexportsByFileID.get(fileID)
+      if (cached !== undefined) return cached
+      const code = yield* loadFileNodeCode(fileID)
+      const parsed = code && code.includes("export") ? parseReexportStatements(code) : []
+      reexportsByFileID.set(fileID, parsed)
+      return parsed
+    })
+
+  type ResolvedExport = { readonly file: CodegraphFile; readonly name: string | undefined }
+  const resolveExport = (
+    file: CodegraphFile,
+    exportedName: string,
+    hops: number,
+    visited: Set<string>,
+  ): Effect.Effect<ResolvedExport | undefined> =>
+    Effect.gen(function* () {
+      if (hops > 3) return undefined
+      const visitKey = `${file.id}:${exportedName}`
+      if (visited.has(visitKey)) return undefined
+      visited.add(visitKey)
+      const declaration = (nodesByFileID.get(file.id) ?? []).find(
+        (node) => !ARTIFACT_NODE_KINDS.has(node.kind) && node.name === exportedName,
+      )
+      if (declaration) return { file, name: exportedName }
+      const reexports = yield* getReexports(file.id)
+      if (reexports.length === 0) return undefined
+      for (const statement of reexports) {
+        if (statement.kind !== "named") continue
+        const entry = statement.entries.find((item) => item.exported === exportedName)
+        if (!entry) continue
+        for (const target of deriveModuleCandidates(file.path, statement.specifier)) {
+          if (threadOverBudget()) yield* yieldThread
+          const resolved = yield* resolveExport(target, entry.imported, hops + 1, visited)
+          if (resolved) return resolved
+        }
+      }
+      for (const statement of reexports) {
+        if (statement.kind !== "namespace" || statement.exported !== exportedName) continue
+        for (const target of deriveModuleCandidates(file.path, statement.specifier)) {
+          return { file: target, name: undefined }
+        }
+      }
+      for (const statement of reexports) {
+        if (statement.kind !== "star") continue
+        for (const target of deriveModuleCandidates(file.path, statement.specifier)) {
+          if (threadOverBudget()) yield* yieldThread
+          const resolved = yield* resolveExport(target, exportedName, hops + 1, visited)
+          if (resolved) return resolved
+        }
+      }
+      return undefined
+    })
+
+  const collectReexportFiles = (
+    file: CodegraphFile,
+    hops: number,
+    visited: Set<string>,
+    out: Set<string>,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (hops > 3 || visited.has(file.id)) return
+      visited.add(file.id)
+      const reexports = yield* getReexports(file.id)
+      for (const statement of reexports) {
+        for (const target of deriveModuleCandidates(file.path, statement.specifier)) {
+          if (threadOverBudget()) yield* yieldThread
+          out.add(target.id)
+          yield* collectReexportFiles(target, hops + 1, visited, out)
+        }
+      }
+    })
+
   mark("loadMs")
   const referenceEdges: { fromNodeID: string; toNodeID: string; kind: "imports" | "calls" | "extends" | "references" }[] = []
   const crossEdges: { fromNodeID: string; toNodeID: string; kind: CodegraphEdge["kind"] }[] = []
@@ -1287,6 +1530,25 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
   // For referenceEdges: iterate only nodes that have code and are NOT skipped kinds.
   // In incremental mode, iterate changed files plus dependent files as edge sources
   // (untouched files never need an import scope recomputed).
+  const addImportFileEdge = (fromFileNodeID: string, file: CodegraphFile) => {
+    // Phase 5 (P8a): emit one `imports` edge per imported FILE — from the
+    // importing file's file-kind node to the imported file's file-kind node.
+    // The endpoint guard (nodeByID.has) keeps the edge from ever pointing at
+    // a node outside the current index window.
+    const importedFileNodeID = `${file.id}:file`
+    if (!nodeByID.has(importedFileNodeID)) return
+    const importKey = `${fromFileNodeID}->${importedFileNodeID}:imports`
+    if (referenceEdgeKeys.has(importKey)) return
+    referenceEdgeKeys.add(importKey)
+    referenceEdges.push({ fromNodeID: fromFileNodeID, toNodeID: importedFileNodeID, kind: "imports" })
+  }
+  const addFileScope = (scope: Set<string>, fileID: string) => {
+    for (const node of nodesByFileID.get(fileID) ?? []) {
+      if (node.kind === "file") continue
+      scope.add(node.id)
+    }
+  }
+
   const importScopesByFileID = new Map<string, Set<string>>()
   for (const [fileID, nodes] of nodesByFileID) {
     if (threadOverBudget()) yield* yieldThread
@@ -1296,56 +1558,62 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
     if (!fileNode?.code || !owner) continue
     const scope = new Set<string>()
     const bindings = new Map<string, string | undefined>()
-    for (const match of fileNode.code.matchAll(IMPORT_BINDING_REGEX)) {
-      const braces = match[1]
-      const namespaceBinding = match[3]
-      const defaultBinding = match[4]
-      if (braces !== undefined) {
-        for (const raw of braces.slice(1, -1).split(",")) {
-          const part = IMPORT_PART_REGEX.exec(raw.trim())
-          if (!part) continue
-          const imported = part[1]!
-          const local = part[2] ?? imported
-          bindings.set(local, local === imported ? undefined : imported)
-        }
-      }
-      if (namespaceBinding !== undefined) bindings.set(namespaceBinding, undefined)
-      if (defaultBinding !== undefined) bindings.set(defaultBinding, undefined)
-    }
-    importBindingsByFileID.set(fileID, bindings)
-    for (const match of fileNode.code.matchAll(/import\s+(?:(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s+from\s+)?["']([^"']+)["']/g)) {
-      const specifier = match[1]
-      if (!specifier) continue
-      const importedFiles = deriveModuleCandidates(owner.path, specifier)
+    for (const statement of parseImportStatements(fileNode.code)) {
+      if (threadOverBudget()) yield* yieldThread
+      const importedFiles = deriveModuleCandidates(owner.path, statement.specifier)
       for (const imported of importedFiles) {
-        // Phase 5 (P8a): emit one `imports` edge per imported FILE — from
-        // the importing file's file-kind node to the imported file's
-        // file-kind node. Previously the declared `imports` edge kind was
-        // only used to build the in-scope node set and no edge was ever
-        // emitted, so `imports` never appeared in the graph. Dedup via the
-        // shared referenceEdgeKeys set (distinct `${from}->${to}:imports`
-        // key format) so a file imported by several statements yields one
-        // edge. The endpoint guard (nodeByID.has) keeps the edge from ever
-        // pointing at a node outside the current index window.
-        const importedFileNodeID = `${imported.id}:file`
-        if (nodeByID.has(importedFileNodeID)) {
-          const importKey = `${fileNode.id}->${importedFileNodeID}:imports`
-          if (!referenceEdgeKeys.has(importKey)) {
-            referenceEdgeKeys.add(importKey)
-            referenceEdges.push({
-              fromNodeID: fileNode.id,
-              toNodeID: importedFileNodeID,
-              kind: "imports",
-            })
+        addImportFileEdge(fileNode.id, imported)
+        addFileScope(scope, imported.id)
+      }
+      for (const part of statement.named) {
+        bindings.set(part.local, part.local === part.imported ? undefined : part.imported)
+        for (const imported of importedFiles) {
+          if (threadOverBudget()) yield* yieldThread
+          const resolved = yield* resolveExport(imported, part.imported, 0, new Set())
+          if (!resolved) continue
+          if (resolved.file.id !== imported.id) {
+            addImportFileEdge(fileNode.id, resolved.file)
+            addFileScope(scope, resolved.file.id)
+          }
+          if (resolved.name !== undefined) {
+            bindings.set(part.local, resolved.name === part.local ? undefined : resolved.name)
           }
         }
-        const importedNodes = nodesByFileID.get(imported.id) ?? []
-        for (const node of importedNodes) {
-          if (node.kind === "file") continue
-          scope.add(node.id)
+      }
+      if (statement.namespaceBinding !== undefined) {
+        bindings.set(statement.namespaceBinding, undefined)
+        for (const imported of importedFiles) {
+          const reachable = new Set<string>()
+          yield* collectReexportFiles(imported, 0, new Set(), reachable)
+          for (const targetID of reachable) {
+            if (targetID === imported.id) continue
+            const targetFile = fileByID.get(targetID)
+            if (!targetFile) continue
+            addImportFileEdge(fileNode.id, targetFile)
+            addFileScope(scope, targetID)
+          }
+        }
+      }
+      if (statement.defaultBinding !== undefined) {
+        bindings.set(statement.defaultBinding, undefined)
+        for (const imported of importedFiles) {
+          if (threadOverBudget()) yield* yieldThread
+          const resolved = yield* resolveExport(imported, "default", 0, new Set())
+          if (!resolved) continue
+          if (resolved.file.id !== imported.id) {
+            addImportFileEdge(fileNode.id, resolved.file)
+            addFileScope(scope, resolved.file.id)
+          }
+          if (resolved.name !== undefined) {
+            bindings.set(
+              statement.defaultBinding,
+              resolved.name === statement.defaultBinding ? undefined : resolved.name,
+            )
+          }
         }
       }
     }
+    importBindingsByFileID.set(fileID, bindings)
     importScopesByFileID.set(fileID, scope)
   }
   mark("importScopeMs")
@@ -1353,22 +1621,12 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
   for (const [sourceFileID, fileNodes] of nodesByFileID) {
     // Incremental: skip the file if it is neither changed nor a dependent source
     if (sourceSet && !sourceSet.has(sourceFileID)) continue
-    const sources = fileNodes.filter(
-      (node) =>
-        node.code &&
-        node.kind !== "test" &&
-        node.kind !== "route" &&
-        node.kind !== "config" &&
-        node.kind !== "build" &&
-        node.kind !== "package" &&
-        node.kind !== "generated" &&
-        node.kind !== "ci" &&
-        node.kind !== "docker" &&
-        node.kind !== "env" &&
-        node.kind !== "doc" &&
-        node.kind !== "file",
-    )
-    if (sources.length === 0) continue
+    const sources = fileNodes.filter((node) => node.code && !ARTIFACT_NODE_KINDS.has(node.kind))
+    const fileNode = fileNodes.find((node) => node.kind === "file")
+    const owner = fileByID.get(sourceFileID)
+    const canScanFileNode =
+      fileNode?.code !== undefined && owner !== undefined && TS_LIKE_EXTS.has(path.extname(owner.path).toLowerCase())
+    if (sources.length === 0 && !canScanFileNode) continue
 
     // Scope depends only on the file, so it is built once per file rather than
     // once per node.
@@ -1381,7 +1639,6 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
       for (const importedID of importedScope) inScopeNodeIDs.add(importedID)
     }
     if (!importedScope || importedScope.size === 0) {
-      const owner = fileByID.get(sourceFileID)
       if (owner) {
         const ownerDir = fileDir(owner.path)
         const peers = filesByDir.get(ownerDir) ?? []
@@ -1411,6 +1668,18 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
       scoped.push(scopedNode)
       target.set(scopedNode.name, scoped)
     }
+    // File-level code (module scope, anonymous callbacks) may only match
+    // explicitly imported bindings; same-directory peers are not in scope.
+    const importedOnlyByName = new Map<string, CodegraphNode[]>()
+    for (const nodeID of importedScope ?? []) {
+      const scopedNode = nodeByID.get(nodeID)
+      if (!scopedNode || sameFileIDs.has(nodeID)) continue
+      const scoped = importedOnlyByName.get(scopedNode.name) ?? []
+      scoped.push(scopedNode)
+      importedOnlyByName.set(scopedNode.name, scoped)
+    }
+    const symbolTargetIDs = new Set<string>()
+    const bindings = importBindingsByFileID.get(sourceFileID)
 
     for (const nodeA of sources) {
       if (threadOverBudget()) yield* yieldThread
@@ -1420,7 +1689,6 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
       // `references`/`calls` edge. The original `nodeA.code` stays on the
       // node unchanged — the strip is only for edge classification.
       const strippedCode = stripCommentsAndStrings(nodeA.code!)
-      const bindings = importBindingsByFileID.get(nodeA.fileID)
       // `Ns.member` is a namespaced call only when `Ns` is an imported binding;
       // `input.match(...)` on a string is not a call to an imported `match`. One
       // pass records each member's leftmost receiver. The lookahead leaves the
@@ -1450,7 +1718,9 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
         const namespaced = receiver !== undefined && bindings?.has(receiver) === true
         const targets = namespaced
           ? importedByName.get(importedName) ?? importedByName.get(name) ?? localByName.get(name)
-          : localByName.get(name) ?? importedByName.get(importedName) ?? importedByName.get(name)
+          : receiver !== undefined
+            ? localByName.get(name)
+            : localByName.get(name) ?? importedByName.get(importedName) ?? importedByName.get(name)
         if (!targets || targets.length === 0) continue
 
         for (const nodeB of targets) {
@@ -1475,11 +1745,46 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
           const key = `${nodeA.id}->${nodeB.id}:${kind}`
           if (referenceEdgeKeys.has(key)) continue
           referenceEdgeKeys.add(key)
+          symbolTargetIDs.add(nodeB.id)
           referenceEdges.push({
             fromNodeID: nodeA.id,
             toNodeID: nodeB.id,
             kind,
           })
+        }
+      }
+    }
+
+    if (canScanFileNode && importedOnlyByName.size > 0) {
+      if (threadOverBudget()) yield* yieldThread
+      const strippedFileCode = stripCommentsAndStrings(stripImportStatements(fileNode!.code!))
+      const receiverByMember = new Map<string, string>()
+      for (const m of strippedFileCode.matchAll(/([A-Za-z_$][\w$]*)\s*\.\s*(?=([A-Za-z_][A-Za-z0-9_]*)\b)/g)) {
+        if (!receiverByMember.has(m[2]!)) receiverByMember.set(m[2]!, m[1]!)
+      }
+      const callNames = new Set<string>()
+      for (const m of strippedFileCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) callNames.add(m[1]!)
+      const identifiers = new Set<string>()
+      for (const m of strippedFileCode.matchAll(/\b[A-Za-z_][A-Za-z0-9_]*\b/g)) {
+        const name = m[0]
+        if (name.length < 3) continue
+        if (callNames.has(name) || bindings?.has(name)) identifiers.add(name)
+      }
+      for (const name of identifiers) {
+        if (localByName.has(name)) continue
+        const receiver = receiverByMember.get(name)
+        if (receiver !== undefined && bindings?.has(receiver) !== true) continue
+        const importedName = bindings?.get(name) ?? name
+        const targets = importedOnlyByName.get(importedName) ?? importedOnlyByName.get(name)
+        if (!targets || targets.length === 0) continue
+        for (const nodeB of targets) {
+          if (nodeB.fileID === sourceFileID) continue
+          if (symbolTargetIDs.has(nodeB.id)) continue
+          const kind = callNames.has(name) ? ("calls" as const) : ("references" as const)
+          const key = `${fileNode!.id}->${nodeB.id}:${kind}`
+          if (referenceEdgeKeys.has(key)) continue
+          referenceEdgeKeys.add(key)
+          referenceEdges.push({ fromNodeID: fileNode!.id, toNodeID: nodeB.id, kind })
         }
       }
     }
@@ -1505,6 +1810,7 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
     const testFile = fileByID.get(testNode.fileID)
     if (!testFile || !testNode.code) continue
     const testFileImports = extractTestFileImports(testNode.code)
+    const testScope = importScopesByFileID.get(testNode.fileID)
     const referenced = new Set<string>()
     for (const m of testNode.code.matchAll(/\b[A-Za-z_][A-Za-z0-9_]*\b/g)) {
       referenced.add(m[0])
@@ -1519,8 +1825,11 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
         if (!nodeFile) continue
         if (/\.(test|spec)\./i.test(nodeFile.path.toLowerCase())) continue
 
-        const targetImport = nodeFile.path.replace(/\.(ts|tsx|js|jsx)$/, "").replace(/^.*\//, "")
-        const importsFile = testFileImports.has(targetImport)
+        const normalizedTargetPath = nodeFile.path.replace(/\\/g, "/")
+        const targetImport = normalizedTargetPath
+          .replace(/\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i, "")
+          .replace(/^.*\//, "")
+        const importsFile = testScope?.has(node.id) === true || testFileImports.has(targetImport)
 
         const callOnlyMatch = !importsFile &&
           candidates.length === 1 &&

@@ -4,15 +4,9 @@ import { Cause, Context, Deferred, Effect, Ref, Schema } from "effect"
 import type { Interface as CodegraphBuildServiceInterface } from "./codegraph-build-service.js"
 import type { Interface as CodegraphRepoInterface } from "./codegraph-repo.js"
 import { CODEGRAPH_SCHEMA_VERSION } from "./codegraph-repo.js"
-import { STALENESS_AGE_HIGH_MS, STALENESS_COVERAGE_HIGH } from "./graph-staleness.js"
+import { STALENESS_COVERAGE_HIGH } from "./graph-staleness.js"
 import { isWithinRoot, sanitizeRoot } from "./workspace-identity.js"
 import type { CodegraphMeta } from "./types.js"
-
-const DAY_MS = 24 * 60 * 60 * 1000
-// Phase 2: default auto-rebuild threshold. Honours the value exported
-// from graph-staleness.ts so the warning surface and the rebuild trigger
-// share one source of truth. Callers can override per `ensureReady` call.
-const DEFAULT_THRESHOLD_MS = STALENESS_AGE_HIGH_MS
 
 // Phase 8 follow-up (auto-build false triggers): canonicalize a root the same
 // way `WorkspaceIdentity.identityForRoot` does at build time (realpath, with a
@@ -84,9 +78,6 @@ export const classifyReadiness = (input: {
 export interface Interface {
   readonly ensureReady: (input: {
     root: string
-    // Cached-reconciliation warning interval: age beyond it attaches a
-    // warning, never a rebuild. Defaults to the high staleness threshold.
-    thresholdMs?: number
   }) => Effect.Effect<ReadinessResult, never, never>
   readonly status: () => Effect.Effect<ReadinessResult, never, never>
 }
@@ -103,9 +94,10 @@ const metaFields = (m: CodegraphMeta | undefined) => ({
 /**
  * Pure persisted-status derivation shared by `CodegraphReadiness.status()`
  * and the root-aware `global.codegraphStatus` HTTP handler. Distinguishes
- * `missing` (no meta row), `stale` (coverage < 0.5 OR age > the high
- * staleness threshold, with the warning attached), and `ready` (healthy)
- * instead of always returning `ready` whenever a meta row exists.
+ * `missing` (no meta row), `stale` (older schema or coverage < 0.5, with the
+ * warning attached), and `ready` (healthy). Build age alone never makes the
+ * graph stale or adds a warning; per-file drift is handled by the readiness
+ * reconcile.
  */
 export const statusFromMeta = (meta: CodegraphMeta | undefined): ReadinessResult => {
   if (!meta) {
@@ -121,15 +113,14 @@ export const statusFromMeta = (meta: CodegraphMeta | undefined): ReadinessResult
       warning: `graph was built with codegraph schema ${meta.schemaVersion ?? "unknown"} (current ${CODEGRAPH_SCHEMA_VERSION}); run a build to reindex`,
     }
   }
-  const ageMs = Date.now() - meta.graphBuiltAt
   const coverageLow = (meta.graphCoverage ?? 0) < STALENESS_COVERAGE_HIGH
-  if (coverageLow || ageMs > STALENESS_AGE_HIGH_MS) {
-    const warning = coverageLow
-      ? `graph coverage is ${((meta.graphCoverage ?? 0) * 100).toFixed(0)}%; large parts of the codebase are unindexed`
-      : `graph is ${Math.floor(ageMs / DAY_MS)} day${
-          Math.floor(ageMs / DAY_MS) !== 1 ? "s" : ""
-        } old; consider rebuilding before editing`
-    return { reason: "stale", autoBuilt: false, ...metaFields(meta), warning }
+  if (coverageLow) {
+    return {
+      reason: "stale",
+      autoBuilt: false,
+      ...metaFields(meta),
+      warning: `graph coverage is ${((meta.graphCoverage ?? 0) * 100).toFixed(0)}%; large parts of the codebase are unindexed`,
+    }
   }
   return { reason: "ready", autoBuilt: false, ...metaFields(meta) }
 }
@@ -145,7 +136,7 @@ const readyWaitMs = () => {
  */
 export const ensureReadyBounded = (
   readiness: Interface,
-  input: { root: string; thresholdMs?: number },
+  input: { root: string },
 ): Effect.Effect<ReadinessResult> =>
   readiness.ensureReady(input).pipe(
     Effect.timeoutOption(readyWaitMs()),
@@ -190,7 +181,7 @@ export const make = (deps: Deps): Effect.Effect<Interface> =>
     const repo = deps.repo
     const inflight = yield* Ref.make<Map<string, Deferred.Deferred<ReadinessResult, never>>>(new Map())
 
-    const runReadiness = (root: string, thresholdMs: number): Effect.Effect<ReadinessResult, never, never> =>
+    const runReadiness = (root: string): Effect.Effect<ReadinessResult, never, never> =>
       Effect.gen(function* () {
         const startMs = Date.now()
         const meta = yield* repo.getMeta()
@@ -208,23 +199,12 @@ export const make = (deps: Deps): Effect.Effect<Interface> =>
           } satisfies ReadinessResult
         }
 
-        // thresholdMs is the cached-reconciliation warning interval: age
-        // beyond it is advisory only, never a rebuild trigger.
-        const ageMs = meta?.graphBuiltAt ? Date.now() - meta.graphBuiltAt : Infinity
-        const ageWarning =
-          meta?.graphBuiltAt && ageMs > thresholdMs
-            ? `graph is ${Math.floor(ageMs / DAY_MS)} day${
-                Math.floor(ageMs / DAY_MS) !== 1 ? "s" : ""
-              } old; consider rebuilding before editing`
-            : undefined
-
         if (!classification.needsBuild && !classification.forceReindex) {
           const result: ReadinessResult = {
             reason: "ready",
             autoBuilt: false,
             ...metaFields(meta),
             changedFiles: staleCount,
-            ...(ageWarning !== undefined ? { warning: ageWarning } : {}),
           }
           return result
         }
@@ -296,7 +276,6 @@ export const make = (deps: Deps): Effect.Effect<Interface> =>
 
     const ensureReady: Interface["ensureReady"] = Effect.fn("CodegraphReadiness.ensureReady")(function* (input) {
       const root = canonicalRoot(input.root)
-      const thresholdMs = input.thresholdMs ?? DEFAULT_THRESHOLD_MS
 
       // Create a candidate Deferred eagerly. If we lose the race we still wait
       // on the winner's Deferred — our candidate is GC'd.
@@ -319,7 +298,7 @@ export const make = (deps: Deps): Effect.Effect<Interface> =>
         // and clean up the inflight slot whether the work succeeds or fails.
         yield* Effect.forkDetach(
           Effect.gen(function* () {
-            const result = yield* runReadiness(root, thresholdMs).pipe(
+            const result = yield* runReadiness(root).pipe(
               Effect.catchCause((cause) => {
                 const err = Cause.squash(cause)
                 const message = err instanceof Error ? err.message : String(err)

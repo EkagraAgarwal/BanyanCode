@@ -99,13 +99,10 @@ describe("repository intelligence service", () => {
 
   test("staleness helpers read meta age/coverage and per-file drift", async () => {
     const { fixture, meta } = await setup()
-    expect(isStale({ graphBuiltAt: meta.graphBuiltAt, graphCoverage: meta.graphCoverage }).stale).toBe(false)
-    expect(
-      isStale({
-        graphBuiltAt: Date.now() - 8 * 24 * 60 * 60 * 1000,
-        graphCoverage: 0.9,
-      }).severity,
-    ).toBe("high")
+    expect(isStale({ graphCoverage: meta.graphCoverage }).stale).toBe(false)
+    // Build age alone is not staleness; the watcher keeps old graphs current.
+    expect(isStale({ graphCoverage: 0.9 }).stale).toBe(false)
+    expect(isStale({ graphCoverage: 0.2 }).severity).toBe("high")
     expect(isStale(undefined).stale).toBe(true)
 
     const fresh = await Effect.runPromise(countStaleFilesFor(fixture.port, ["file-repo", "file-session"]))
