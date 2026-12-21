@@ -55,13 +55,13 @@ Changes: one short, role-specific prompt per agent; clearing gated on how much i
 
 | agent | before | after |
 | --- | --- | --- |
-| coder | 16,867 | 12,955 |
-| build | 16,741 | 14,090 |
-| orchestrator | 18,457 | 14,072 |
+| coder | 16,867 | 13,406 |
+| build | 16,741 | 14,541 |
+| orchestrator | 18,457 | 14,523 |
 | explore | 10,295 | 7,485 |
 | scout | 9,972 | 7,154 |
 | reviewer | 14,983 | 8,098 |
-| researcher | 14,995 | 11,877 |
+| researcher | 14,995 | 12,328 |
 
 ### Codegraph callers
 
@@ -82,8 +82,13 @@ Ten fixture tasks, three runs each, run at the same time. Both versions passed a
 | DeepSeek V4.1 Flash, coder | 6 to 5 | 551,712 to 348,796 (-37%) | 3,053,679 to 1,474,202 | 34 to 32 |
 | Muse Ember 1.1, build | 9 to 7 | 666,773 to 292,075 (-56%) | 6,010,092 to 2,833,816 | 36 to 32 |
 
-These tasks are small and use one agent. They do not exercise orchestration or clearing, and every run passed on both sides, so they show lower cost at equal results, not better results. The clearing numbers come from replaying old sessions, not from new ones. The side-by-side ran before the worktree and verification fixes.
+These tasks are small and use one agent. They do not exercise orchestration, worktrees or clearing, and every run passed on both sides, so they show lower cost at equal results, not better results. The clearing numbers come from replaying old sessions, not from new ones. The side-by-side ran before the worktree and verification fixes.
 
 ### MCP results
 
 A live run (DeepSeek worker in a new worktree) returned a 629-character result and checkups of about 400 to 600 characters. Every path the worker saw was in its worktree and the main checkout was unchanged.
+
+### Known limits
+
+- Tasks in a linked worktree get no search routing: `glob` and `grep` run the real tools there, and the code tools describe the main checkout, with a note saying so. A graph per worktree would lift this.
+- `bun run check` fails on a Windows checkout with `core.symlinks=false`, because `packages/app/src/custom-elements.d.ts` is a git symlink and becomes a one-line text file. The same happens on `main`.
