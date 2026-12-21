@@ -90,7 +90,22 @@ const MESH_TOOLS: readonly string[] = ["mesh_status", "mesh_control", "mesh_subs
  */
 const RECON_TOOLS: readonly string[] = ["read", "grep", "glob", "code_find", "repo", "codegraph"]
 
+/** BanyanCode tools that write files, run project commands or steer other agents. A read-only agent gets none. */
+const ACTING_TOOLS: readonly string[] = [
+  "safe_rename",
+  "banyan_typecheck",
+  "banyan_test",
+  "banyan_lint",
+  "banyan_compile",
+  "mesh_status",
+  "mesh_control",
+  "mesh_subscribe",
+  "subagent_message",
+]
+
 const allows = (actions: readonly string[]): Permission.Rule[] => actions.map((action) => allow(action))
+
+const denies = (actions: readonly string[]): Permission.Rule[] => actions.map((action) => deny(action))
 
 const readOnly = (actions: readonly string[], extra: readonly Permission.Rule[] = []): Permission.Ruleset => [
   deny("*"),
@@ -210,24 +225,25 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
     {
       id: "coder",
       description:
-        "Focused executor agent. Makes targeted code changes using codegraph-first analysis. Single task, recon-only delegation to explore/researcher.",
+        "Implements one well-specified change from start to finish: edits code, runs the project's checks, and reports what changed. Give it the goal, the files, the constraints and the check command.",
       mode: "subagent",
       system: PROMPT_CODER,
       permissions: [
+        // Subagents cannot nest by default, so a coder that is itself a child would only get a depth error.
         deny("subagent"),
-        allow("subagent", "explore"),
-        allow("subagent", "researcher"),
         deny("delegate_local"),
         allow("question"),
         allow("todowrite"),
         ...allows(BANYAN_TOOLS),
-        ...allows(MESH_TOOLS),
+        // Results and follow-ups travel through the `subagent` tool; notes are the only mesh tool a worker needs.
+        ...denies(["mesh_status", "mesh_control", "mesh_subscribe", "subagent_message"]),
+        allow("shared_memory"),
       ],
     },
     WORKER_LOCAL,
     {
       id: "scout",
-      description: "Fast reconnaissance agent. Single shot, return within 3 tool calls. Read-only exploration.",
+      description: "Fastest, cheapest lookup: one narrow question about the codebase, answered in a few steps. Read-only.",
       mode: "subagent",
       system: render(PROMPT_SCOUT, vars),
       steps: 8,
@@ -242,21 +258,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
       // Structured results are opt-in (agent.reviewer.result): forcing a structured_output step on every
       // review would fail models or flows that never call it. Mesh review accepts both shapes.
       steps: 40,
-      permissions: [
-        deny("edit"),
-        deny("shell"),
-        deny("websearch"),
-        deny("subagent"),
-        deny("todowrite"),
-        deny("question"),
-        deny("shared_memory"),
-        deny("mesh_control"),
-        deny("mesh_subscribe"),
-        deny("subagent_message"),
-        deny("delegate_local"),
-        ...allows(["read", "grep", "glob", "webfetch", ...BANYAN_TOOLS]),
-        ...ENV_READ_POLICY,
-      ],
+      permissions: readOnly([...RECON_TOOLS, "change_check", "webfetch"]),
     },
     {
       id: "verifier",
@@ -277,7 +279,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
     {
       id: "researcher",
       description:
-        "Read-only subagent. Performs free web search via DuckDuckGo and reads external docs. Writes findings to shared_memory.",
+        "Answers questions from the web and external documentation, with sources. Read-only. Not for questions about this codebase.",
       mode: "subagent",
       system: render(PROMPT_RESEARCHER, vars),
       permissions: [
@@ -285,7 +287,8 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         deny("shell"),
         deny("subagent"),
         deny("delegate_local"),
-        ...allows(["read", "grep", "glob", "webfetch", "websearch", ...BANYAN_TOOLS, ...MESH_TOOLS]),
+        ...denies(ACTING_TOOLS),
+        ...allows(["read", "grep", "glob", "webfetch", "websearch", "code_find", "repo", "shared_memory"]),
         ...ENV_READ_POLICY,
       ],
     },

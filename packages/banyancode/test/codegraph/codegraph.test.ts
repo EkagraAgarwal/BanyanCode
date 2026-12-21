@@ -545,53 +545,42 @@ describe("codegraph remove", () => {
 })
 
 describe("codegraph system policy", () => {
-  test("renders the v1 policy plus a guide for registered tools only", () => {
-    const text = renderPolicy({
-      tools: [{ id: "codegraph", description: "Build (or rebuild) the code graph. Extra detail." }],
-      graph: { state: "ready", symbols: 42 },
-    })
+  test("renders the policy and the graph line", () => {
+    const text = renderPolicy({ graph: { state: "ready", symbols: 42 } })
     expect(text).toContain(POLICY_TEXT)
-    expect(text).toContain("## BanyanCode tool guide")
-    expect(text).toContain("**codegraph** — Build (or rebuild) the code graph.")
     expect(text).toContain("Graph state: ready (42 symbols)")
-    // Tools outside the registered list never appear.
-    expect(text).not.toContain("**change_check**")
+  })
+
+  test("says what the graph cannot see and stays short", () => {
+    expect(POLICY_TEXT).toContain("does not prove that nothing uses a symbol")
+    // Every request of every session carries this block.
+    expect(POLICY_TEXT.length).toBeLessThanOrEqual(1_600)
+    expect(POLICY_TEXT).not.toMatch(/\b(MUST|ALWAYS|NEVER)\b/)
   })
 
   test("splits the static policy from the live graph line byte-identically", () => {
-    const tools = [{ id: "codegraph", description: "Build (or rebuild) the code graph. Extra detail." }]
     const graph = { state: "ready", symbols: 42 } as const
-    const parts = renderPolicyParts({ tools, graph })
-    expect(parts.dynamic).toBe(graphLineFor(graph))
-    expect(parts.stable).not.toContain("Graph state:")
-    expect(`${parts.stable}\n\n${parts.dynamic}`).toBe(renderPolicy({ tools, graph }))
-    // No graph readout: stable only, and still byte-identical to the legacy renderer.
-    expect(renderPolicyParts({ tools })).toEqual({ stable: renderPolicy({ tools }) })
-    // No tool guide: the policy alone stays the stable part.
     expect(renderPolicyParts({ graph })).toEqual({ stable: POLICY_TEXT, dynamic: graphLineFor(graph) })
+    expect(renderPolicy({ graph })).toBe(`${POLICY_TEXT}\n\n${graphLineFor(graph)}`)
+    expect(renderPolicyParts()).toEqual({ stable: POLICY_TEXT })
   })
 
   test("stable prefix on keeps live graph state out of the system prompt", () => {
-    const tools = [{ id: "codegraph", description: "Build (or rebuild) the code graph. Extra detail." }]
     const graph = { state: "missing" } as const
-    const on = policySystemParts({ tools, graph, stablePrefix: true })
+    const on = policySystemParts({ graph, stablePrefix: true })
     expect(on).toHaveLength(1)
     expect(on[0]!.text).not.toContain("Graph state:")
     expect(on[0]!.metadata).toEqual({ banyancode: { source: "codegraph" } })
-    expect(on[0]!.text).toContain("inspect live graph status")
-    // Setting off keeps the legacy single part, byte-for-byte.
-    expect(policySystemParts({ tools, graph, stablePrefix: false })).toEqual([
-      { type: "text", text: renderPolicy({ tools, graph }) },
-    ])
+    expect(on[0]!.text).toContain("`codegraph op=status` shows its live state")
+    // Setting off keeps the single part with the live readout.
+    expect(policySystemParts({ graph, stablePrefix: false })).toEqual([{ type: "text", text: renderPolicy({ graph }) }])
   })
 
   test("consecutive turns keep every stable byte when only the graph state flips", () => {
-    const tools = [{ id: "codegraph", description: "Build (or rebuild) the code graph. Extra detail." }]
-    const first = policySystemParts({ tools, graph: { state: "building" }, stablePrefix: true })
-    const second = policySystemParts({ tools, graph: { state: "ready", symbols: 1234 }, stablePrefix: true })
-    expect(second).toEqual(first)
-    expect(policySystemParts({ tools, graph: { state: "ready", symbols: 9999 }, stablePrefix: true })).toEqual(first)
-    expect(policySystemParts({ tools, graph: { state: "missing" }, stablePrefix: true })).toEqual(first)
+    const first = policySystemParts({ graph: { state: "building" }, stablePrefix: true })
+    expect(policySystemParts({ graph: { state: "ready", symbols: 1234 }, stablePrefix: true })).toEqual(first)
+    expect(policySystemParts({ graph: { state: "ready", symbols: 9999 }, stablePrefix: true })).toEqual(first)
+    expect(policySystemParts({ graph: { state: "missing" }, stablePrefix: true })).toEqual(first)
   })
 
   test("registers the single codegraph lifecycle tool", () => {

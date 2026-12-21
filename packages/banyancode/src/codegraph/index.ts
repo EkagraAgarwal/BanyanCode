@@ -38,7 +38,7 @@ import { make as makeRepo } from "./codegraph-repo.js"
 import { Definition } from "./rpc.js"
 import { makeService } from "./search/search.js"
 import { make as makeStructural } from "./structural-queries/structural-queries.js"
-import { appendPolicy, type ToolGuideInput } from "./system-policy.js"
+import { appendPolicy } from "./system-policy.js"
 import { name as codegraphName, tool as codegraphTool } from "./tools/codegraph.js"
 
 export * as CodegraphRpc from "./rpc.js"
@@ -335,13 +335,9 @@ export const register = (
       })
       .pipe(Effect.orDie)
 
-    const toolGuide: ReadonlyArray<ToolGuideInput> = registered.map((tool) => ({
-      id: tool.name,
-      description: tool.description,
-    }))
     // ── system-prompt policy (v1 `codegraph-system-source.ts`) ─────────────
     yield* ctx.session
-      .hook("context", (event) => appendPolicy(event, { readiness, config: deps.config, toolGuide }))
+      .hook("context", (event) => appendPolicy(event, { readiness, config: deps.config }))
       .pipe(Effect.orDie)
 
     // ── slash commands ─────────────────────────────────────────────────────

@@ -28,8 +28,8 @@ Clearing events account for 71% of the uncached tokens on DeepSeek V4.1 Flash (2
 ### Codegraph
 
 - 1,946 of 1,946 indexed files were fresh, yet the status said "stale, 9 days old, consider rebuilding". Staleness was the age of the last full build and ignored the watcher's incremental updates. It also turned off grep/glob routing.
-- File-level callers of exported functions: recall 0.492, precision 0.944; 97 of 349 symbols with callers showed none.
-- Where the 398 missing file-to-symbol callers were lost: 306 are calls outside any extracted symbol (mostly `test(...)` callbacks) imported by relative path, 44 come through workspace-package imports (`@opencode/core/x`), 43 through relative imports whose call is inside a known symbol (mostly barrel re-exports). All three are in `rebuildDerivedGraph`, not in the Rust extractor.
+- File-level callers of uniquely named exported functions, counting `calls`, `references` and `tested_by` edges: recall BEFORE_ALL (source files BEFORE_SRC, test files BEFORE_TEST).
+- Causes, all in `rebuildDerivedGraph` rather than the Rust extractor: calls outside any extracted symbol have no owner (module level, `test(...)` callbacks), workspace-package imports (`@opencode/core/x`) are never resolved, and barrel re-exports are not followed.
 - In 475 sessions the coder made 7 direct `repo` calls against 5,948 reads. Inside Code Mode `repo` was used 139 times.
 
 ### Prompts
