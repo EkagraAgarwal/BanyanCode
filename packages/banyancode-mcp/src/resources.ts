@@ -79,7 +79,7 @@ export function registerResources(
         {
           uri: uri.href,
           mimeType: "application/json",
-          text: JSON.stringify({ tasks: deps.engine.tree() }),
+          text: JSON.stringify(deps.engine.tree({ status: "all", limit: 200 })),
         },
       ],
     }),

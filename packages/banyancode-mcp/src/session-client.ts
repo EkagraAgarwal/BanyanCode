@@ -14,6 +14,7 @@ import { OpenCode } from "@opencode/client"
 import type {
   FileDiffInfo,
   FormInfo,
+  ModelInfo,
   OpenCodeClient,
   PermissionRequest,
   SessionInfo,
@@ -60,6 +61,18 @@ export type MessageSummary = {
 
 export type MessagePage = { items: MessageSummary[]; next?: string }
 
+export type PortModelCost = { input: number; output: number; cache_read: number }
+
+export type PortModel = {
+  /** Exact "provider/model" string accepted by session creation. */
+  model: string
+  name: string
+  context: number
+  cost?: PortModelCost
+  /** False when the server says the model is not usable. */
+  enabled?: boolean
+}
+
 export type FormSummary = {
   id: string
   sessionID: string
@@ -102,6 +115,7 @@ export type SessionPort = {
     answer: Record<string, string | number | boolean | string[]>
   }): Promise<void>
   cancelForm(input: { sessionID: string; formID: string; message?: string }): Promise<void>
+  listModels(input: { directory?: string }): Promise<PortModel[]>
   projects(): Promise<Array<{ id: string; canonical: string }>>
   createWorktree(input: { projectID: string; name?: string }): Promise<{ directory: string }>
   removeWorktree(input: { projectID: string; directory: string; force: boolean }): Promise<void>
@@ -149,6 +163,25 @@ const toSummary = (info: SessionInfo): SessionSummary => {
   if (info.location?.directory !== undefined) summary.location = info.location.directory
   if (info.outcome !== undefined) summary.outcome = info.outcome
   return summary
+}
+
+const toPortModel = (info: ModelInfo): PortModel => {
+  const segment =
+    typeof info.id === "string" && info.id.startsWith(`${info.providerID}/`) ? info.id : `${info.providerID}/${info.id}`
+  const model: PortModel = {
+    model: segment,
+    name: typeof info.name === "string" && info.name !== "" ? info.name : segment,
+    context: typeof info.limit?.context === "number" ? info.limit.context : 0,
+  }
+  const tier = Array.isArray(info.cost) && info.cost.length > 0 ? info.cost[0] : undefined
+  if (tier !== undefined)
+    model.cost = {
+      input: typeof tier.input === "number" ? tier.input : 0,
+      output: typeof tier.output === "number" ? tier.output : 0,
+      cache_read: typeof tier.cache?.read === "number" ? tier.cache.read : 0,
+    }
+  if (typeof info.enabled === "boolean") model.enabled = info.enabled
+  return model
 }
 
 const toMessage = (info: SessionMessageInfo): MessageSummary => {
@@ -372,6 +405,10 @@ export function createSessionPort(options: SessionPortOptions): SessionPort {
       const summaries = response.data.map(toSummary)
       for (const summary of summaries) learn(summary.id, summary.location)
       return summaries
+    },
+    async listModels(input) {
+      const response = await clientFor(input.directory ?? root).model.list({})
+      return response.data.map(toPortModel)
     },
     async messagePage(input) {
       // Do not default `order` here: the server rejects a cursor combined

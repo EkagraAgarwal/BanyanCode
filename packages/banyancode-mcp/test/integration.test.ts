@@ -189,7 +189,7 @@ describe("real v2 server integration", () => {
         expect(typeof result.summary.steps).toBe("number")
 
         const tree = engine.tree()
-        expect(tree.some((node) => node.task_id === record.handle)).toBe(true)
+        expect(tree.tasks.some((node) => node.task_id === record.handle)).toBe(true)
 
         // Restart recovery: a fresh engine (as after an MCP client restart)
         // rehydrates the handle from session metadata and rebuilds the digest

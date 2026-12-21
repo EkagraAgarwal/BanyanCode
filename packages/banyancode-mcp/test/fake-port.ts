@@ -6,6 +6,7 @@ import type {
   FormSummary,
   MessagePage,
   MessageSummary,
+  PortModel,
   SessionPort,
   SessionSummary,
 } from "../src/session-client"
@@ -31,6 +32,7 @@ export type FakeSession = {
 }
 
 export type FakeCalls = {
+  createSession: string[]
   prompt: Array<{ sessionID: string; text: string; delivery?: string }>
   interrupt: string[]
   replyPermission: Array<{ sessionID: string; requestID: string; decision: string }>
@@ -39,6 +41,7 @@ export type FakeCalls = {
   updateMetadata: Array<{ sessionID: string; metadata: Record<string, string> }>
   createWorktree: Array<{ projectID: string; name?: string }>
   removeWorktree: Array<{ projectID: string; directory: string; force: boolean }>
+  listModels: Array<{ directory?: string }>
 }
 
 export type FakePort = SessionPort & {
@@ -51,16 +54,25 @@ export type FakePort = SessionPort & {
   emit: (event: EngineEvent) => void
   projectList: Array<{ id: string; canonical: string }>
   worktreeDirectory: string
+  models: PortModel[]
+  modelsError?: Error
 }
 
 let sequence = 0
 
-export function createFakePort(options: { projects?: Array<{ id: string; canonical: string }> } = {}): FakePort {
+export function createFakePort(
+  options: {
+    projects?: Array<{ id: string; canonical: string }>
+    models?: PortModel[]
+    modelsError?: Error
+  } = {},
+): FakePort {
   const sessions = new Map<string, FakeSession>()
   const permissions = new Map<string, PermissionRequest[]>()
   const forms = new Map<string, FormInfo[]>()
   const handlers = new Set<(event: EngineEvent) => void>()
   const calls: FakeCalls = {
+    createSession: [],
     prompt: [],
     interrupt: [],
     replyPermission: [],
@@ -69,6 +81,7 @@ export function createFakePort(options: { projects?: Array<{ id: string; canonic
     updateMetadata: [],
     createWorktree: [],
     removeWorktree: [],
+    listModels: [],
   }
   const summary = (session: FakeSession): SessionSummary => ({
     id: session.id,
@@ -103,12 +116,15 @@ export function createFakePort(options: { projects?: Array<{ id: string; canonic
     calls,
     projectList: options.projects ?? [],
     worktreeDirectory: "/tmp/worktree",
+    models: options.models ?? [],
+    ...(options.modelsError !== undefined ? { modelsError: options.modelsError } : {}),
     emit: (event) => {
       for (const handler of handlers) handler(event)
     },
     async createSession(input) {
       sequence += 1
       const id = `ses_${String(sequence).padStart(5, "0")}`
+      calls.createSession.push(id)
       sessions.set(id, {
         id,
         ...(input.parentID !== undefined ? { parentID: input.parentID } : {}),
@@ -230,6 +246,11 @@ export function createFakePort(options: { projects?: Array<{ id: string; canonic
         input.sessionID,
         (forms.get(input.sessionID) ?? []).filter((form) => form.id !== input.formID),
       )
+    },
+    async listModels(input) {
+      calls.listModels.push({ ...(input.directory !== undefined ? { directory: input.directory } : {}) })
+      if (port.modelsError !== undefined) throw port.modelsError
+      return port.models
     },
     async projects() {
       return port.projectList

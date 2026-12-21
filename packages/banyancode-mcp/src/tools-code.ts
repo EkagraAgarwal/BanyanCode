@@ -63,20 +63,40 @@ export type CodegraphOp = (typeof CodegraphOps)[number]
 // carry path + startLine/endLine, so a short head is enough to recognize the
 // symbol; read the file for the full body.
 const CODE_SNIPPET_CHARS = 600
-const clampCode = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(clampCode)
+
+// Bookkeeping the caller cannot use; dropping it keeps tool results small.
+const SCRUBBED_KEYS = new Set([
+  "contentHash",
+  "indexedAt",
+  "sizeBytes",
+  "mtimeMs",
+  "derivation",
+  "isEntrypoint",
+  "embedding",
+])
+
+// Depth 0 is the result root: an empty top-level result list stays so the
+// caller still sees "no matches"; empty arrays below it are dropped.
+const scrubCode = (value: unknown, depth: number): unknown => {
+  if (Array.isArray(value)) return value.map((entry) => scrubCode(entry, depth + 1))
   if (value === null || typeof value !== "object") return value
-  return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) =>
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (SCRUBBED_KEYS.has(key)) continue
+    const cleaned =
       key === "code" && typeof entry === "string" && entry.length > CODE_SNIPPET_CHARS
-        ? [
-            key,
-            `${entry.slice(0, CODE_SNIPPET_CHARS)}…[${entry.length - CODE_SNIPPET_CHARS} more chars; read the file range]`,
-          ]
-        : [key, clampCode(entry)],
-    ),
-  )
+        ? `${entry.slice(0, CODE_SNIPPET_CHARS)}…[${entry.length - CODE_SNIPPET_CHARS} more chars; read the file range]`
+        : scrubCode(entry, depth + 1)
+    if (cleaned === null || cleaned === undefined) continue
+    if (depth > 0 && Array.isArray(cleaned) && cleaned.length === 0) continue
+    if (depth > 0 && typeof cleaned === "object" && !Array.isArray(cleaned) && Object.keys(cleaned).length === 0)
+      continue
+    out[key] = cleaned
+  }
+  return out
 }
+
+const clampCode = (value: unknown): unknown => scrubCode(value, 0)
 
 // Guard is validation-only: the server resolves the path against the indexed
 // workspace. Returns the absolute resolved path when it stays inside the root,
