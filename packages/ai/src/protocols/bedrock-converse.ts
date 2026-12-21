@@ -397,6 +397,9 @@ const lowerMessages = Effect.fnUntraced(function* (
         }
         if (part.type === "media") {
           content.push(...(yield* BedrockMedia.lower(part, documentNames)))
+          // An image block cannot carry a cache marker itself; Converse takes it as the next block.
+          const cachePoint = BedrockCache.block(breakpoints, part.cache)
+          if (cachePoint) content.push(cachePoint)
           continue
         }
       }
@@ -433,6 +436,9 @@ const lowerMessages = Effect.fnUntraced(function* (
         }
         if (part.type === "tool-call") {
           content.push(lowerToolCall(part, normalizeID))
+          // A tool-use block cannot carry a cache marker itself; Converse takes it as the next block.
+          const cachePoint = BedrockCache.block(breakpoints, part.cache)
+          if (cachePoint) content.push(cachePoint)
           continue
         }
       }
