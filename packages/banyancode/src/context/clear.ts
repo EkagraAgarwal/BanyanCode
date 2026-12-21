@@ -25,13 +25,18 @@ type ToolCallPart = Extract<ContentPart, { type: "tool-call" }>
 type ToolResultPart = Extract<ContentPart, { type: "tool-result" }>
 
 const DEFAULT_KEEP = 8
-const DEFAULT_BATCH = 8
-const DEFAULT_TRIGGER_CHARS = 60_000
+const DEFAULT_KEEP_CHARS = 60_000
+const DEFAULT_TRIGGER_CHARS = 240_000
+const DEFAULT_CLEAR_AT_LEAST_CHARS = 120_000
 /** Local models prefill slowly and their window fills with fewer steps. */
 const LEAN_KEEP = 4
+const LEAN_KEEP_CHARS = 0
 const LEAN_TRIGGER_CHARS = 12_000
+const LEAN_CLEAR_AT_LEAST_CHARS = 6_000
 /** A short result costs less to keep than the stub that would replace it. */
 const MIN_RESULT_CHARS = 1_000
+/** Approximate stub length used when sizing a cleared result in the fold. */
+const STUB_CHARS = 200
 /** Tools whose results are already short, already parsed, or must stay intact. */
 const DEFAULT_EXCLUDE = ["subagent", "delegate_local", "shared_memory", "question"] as const
 /** Input keys that name the thing a tool looked at, in priority order. */
@@ -53,8 +58,9 @@ const SUMMARY_LIMIT = 80
 export interface Settings {
   readonly enabled: boolean
   readonly keep: number
-  readonly batch: number
+  readonly keepChars: number
   readonly triggerChars: number
+  readonly clearAtLeastChars: number
   readonly exclude: ReadonlySet<string>
 }
 
@@ -66,6 +72,26 @@ export interface Settings {
 export const settingsOf = (config: Loaded["config"], agentID: string): Settings => {
   const configured = config.banyancode_tool_result_clear
   const lean = profileOf(config, agentID) === "lean"
+  const hasTrigger = configured?.trigger_chars !== undefined
+  const triggerChars = Math.max(0, configured?.trigger_chars ?? (lean ? LEAN_TRIGGER_CHARS : DEFAULT_TRIGGER_CHARS))
+  const keepChars = Math.max(
+    0,
+    configured?.keep_chars ??
+      (hasTrigger
+        ? Math.min(Math.floor(triggerChars / 4), DEFAULT_KEEP_CHARS)
+        : lean
+          ? LEAN_KEEP_CHARS
+          : DEFAULT_KEEP_CHARS),
+  )
+  const clearAtLeastChars = Math.max(
+    0,
+    configured?.clear_at_least_chars ??
+      (hasTrigger
+        ? Math.min(Math.floor(triggerChars / 2), DEFAULT_CLEAR_AT_LEAST_CHARS)
+        : lean
+          ? LEAN_CLEAR_AT_LEAST_CHARS
+          : DEFAULT_CLEAR_AT_LEAST_CHARS),
+  )
   return {
     // Off by default for lean agents. They run on local llama.cpp servers, and
     // for hybrid (recurrent) models the server can only resume from the end of
@@ -76,8 +102,9 @@ export const settingsOf = (config: Loaded["config"], agentID: string): Settings 
     // the default stays on for everyone else. Explicit config still wins.
     enabled: configured?.enabled ?? !lean,
     keep: Math.max(0, configured?.keep ?? (lean ? LEAN_KEEP : DEFAULT_KEEP)),
-    batch: Math.max(1, configured?.batch ?? DEFAULT_BATCH),
-    triggerChars: Math.max(0, configured?.trigger_chars ?? (lean ? LEAN_TRIGGER_CHARS : DEFAULT_TRIGGER_CHARS)),
+    keepChars,
+    triggerChars,
+    clearAtLeastChars,
     exclude: new Set(configured?.exclude ?? DEFAULT_EXCLUDE),
   }
 }
@@ -86,21 +113,25 @@ export const settingsOf = (config: Loaded["config"], agentID: string): Settings 
  * Replaces stale tool results in the request draft and returns how many were
  * cleared. Exported so the policy is testable without a plugin host.
  *
- * Number the tool results in order and clear `1..K`, where
+ * The boundary K is a pure fold over the ordered tool results: clear `0..K`.
+ * Start with K = 0 and walk the results in order. After adding each result,
+ * count `live` characters (a clearable result before K counts as a 200-char
+ * stub, everything else at full size). Once `live` exceeds `triggerChars`, take
+ * the largest candidate boundary k whose tail keeps at least `keep` results
+ * and `keepChars` characters. Advance K to k only when clearing the clearable
+ * results between the old K and k frees at least `clearAtLeastChars`; otherwise
+ * leave K unchanged.
  *
- *   K = floor((total - keep) / batch) * batch   once the request holds more
- *   than `triggerChars` tool-result characters, otherwise 0.
+ * Clearing earlier results rewrites the request prefix, so the provider loses
+ * its cached prefix from that point. Gating the boundary on freed bytes makes
+ * boundary moves rare and large instead of frequent and small, which cuts the
+ * number of cache breaks on real sessions.
  *
- * Both inputs to K only grow inside one stored transcript: `total` because the
- * session appends results, and the trigger because it counts the characters of
- * the request as received — this hook never sees its own earlier clearing, so
- * the trigger cannot fall back once it fires. K therefore never shrinks: a
- * cleared result stays cleared and is replaced by identical bytes on every
- * later step, and the boundary moves once per `batch` new results instead of on
- * every step, which is what keeps the provider's cached prefix intact.
- *
- * A manual compaction rewrites the transcript, so the count restarts against
- * the new history. That history has no cache entry yet, so nothing is lost.
+ * Each prefix of the transcript yields the same K, so K never shrinks as the
+ * session grows: a cleared result stays cleared with identical bytes on every
+ * later step. A manual compaction rewrites the transcript, so K restarts
+ * against the new history. That history has no cache entry yet, so nothing is
+ * lost.
  */
 export const clearToolResults = (messages: Array<SessionMessage>, settings: Settings): number => {
   if (!settings.enabled) return 0
@@ -121,13 +152,42 @@ export const clearToolResults = (messages: Array<SessionMessage>, settings: Sett
     }
   }
 
-  const totalChars = results.reduce((sum, entry) => sum + resultChars(entry.value), 0)
-  if (totalChars <= settings.triggerChars) return 0
+  // Prefix sums keep the fold linear: `rawPrefix[i + 1]` is the full size of
+  // results 0..i and `freedPrefix[i + 1]` is what clearing the clearable ones
+  // among them would save.
+  const rawPrefix = new Array<number>(results.length + 1).fill(0)
+  const freedPrefix = new Array<number>(results.length + 1).fill(0)
+  for (const [index, entry] of results.entries()) {
+    const size = resultChars(entry.value)
+    const freed = clearable(entry.value, settings) ? Math.max(0, size - STUB_CHARS) : 0
+    rawPrefix[index + 1] = rawPrefix[index]! + size
+    freedPrefix[index + 1] = freedPrefix[index]! + freed
+  }
 
-  const count = Math.floor(Math.max(0, results.length - settings.keep) / settings.batch) * settings.batch
+  let boundary = 0
+  // Largest k seen so far with `rawPrefix[end] - rawPrefix[k] >= keepChars`, or
+  // -1 when even k = 0 falls short. The target only grows, so this pointer only
+  // moves forward and the whole fold stays linear.
+  let charBoundary = -1
+  for (let index = 0; index < results.length; index++) {
+    const end = index + 1
+    const live = rawPrefix[end]! - freedPrefix[boundary]!
+    if (live <= settings.triggerChars) continue
+
+    const countBoundary = end - settings.keep
+    if (countBoundary < 0) continue
+    const target = rawPrefix[end]! - settings.keepChars
+    while (charBoundary + 1 <= end && rawPrefix[charBoundary + 1]! <= target) charBoundary += 1
+    if (charBoundary < 0) continue
+
+    const candidate = Math.min(countBoundary, charBoundary)
+    const released = freedPrefix[candidate]! - freedPrefix[boundary]!
+    if (released >= settings.clearAtLeastChars) boundary = candidate
+  }
+
   const replaced = new Map<number, Map<number, ToolResultPart>>()
   let cleared = 0
-  for (const entry of results.slice(0, count)) {
+  for (const entry of results.slice(0, boundary)) {
     if (!clearable(entry.value, settings)) continue
     const stub: ToolResultPart = {
       ...entry.value,

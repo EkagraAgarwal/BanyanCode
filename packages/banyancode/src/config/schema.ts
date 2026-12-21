@@ -80,15 +80,21 @@ export const Guard = Schema.Struct({
 export type Guard = typeof Guard.Type
 
 // Observation masking: replace stale tool results with a one-line stub before
-// each model request. The most recent `keep` results always survive, and the
-// boundary moves in `batch` steps once the request holds more than
-// `trigger_chars` tool-result characters, so the provider's cached prefix is
-// rewritten only every `batch` new results instead of on every step.
+// each model request. The most recent `keep` results and at least `keep_chars`
+// characters always survive. Clearing is size-gated: once live tool-result
+// characters exceed `trigger_chars`, the cleared boundary moves only when that
+// would free at least `clear_at_least_chars`, which limits cache breaks.
 export const ToolResultClear = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   keep: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 }))),
-  batch: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 }))),
+  batch: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 }))).annotate({
+    description: "Deprecated and ignored. Accepted so existing configs still parse; the boundary is now size-gated.",
+  }),
   trigger_chars: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000_000 }))),
+  clear_at_least_chars: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000_000 })),
+  ),
+  keep_chars: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000_000 }))),
   exclude: Schema.optional(Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)))),
 }).annotate({ identifier: "BanyanToolResultClear" })
 
@@ -238,7 +244,7 @@ const infoFields = {
   banyancode_reasoning_configuration_update: Schema.optional(Schema.Boolean),
   banyancode_tool_result_clear: Schema.optional(ToolResultClear).annotate({
     description:
-      "Replace stale tool results with a one-line stub before each model request, keeping the most recent `keep` results (default 8) and clearing in `batch` steps (default 8) once the request holds more than `trigger_chars` tool-result characters (default 60000). Results of tools named in `exclude` (default subagent, delegate_local, shared_memory, question), errors and results under 1000 characters are never cleared. Lean-profile agents use keep 4 and 12000 characters. Set `enabled: false` to turn it off.",
+      "Replace stale tool results with a one-line stub before each model request. The most recent `keep` results (default 8) and at least `keep_chars` characters (default 60000) always survive. Once live tool-result characters exceed `trigger_chars` (default 240000), the cleared boundary moves only when that would free at least `clear_at_least_chars` (default 120000), which limits cache breaks. Results of tools named in `exclude` (default subagent, delegate_local, shared_memory, question), errors and results under 1000 characters are never cleared. Lean-profile agents use keep 4, keep_chars 0, trigger_chars 12000 and clear_at_least_chars 6000. If only `trigger_chars` is set, the other two default to half and a quarter of it, capped at the normal defaults. `batch` is accepted but ignored. Set `enabled: false` to turn it off.",
   }),
   banyancode_tool_search_defer: Schema.optional(Schema.Boolean),
   banyancode_lsp: Schema.optional(LSP).annotate({

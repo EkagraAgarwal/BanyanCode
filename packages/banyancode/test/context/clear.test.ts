@@ -13,7 +13,7 @@ const loaded = (values: Record<string, unknown>): Loaded =>
 
 const settings = (values: Record<string, unknown> = {}, agent = "build") => settingsOf(loaded(values).config, agent)
 
-const STEP_CHARS = 2_000
+const STEP_CHARS = 10_000
 
 /** One assistant tool-call message followed by its tool-result message. */
 const step = (
@@ -97,8 +97,9 @@ describe("tool-result clearing", () => {
     const cleared = clearToolResults(messages, settings())
     const after = resultChars(messages)
 
-    // keep 8, batch 8 → floor((40 - 8) / 8) * 8 = 32 results cleared.
-    expect(cleared).toBe(32)
+    // Defaults (keep 8, keepChars 60k, trigger 240k, clearAtLeast 120k) clear
+    // 17 results before the trigger goes quiet again.
+    expect(cleared).toBe(17)
     expect((before - after) / before).toBeGreaterThanOrEqual(0.3)
   })
 
@@ -108,7 +109,8 @@ describe("tool-result clearing", () => {
     clearToolResults(messages, settings())
 
     for (let index = 32; index < 40; index++) expect(resultText(messages, index)).toBe(originals[index])
-    for (let index = 0; index < 32; index++) expect(resultText(messages, index)).not.toBe(originals[index])
+    for (let index = 0; index < 17; index++) expect(resultText(messages, index)).not.toBe(originals[index])
+    for (let index = 17; index < 40; index++) expect(resultText(messages, index)).toBe(originals[index])
   })
 
   test("the stub names the tool, its argument and the re-read path", () => {
@@ -116,25 +118,25 @@ describe("tool-result clearing", () => {
     clearToolResults(messages, settings())
 
     expect(resultText(messages, 0)).toBe(
-      "[tool result cleared: read src/file-0.ts — 2,000 chars. Re-run it, or use read offset/limit or repo op=excerpt, if you need it again.]",
+      "[tool result cleared: read src/file-0.ts — 10,000 chars. Re-run it, or use read offset/limit or repo op=excerpt, if you need it again.]",
     )
   })
 
   test("results cleared at step n stay cleared at step n+1 and the cached prefix is byte-identical", () => {
-    const before = history(39)
-    const after = history(40)
-    // Both steps are past the trigger; step 40 is the next batch boundary.
-    expect(clearToolResults(before, settings())).toBe(24)
-    expect(clearToolResults(after, settings())).toBe(32)
+    const before = history(40)
+    const after = history(41)
+    // Size-gated boundary: K stays 17 through step 40, then jumps to 33.
+    expect(clearToolResults(before, settings())).toBe(17)
+    expect(clearToolResults(after, settings())).toBe(33)
 
-    // 24 results × (call, result) messages precede the newly cleared batch.
-    expect(JSON.stringify(after.slice(0, 48))).toBe(JSON.stringify(before.slice(0, 48)))
+    // 17 results × (call, result) messages precede the newly cleared range.
+    expect(JSON.stringify(after.slice(0, 34))).toBe(JSON.stringify(before.slice(0, 34)))
     // Nothing that was cleared is restored, and its bytes are unchanged.
     const stubs = clearedStubs(after)
-    expect(stubs).toHaveLength(32)
+    expect(stubs).toHaveLength(33)
     for (const stub of clearedStubs(before)) expect(stubs).toContain(stub)
-    // The last keep survive verbatim at both steps.
-    for (let index = 32; index < 39; index++) expect(resultText(after, index)).toBe(resultText(before, index))
+    // Everything still kept at both steps is verbatim.
+    for (let index = 33; index < 40; index++) expect(resultText(after, index)).toBe(resultText(before, index))
   })
 
   test("excluded tools, errors and small results are never cleared", () => {
@@ -176,34 +178,116 @@ describe("tool-result clearing", () => {
     expect(JSON.stringify(messages)).toBe(before)
   })
 
-  test("measuring 40 steps: 4 boundary moves and a stable prefix each time", () => {
+  test("K is monotone and each prefix gives byte-identical stubs with mixed sizes", () => {
+    const mixed = (index: number) => ({ chars: 2_000 + ((index * 7_919) % 18_000) })
     let moves = 0
     let priorCleared = 0
     let priorPrefix: string[] = []
-    for (let total = 1; total <= 40; total++) {
-      const messages = history(total, () => ({ chars: 4_000 }))
+    for (let total = 1; total <= 120; total++) {
+      const messages = history(total, mixed)
       const cleared = clearToolResults(messages, settings())
-      // Every message before the newly cleared batch keeps its exact bytes.
-      const kept = Math.min(cleared, priorCleared) * 2
-      expect(messages.slice(0, kept).map((message) => JSON.stringify(message))).toEqual(priorPrefix.slice(0, kept))
+      expect(cleared).toBeGreaterThanOrEqual(priorCleared)
+      // Everything cleared at an earlier step keeps the exact same bytes.
+      expect(messages.slice(0, priorCleared * 2).map((message) => JSON.stringify(message))).toEqual(priorPrefix)
       if (cleared !== priorCleared) moves += 1
       priorCleared = cleared
       priorPrefix = messages.slice(0, cleared * 2).map((message) => JSON.stringify(message))
     }
-    // Trigger at 16 results, then one move per batch of 8: 16, 24, 32, 40.
-    expect(moves).toBe(4)
+    expect(moves).toBeGreaterThan(1)
+  })
+
+  test("nothing is cleared while less than clearAtLeastChars can be freed", () => {
+    const blocked = [13, 14].map((count) => {
+      const messages = history(count, () => ({ chars: 20_000 }))
+      const before = JSON.stringify(messages)
+      expect(clearToolResults(messages, settings())).toBe(0)
+      expect(JSON.stringify(messages)).toBe(before)
+      return messages
+    })
+    expect(blocked).toHaveLength(2)
+    // 15 results free 7 × 19,800 = 138,600 characters, clearing the gate.
+    const enough = history(15, () => ({ chars: 20_000 }))
+    expect(clearToolResults(enough, settings())).toBe(7)
+  })
+
+  test("the kept tail satisfies both keep results and keepChars characters", () => {
+    // First 8 results are 29,100 chars each, so the transcript only crosses the
+    // 240,000 trigger on the final result. The last eight hold just 8,000
+    // characters, so the 60,000-char tail extends back to 10 results (66,200).
+    const messages = history(16, (index) => ({ chars: index < 8 ? 29_100 : 1_000 }))
+    const originals = Array.from({ length: 16 }, (_, index) => resultText(messages, index))
+    expect(clearToolResults(messages, settings())).toBe(6)
+
+    for (let index = 6; index < 16; index++) expect(resultText(messages, index)).toBe(originals[index])
+    expect(resultChars(messages.slice(8 * 2))).toBe(8_000)
+    expect(resultChars(messages.slice(6 * 2))).toBe(66_200)
+  })
+
+  test("a 5,000-result history finishes quickly", () => {
+    const messages = history(5000, () => ({ chars: 2_000 }))
+    const originals = Array.from({ length: 8 }, (_, offset) => resultText(messages, 5000 - 8 + offset))
+    const cleared = clearToolResults(messages, settings())
+
+    expect(cleared).toBeGreaterThan(0)
+    expect(clearedStubs(messages)).toHaveLength(cleared)
+    for (let offset = 0; offset < 8; offset++) {
+      expect(resultText(messages, 5000 - 8 + offset)).toBe(originals[offset])
+    }
   })
 })
 
 describe("settings", () => {
   test("lean agents keep 4 results and trigger at 12,000 characters", () => {
-    expect(settings({}, "worker-local")).toMatchObject({ keep: 4, triggerChars: 12_000, batch: 8 })
-    expect(settings({}, "build")).toMatchObject({ keep: 8, triggerChars: 60_000, batch: 8 })
+    expect(settings({}, "worker-local")).toMatchObject({
+      keep: 4,
+      keepChars: 0,
+      triggerChars: 12_000,
+      clearAtLeastChars: 6_000,
+    })
+    expect(settings({}, "build")).toMatchObject({
+      keep: 8,
+      keepChars: 60_000,
+      triggerChars: 240_000,
+      clearAtLeastChars: 120_000,
+    })
   })
 
   test("explicit config wins over the profile defaults", () => {
     const values = { banyancode_tool_result_clear: { keep: 2, batch: 3, trigger_chars: 5_000 } }
-    expect(settings(values, "worker-local")).toMatchObject({ keep: 2, batch: 3, triggerChars: 5_000 })
+    expect(settings(values, "worker-local")).toMatchObject({
+      keep: 2,
+      triggerChars: 5_000,
+      keepChars: 1_250,
+      clearAtLeastChars: 2_500,
+    })
+  })
+
+  test("setting trigger_chars alone derives keep_chars and clear_at_least_chars, capped at normal defaults", () => {
+    expect(settings({ banyancode_tool_result_clear: { trigger_chars: 8_000 } }, "build")).toMatchObject({
+      triggerChars: 8_000,
+      keepChars: 2_000,
+      clearAtLeastChars: 4_000,
+    })
+    expect(settings({ banyancode_tool_result_clear: { trigger_chars: 1_000_000 } }, "build")).toMatchObject({
+      triggerChars: 1_000_000,
+      keepChars: 60_000,
+      clearAtLeastChars: 120_000,
+    })
+  })
+
+  test("explicit keep_chars and clear_at_least_chars win over derivation", () => {
+    const values = {
+      banyancode_tool_result_clear: {
+        trigger_chars: 100_000,
+        keep_chars: 10_000,
+        clear_at_least_chars: 70_000,
+      },
+    }
+    expect(settings(values, "build")).toMatchObject({
+      triggerChars: 100_000,
+      keepChars: 10_000,
+      clearAtLeastChars: 70_000,
+    })
   })
 
   test("clearing is off by default for lean agents and on for everyone else", () => {
@@ -233,6 +317,6 @@ describe("context hook registration", () => {
 
     const messages = history(40)
     await Effect.runPromise(hook!({ messages, agent: "build" }))
-    expect(clearedStubs(messages)).toHaveLength(32)
+    expect(clearedStubs(messages)).toHaveLength(17)
   })
 })
