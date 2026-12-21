@@ -1,7 +1,6 @@
 import { realpathSync } from "node:fs"
 import { mkdir, rm } from "node:fs/promises"
 import path, { join } from "node:path"
-import { Checkout } from "../../src/checkout.js"
 import { describe, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Tool } from "@opencode/schema/tool"
@@ -11,6 +10,8 @@ import { register as registerIntel } from "../../src/intel/index.js"
 import { TOOL_IDS as CODEGRAPH_TOOL_IDS } from "../../src/codegraph/index.js"
 import { INTEL_TOOL_NAMES } from "../../src/intel/index.js"
 import { register as registerVerify } from "../../src/verify/index.js"
+import { BanyanConfig } from "../../src/config/index.js"
+import { Storage } from "../../src/storage/index.js"
 import type { Interface as ConfigInterface } from "../../src/config/service.js"
 import type { Interface as StorageInterface } from "../../src/storage/service.js"
 import { buildTools as buildVerifyTools } from "../../src/verify/tools.js"
@@ -174,8 +175,31 @@ describe("workstream 3c registration", () => {
 
       await Bun.write(path.join(checkout, "package.json"), JSON.stringify({ scripts: { typecheck: "echo in-worktree" } }))
       const verify = makeContext(checkout, main)
-      await Effect.runPromise(Effect.scoped(registerVerify(verify.ctx, { storage, config, codegraph: port })))
-      expect(Checkout.root(verify.ctx.location)).toBe(checkout)
+      const checked = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const database = yield* Storage.open({
+              projectRoot: main,
+              env: { BANYANCODE_PROJECT_DB_DIR: path.join(root, "db") },
+            })
+            const settings = BanyanConfig.make({
+              directory: checkout,
+              projectRoot: checkout,
+              globalDir: path.join(root, "no-global-config"),
+              home: root,
+              env: {},
+            })
+            yield* registerVerify(verify.ctx, { storage: database, config: settings, codegraph: port })
+            const typecheck = verify.tools.find((tool) => tool.name === "banyan_typecheck")!
+            return yield* typecheck.execute(
+              {} as never,
+              { sessionID: "s", agent: "coder", messageID: "m", id: "c", progress: () => Effect.void } as never,
+            )
+          }),
+        ),
+      )
+      // The main checkout has no typecheck script, so this can only come from the worktree.
+      expect(checked.output).toMatchObject({ status: "passed", rawOutput: expect.stringContaining("in-worktree") })
     } finally {
       await rm(root, { recursive: true, force: true })
     }
