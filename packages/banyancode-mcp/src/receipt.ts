@@ -23,6 +23,22 @@ export const opening = (message: string, max = SUMMARY_CHARS): string => {
   return `${head.slice(0, cut ?? max - 1).trimEnd()} …`
 }
 
+/** Whether a worker's own report says that checks still fail. A hint to read the report, not a verdict. */
+export const admitsFailure = (message: string): boolean =>
+  message
+    .replace(/[*`_]/g, "")
+    .split(/\r?\n/)
+    .filter((line) => !/\b(?:before|previously)\b/i.test(line))
+    .some((line) =>
+      [
+        /\b(\d+)\s+(?:(?!no\b|without\b|zero\b)[a-z][a-z-]*\s+){0,2}(?:fail(?:ed|ing|ures?)?|errors?)\b/gi,
+        /\bexit(?:ed)?\s*(?:(?:with|code|status)\s*){0,2}[:=]?\s*(\d+)\b/gi,
+      ].some((pattern) => [...line.matchAll(pattern)].some((match) => Number(match[1]) > 0)),
+    )
+
+const reportedFailures = (record: TaskRecord) =>
+  record.status === "done" && record.digest.lastText !== undefined && admitsFailure(record.digest.lastText)
+
 export const receipt = (record: TaskRecord, result: TaskResult) => {
   const files = result.summary.files ?? []
   return {
@@ -30,6 +46,7 @@ export const receipt = (record: TaskRecord, result: TaskResult) => {
     title: taskTitle(record.prompt),
     status: result.status,
     ...(result.summary.done_with_failures === true ? { done_with_failures: true } : {}),
+    ...(reportedFailures(record) ? { reported_failures: true } : {}),
     ...(result.summary.error !== undefined ? { error: result.summary.error } : {}),
     ...(result.summary.error_code !== undefined ? { error_code: result.summary.error_code } : {}),
     // The full report replaces its own opening.
@@ -69,6 +86,7 @@ export const checkup = (report: CheckupReport, find: (handle: string) => TaskRec
       return {
         ...shared,
         ...(taskDoneWithFailures(record) ? { done_with_failures: true } : {}),
+        ...(reportedFailures(record) ? { reported_failures: true } : {}),
         ...(record.error !== undefined ? { error: record.error } : {}),
         ...(record.errorCode !== undefined ? { error_code: record.errorCode } : {}),
         ...(record.digest.lastText !== undefined ? { summary: opening(record.digest.lastText, Math.max(maxTextChars, 300)) } : {}),

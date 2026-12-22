@@ -100,6 +100,18 @@ export const ToolResultClear = Schema.Struct({
 
 export type ToolResultClear = typeof ToolResultClear.Type
 
+// Plain-language code search can rank its results with a decision model and add
+// matches from an embedding model. Both calls leave the machine, so what each
+// one sends is part of the setting's description.
+export const SmartSearch = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  decision_model: Schema.optional(Schema.Union([Schema.String, Schema.Literal(false)])),
+  embedding_model: Schema.optional(Schema.Union([Schema.String, Schema.Literal(false)])),
+  read_sections: Schema.optional(Schema.Boolean),
+}).annotate({ identifier: "BanyanSmartSearch" })
+
+export type SmartSearch = typeof SmartSearch.Type
+
 export const McpServerPermission = Schema.Literals(["reject", "edits"])
 export type McpServerPermission = typeof McpServerPermission.Type
 
@@ -215,7 +227,7 @@ const infoFields = {
   banyancode_augment_read: Schema.optional(Schema.Boolean),
   banyancode_read_outline_lines: Schema.optional(Schema.Number).annotate({
     description:
-      "A whole-file read of an indexed code file longer than this many lines returns the file outline instead. Defaults to 400. Repeat the read for the raw text.",
+      "A whole-file read of an indexed code file longer than this many lines returns the file outline instead. Defaults to 800. Repeat the read for the raw text.",
   }),
   banyancode_goal_evaluator_model: Schema.optional(Schema.String),
   banyancode_max_goal_iterations: Schema.optional(Schema.Number),
@@ -245,6 +257,10 @@ const infoFields = {
   banyancode_tool_result_clear: Schema.optional(ToolResultClear).annotate({
     description:
       "Replace stale tool results with a one-line stub before each model request. The most recent `keep` results (default 8) and at least `keep_chars` characters (default 60000) always survive. Once live tool-result characters exceed `trigger_chars` (default 240000), the cleared boundary moves only when that would free at least `clear_at_least_chars` (default 120000), which limits cache breaks. Results of tools named in `exclude` (default subagent, delegate_local, shared_memory, question), errors and results under 1000 characters are never cleared. Lean-profile agents use keep 4, keep_chars 0, trigger_chars 12000 and clear_at_least_chars 6000. If only `trigger_chars` is set, the other two default to half and a quarter of it, capped at the normal defaults. `batch` is accepted but ignored. Set `enabled: false` to turn it off.",
+  }),
+  banyancode_smart_search: Schema.optional(SmartSearch).annotate({
+    description:
+      "Improve plain-language code search with online models. `decision_model` ranks the best matches and is sent the search text, file paths and symbol names. `embedding_model` finds code by meaning and is sent the source of indexed functions, classes and types, up to 1000 characters each (test files are skipped). `read_sections` (off by default) adds the parts of a large file the agent probably needs to its outline; the decision model picks them and is sent the task, the agent's last message and the file's symbol names. Models are written as provider/model; false turns one off. Off unless `enabled` is true, which `read_sections` needs too. With an OpenCode Go plan the models default to opencode-go/gemini-decision-2 and opencode-go/qwen3-embedding-8b. Search falls back to local keyword ranking whenever a model does not answer.",
   }),
   banyancode_tool_search_defer: Schema.optional(Schema.Boolean),
   banyancode_lsp: Schema.optional(LSP).annotate({

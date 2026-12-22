@@ -4,6 +4,7 @@ import { Effect } from "effect"
 import type { Permission } from "@opencode/schema/permission"
 import * as Gateway from "../../src/gateway/gateway.js"
 import type { GatewayProbe, ProbeResult } from "../../src/gateway/types.js"
+import type { Sections } from "../../src/smart-search/sections.js"
 import type { Storage } from "../../src/storage/index.js"
 import type { Harness, HarnessOptions } from "./harness.js"
 import { callHook, configFor, makeContext, withStorage, withTemp } from "./harness.js"
@@ -49,6 +50,7 @@ const withGateway = async (
   body: (harness: Harness, storage: Storage.Interface) => Promise<void>,
   options: HarnessOptions = {},
   availableTools?: ReadonlySet<string>,
+  sections?: Sections,
 ): Promise<void> => {
   const config = await configFor(directory, values)
   const harness = makeContext(directory, options)
@@ -59,6 +61,7 @@ const withGateway = async (
         config,
         ...(probe === undefined ? {} : { codegraph: probe }),
         ...(availableTools === undefined ? {} : { availableTools }),
+        ...(sections === undefined ? {} : { sections }),
       })
       yield* Effect.tryPromise(() => body(harness, storage)).pipe(Effect.orDie)
     }),
@@ -179,6 +182,30 @@ describe("gateway execute hooks", () => {
             },
           ])
         },
+      )
+    })
+  })
+
+  test("an outline carries the predicted sections, and they count against the saved bytes", async () => {
+    await withTemp(async (directory) => {
+      await withGateway(
+        directory,
+        {},
+        probeOf({ indexed: true, fileStale: false, lines: 900, bytes: 4_000 }),
+        async (harness) => {
+          const event = before("read", { path: "src/app.ts" })
+          await Effect.runPromise(callHook(harness.tool.get("execute.before"), event))
+          const after = completed("repo", event.input, "outline")
+          await Effect.runPromise(callHook(harness.tool.get("execute.after"), after))
+          expect(after.result.content).toStartWith("outline\n\n12: const likely = 1\n[gateway: read -> repo (outline).")
+          expect(after.result.content).toContain("not the whole file")
+          expect(after.result.metadata).toMatchObject({
+            gateway: { bytesSaved: 4_000 - "outline".length - "12: const likely = 1".length },
+          })
+        },
+        {},
+        undefined,
+        (input) => Effect.succeed(input.path === "src/app.ts" ? "12: const likely = 1" : undefined),
       )
     })
   })

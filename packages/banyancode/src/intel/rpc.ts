@@ -8,6 +8,7 @@ import type { CodegraphPort } from "./codegraph-port.js"
 import type { EditPlannerInterface } from "./edit-planner.js"
 import { computePreflight } from "./preflight.js"
 import { computeSafeRename, RenamePlanError } from "./safe-rename.js"
+import type { Interface as SmartSearch } from "../smart-search/index.js"
 import type { Interface as Intelligence } from "./service.js"
 import {
   ArchitecturalSliceQuery,
@@ -69,6 +70,19 @@ const CodeFindRpcInput = Schema.Struct({
   includeKeywordFallback: Schema.optional(Schema.Boolean),
 })
 
+export const SmartSearchStatus = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** `setting`: decided by the config. `off`: nothing is set. */
+  source: Schema.Literals(["setting", "off"]),
+  decisionModel: Schema.optional(Schema.String),
+  embeddingModel: Schema.optional(Schema.String),
+  decisionModels: Schema.Array(Schema.String),
+  embeddingModels: Schema.Array(Schema.String),
+  embedded: Schema.Number,
+  total: Schema.Number,
+  problem: Schema.optional(Schema.String),
+}).annotate({ identifier: "Banyan.SmartSearchStatus" })
+
 export const Definition = Rpc.define({
   id: "banyancode.intel",
   methods: {
@@ -83,6 +97,7 @@ export const Definition = Rpc.define({
     slice: { input: ArchitecturalSliceQuery, output: ArchitecturalSliceSchema },
     excerpt: { input: ExcerptInput, output: ExcerptOutput },
     codeFind: { input: CodeFindRpcInput, output: CodeFindOutput },
+    smartSearch: { input: Schema.Struct({}), output: SmartSearchStatus },
     preflight: { input: PreflightInput, output: PreflightOutput },
     blastRadius: { input: BlastRadiusInput, output: BlastRadiusOutput },
     safeRename: {
@@ -99,6 +114,7 @@ export interface HandlerDeps {
   readonly intel: Intelligence
   readonly planner: EditPlannerInterface
   readonly graph?: CodeFindGraph
+  readonly smart?: SmartSearch
 }
 
 export const handlers = (deps: HandlerDeps): RpcHandlers<typeof Definition> => ({
@@ -124,6 +140,9 @@ export const handlers = (deps: HandlerDeps): RpcHandlers<typeof Definition> => (
   excerpt: (input: typeof ExcerptInput.Type) => deps.intel.excerpt(input).pipe(Effect.map((result) => result.output)),
   codeFind: (input: typeof CodeFindRpcInput.Type) =>
     computeCodeFind(deps.port, { ...input, includeKeywordFallback: input.includeKeywordFallback ?? true }, deps.graph),
+  smartSearch: () =>
+    deps.smart?.status() ??
+    Effect.succeed({ enabled: false, source: "off" as const, decisionModels: [], embeddingModels: [], embedded: 0, total: 0 }),
   preflight: (input: typeof PreflightInput.Type) =>
     computePreflight({ port: deps.port, intel: deps.intel }, input),
   blastRadius: (input: typeof BlastRadiusInput.Type) =>

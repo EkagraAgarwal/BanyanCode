@@ -27,6 +27,7 @@ import type {
   SystemStatus,
   ToolUsageRow,
   YoloStatus,
+  SmartSearchStatus,
 } from "./pending-rpc"
 
 export interface CodegraphGraph {
@@ -136,6 +137,7 @@ export interface IntelEntry {
 export interface IntelLive {
   readonly entries: Accessor<readonly IntelEntry[]>
   push(entry: Omit<IntelEntry, "id">): void
+  smartSearch(): Promise<Attempt<SmartSearchStatus>>
 }
 
 export interface CoreLive {
@@ -750,6 +752,7 @@ export function createLive(context: Context): Live {
     intel: {
       entries: intelEntries,
       push: pushIntel,
+      smartSearch: () => attempt(() => rpc.intel.smartSearch({})),
     },
     dispose,
   }

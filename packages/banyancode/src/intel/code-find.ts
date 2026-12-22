@@ -1,6 +1,8 @@
 import { Effect } from "effect"
 import type { Interface as SearchInterface, SearchResult } from "../codegraph/search/search.js"
 import type { Interface as StructuralQueriesInterface } from "../codegraph/structural-queries/structural-queries.js"
+import type { Interface as SmartSearch } from "../smart-search/index.js"
+import { isPlainLanguage } from "../smart-search/words.js"
 import { bfs } from "./bfs.js"
 import type { CodegraphPort } from "./codegraph-port.js"
 import { ALL_EDGE_KINDS, CALLER_EDGE_KINDS, resolveFileByPath, resolveGraphTarget } from "./resolve.js"
@@ -25,6 +27,8 @@ export interface CodeFindGraph {
     StructuralQueriesInterface,
     "findImplementations" | "findOverrides" | "findRecursiveFunctions" | "findAsyncFunctions" | "findHTTPRoutes"
   >
+  /** Ranks files for plain-language searches; names and identifiers keep using `search`. */
+  readonly smart?: Pick<SmartSearch, "search">
 }
 
 const FILENAME_PATTERN =
@@ -332,12 +336,32 @@ export const computeCodeFind = (
       case "search": {
         const search = graph?.search
         if (!search) return yield* empty("target-not-resolved")
+        const smart = graph.smart
+        if (smart !== undefined && isPlainLanguage(target)) {
+          const found = yield* smart.search(target, includeGlob === undefined ? limit : 500)
+          const hits = found.hits.filter((hit) => inScope(hit.path)).slice(0, limit)
+          if (hits.length > 0)
+            return {
+              ...base,
+              matches: [],
+              files: [],
+              results: hits.map((hit, position) => ({ ...hit, score: 1 / (position + 1), signals: {} })),
+              ranking: found.ranking,
+              dispatchedTo: input.intent,
+            }
+        }
         const results = yield* search.search(target, { modes: [...FUZZY_MODES], limit })
+        const paths = yield* pathsFor(port, results.map((result) => result.node))
         return {
           ...base,
           matches: [],
           files: [],
-          results: [...results],
+          results: results
+            .map((result) => {
+              const path = paths.get(result.node.fileID)
+              return path === undefined ? result : { ...result, path }
+            })
+            .filter((result) => inScope("path" in result ? result.path : undefined)),
           dispatchedTo: input.intent,
         } as CodeFindOutput
       }
@@ -410,13 +434,18 @@ export const renderCodeFind = (output: CodeFindOutput): string => {
   ]
   if (output.resolvedNodeID) headerParts.push(`resolved=${output.resolvedNodeID}`)
   if (output.resolvedDerivation) headerParts.push(`derivation=${output.resolvedDerivation}`)
+  if (output.ranking) headerParts.push(`ranking=${output.ranking}`)
   if (output._diagnostic) headerParts.push(`diagnostic=${output._diagnostic}`)
   const header = headerParts.filter((part): part is string => part !== null).join(" ")
 
   const results = output.results
   if (results !== undefined) {
     const visible = results.slice(0, MAX_RENDERED)
-    const lines = visible.map((result) => `[score=${result.score.toFixed(2)}] ${renderNode(result.node, undefined)}`)
+    const lines = visible.map((result, position) =>
+      output.ranking === undefined
+        ? `[score=${result.score.toFixed(2)}] ${renderNode(result.node, result.path)}`
+        : `${position + 1}. ${renderNode(result.node, result.path)}`,
+    )
     const remaining = results.length - visible.length
     const block =
       results.length === 0

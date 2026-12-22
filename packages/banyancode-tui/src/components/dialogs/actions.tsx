@@ -122,6 +122,88 @@ export async function openAgentModel(context: Context, live: Live): Promise<void
   report(notify, await live.system.agentOverride({ name: agent.name, model }), `Saved ${agent.name} model`)
 }
 
+type SmartSearchSetting = NonNullable<BanyanConfig["banyancode_smart_search"]>
+type SmartSearchModel = "decision_model" | "embedding_model"
+
+/** `/smart-search`: turn it on or off and pick its two models. Each choice is saved to the global `banyancode.json`. */
+export async function openSmartSearch(context: Context, live: Live): Promise<void> {
+  const notify = notifier(context)
+  const [status] = await Promise.all([live.intel.smartSearch(), live.core.refresh()])
+  if (!status.ok) {
+    notify(status.message, "warning")
+    return
+  }
+  const now = status.value
+  const setting: SmartSearchSetting = live.core.config()?.banyancode_smart_search ?? {}
+  const indexed = now.total === 0 ? "not indexed yet" : `${now.embedded} of ${now.total} symbols indexed`
+  const picked = await context.ui.dialog.select<"enabled" | SmartSearchModel>({
+    title: "Smart code search",
+    options: [
+      {
+        title: "Status",
+        description: now.enabled ? "on" : "off",
+        value: "enabled",
+      },
+      { title: "Decision model", description: now.decisionModel ?? "none", value: "decision_model" },
+      {
+        title: "Embedding model",
+        description:
+          now.embeddingModel === undefined ? "none" : `${now.embeddingModel}, ${now.problem ?? indexed}`,
+        value: "embedding_model",
+      },
+    ],
+  })
+  if (picked === undefined) return
+  const save = async (next: SmartSearchSetting) =>
+    report(notify, await live.core.update({ banyancode_smart_search: next }), "Saved smart search")
+
+  if (picked === "enabled") {
+    const mode = await context.ui.dialog.select<"on" | "off">({
+      title: "Smart code search",
+      current: setting.enabled === true ? "on" : "off",
+      options: [
+        { title: "On", description: "Sends searches and code to the models you pick", value: "on" },
+        { title: "Off", description: "Search stays on this machine", value: "off" },
+      ],
+    })
+    if (mode !== undefined) await save({ ...setting, enabled: mode === "on" })
+    return
+  }
+
+  const decision = picked === "decision_model"
+  const models = decision ? now.decisionModels : now.embeddingModels
+  const choice = await context.ui.dialog.select<string>({
+    title: decision ? "Decision model" : "Embedding model",
+    current: setting[picked] === false ? "none" : (setting[picked] ?? "auto"),
+    options: [
+      { title: "Automatic", description: "The default model of your OpenCode Go plan", value: "auto" },
+      ...models.map((model) => ({
+        title: model,
+        description: decision ? "Sees the search, file paths and symbol names" : "Sees the source of indexed code",
+        value: model,
+      })),
+      { title: "Other…", description: "Type provider/model", value: "other" },
+      { title: "None", description: decision ? "Do not rank results" : "Do not search by meaning", value: "none" },
+    ],
+  })
+  if (choice === undefined) return
+  const { [picked]: _previous, ...rest } = setting
+  if (choice === "auto" || choice === "none") {
+    await save(choice === "auto" ? rest : { ...rest, [picked]: false })
+    return
+  }
+  const model =
+    choice === "other"
+      ? (await context.ui.dialog.prompt({ title: "Model", placeholder: "provider/model" }))?.trim()
+      : choice
+  if (model === undefined || model === "") return
+  if (parseModel(model) === undefined) {
+    notify("Write the model as provider/model", "error")
+    return
+  }
+  await save({ ...rest, [picked]: model })
+}
+
 /**
  * v1 `subagents.max_subagents`: a 1-20 dialog backed by
  * `banyancode.mesh limits.set` (the server validates the same range).

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { REPORT_REQUEST } from "../src/receipt"
+import { admitsFailure, REPORT_REQUEST } from "../src/receipt"
 import { TaskEngine, SharedWriteConflictError, UnknownModelError, UnknownTaskError } from "../src/engine"
 import { resolveConfig, type ResolvedConfig } from "../src/config"
 import { decodeCursor } from "../src/digest"
@@ -1133,5 +1133,40 @@ describe("TaskEngine model checks", () => {
     const disabled = await h.engine.searchModels({ query: "disabled" })
     expect(disabled.total).toBe(0)
     h.close()
+  })
+})
+
+describe("admitsFailure", () => {
+  test("flags only nonzero check failures in the current state", () => {
+    const cases: Array<[string, boolean]> = [
+      ["3 fail", true],
+      ["2 failed", true],
+      ["1 failing", true],
+      ["4 tests failed", true],
+      ["exit code 1", true],
+      ["exit=1", true],
+      ["exited with 2", true],
+      ["Found 5 errors", true],
+      ["3 type errors", true],
+      ["summary looks fine\nFound 5 errors in types", true],
+      ["before the fix: 3 fail\n2 tests failed", true],
+      ["**2** fail", true],
+      ["`bun test` exited with code 1", true],
+      ["0 fail", false],
+      ["checked 10 files without errors", false],
+      ["ran 12 tests no failures", false],
+      ["0 failed", false],
+      ["0 errors", false],
+      ["exit 0", false],
+      ["10 pass, 0 fail", false],
+      ["before the fix: 3 fail", false],
+      ["previously 2 failed", false],
+      ["10 pass", false],
+      ["all checks passed", false],
+    ]
+    const mismatches = cases
+      .filter(([message, expected]) => admitsFailure(message) !== expected)
+      .map(([message, expected]) => ({ message, expected, actual: admitsFailure(message) }))
+    expect(mismatches).toEqual([])
   })
 })

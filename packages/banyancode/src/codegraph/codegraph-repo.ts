@@ -232,6 +232,8 @@ export interface Interface {
   readonly lookupByServiceTag: (tag: string) => Effect.Effect<CodegraphNode | null>
   readonly fileIDsByServiceName: (serviceName: string) => Effect.Effect<readonly string[]>
   readonly rebuildFtsIndex: () => Effect.Effect<{ rowsIndexed: number }>
+  /** Runs statements in one transaction, queued with every other write on the shared connection. */
+  readonly transaction: <A>(effect: Effect.Effect<A>) => Effect.Effect<A>
 }
 
 type FileRow = {
@@ -1225,5 +1227,6 @@ export const make = (storage: Storage.Interface): Interface => {
     lookupByServiceTag,
     fileIDsByServiceName,
     rebuildFtsIndex,
+    transaction,
   }
 }

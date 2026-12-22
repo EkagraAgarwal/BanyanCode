@@ -94,6 +94,7 @@ test("palette registers the v1 BanyanCode ids and slash intercepts", () => {
   const ids = recorded.commands.map((command) => command.id)
   for (const id of [
     "agent.model",
+    "search.smart",
     "models.refresh",
     "yolo.toggle",
     "swarm.toggle",

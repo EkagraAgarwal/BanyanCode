@@ -258,6 +258,7 @@ Type `/` in the TUI to browse every command. The core workflow:
 | `/codegraph-build` | Build or refresh the Tree-sitter code graph. |
 | `/repo` | Repository search, explain, trace, impact and tests through the graph. |
 | `/websearch-free` | Run the free DuckDuckGo researcher agent. |
+| `/smart-search` | Turn smart code search on or off and pick its models. |
 | `/max-subagents` | Set the mesh concurrency ceiling (1–20). |
 | `/lsp` | Toggle built-in language servers. |
 | `/yolo` | Toggle automatic permission approval. |
@@ -287,6 +288,30 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_yolo_mode` | `false` | Auto-approve all permissions (including dangerous). |
 | `banyancode_disable_websearch` | `false` | Disable the free researcher agent. |
 | `banyancode_codegraph_watch_enabled` | `true` | Update the code graph as files change. |
+| `banyancode_smart_search` | off | Improve plain-language code search with online models. See below. |
+
+### Smart code search
+
+Plain-language searches such as "where are sessions resumed after a restart" are ranked on your machine. Smart search can improve that ranking with two online models:
+
+- A **decision model** puts the best matches first. It is sent the search text, file paths and symbol names.
+- An **embedding model** finds code by meaning. It is sent the source of indexed functions, classes and types, up to 1,000 characters each. Test files are skipped. Vectors are stored in the project database, and only new or changed code is sent again.
+
+It is off by default. In our tests it ranked files better, but agents did not finish tasks measurably better with it. Turn it on with `/smart-search`, or in `banyancode.json`. With an OpenCode Go plan its calls count toward that plan:
+
+```json
+{
+  "banyancode_smart_search": {
+    "enabled": true,
+    "decision_model": "opencode-go/gemini-decision-2",
+    "embedding_model": "opencode-go/qwen3-embedding-8b"
+  }
+}
+```
+
+Add `"read_sections": true` to use the decision model for large files too. When an agent opens a code file longer than 800 lines, it gets the file's outline plus the parts it most likely needs. The model is sent the task, the agent's last message and the file's symbol names, but not the source.
+
+Set either model to `false` to use only the other one. When a model does not answer, search uses the local ranking.
 
 ---
 

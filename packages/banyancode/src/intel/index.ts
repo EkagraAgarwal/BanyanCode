@@ -3,6 +3,7 @@ import { Effect, type Scope } from "effect"
 import { Checkout } from "../checkout.js"
 import type { Interface as ConfigInterface } from "../config/service.js"
 import type { Interface as StorageInterface } from "../storage/service.js"
+import type { Interface as SmartSearch } from "../smart-search/index.js"
 import type { CodeFindGraph } from "./code-find.js"
 import type { CodegraphPort } from "./codegraph-port.js"
 import { registerCommands } from "./commands.js"
@@ -27,6 +28,7 @@ export interface IntelDeps {
   readonly config: ConfigInterface
   readonly codegraph: CodegraphPort
   readonly graph?: CodeFindGraph
+  readonly smart?: SmartSearch
   /** Builds the graph first when it is missing or empty, as the repository tools promise. */
   readonly ensureGraph?: () => Effect.Effect<unknown>
 }
@@ -36,10 +38,12 @@ export const register = (ctx: Context, deps: IntelDeps): Effect.Effect<void, nev
     const projectRoot = ctx.location.project.canonical || ctx.location.project.directory
     // Git reads (ownership, recent commits) must resolve against the project,
     // not the host process cwd (which is the user's home for the server).
-    const intel = make(deps.codegraph, { cwd: projectRoot })
+    const intel = make(deps.codegraph, { cwd: projectRoot, ...(deps.smart ? { smart: deps.smart } : {}) })
     const planner = makeEditPlanner(deps.codegraph)
     const ensureGraph = deps.ensureGraph
-    const tools = buildTools({ ctx, port: deps.codegraph, intel, ...(deps.graph ? { graph: deps.graph } : {}) }).map((tool) =>
+    const graph =
+      deps.graph === undefined ? undefined : { ...deps.graph, ...(deps.smart ? { smart: deps.smart } : {}) }
+    const tools = buildTools({ ctx, port: deps.codegraph, intel, ...(graph ? { graph } : {}) }).map((tool) =>
       ensureGraph === undefined
         ? tool
         : {
@@ -63,7 +67,7 @@ export const register = (ctx: Context, deps: IntelDeps): Effect.Effect<void, nev
       })
       .pipe(Effect.orDie)
 
-    const methods = handlers({ port: deps.codegraph, intel, planner, ...(deps.graph ? { graph: deps.graph } : {}) })
+    const methods = handlers({ port: deps.codegraph, intel, planner, ...(graph ? { graph } : {}), ...(deps.smart ? { smart: deps.smart } : {}) })
     yield* ctx.rpc
       .register(Definition, worktree === undefined ? methods : methodsInWorktree(methods, worktree))
       .pipe(Effect.orDie)

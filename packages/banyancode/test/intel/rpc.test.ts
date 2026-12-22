@@ -26,6 +26,7 @@ describe("workstream 3c public surface", () => {
         "relationships",
         "safeRename",
         "slice",
+        "smartSearch",
         "symbols",
         "tests",
         "trace",

@@ -20,6 +20,8 @@ import { register as registerMesh } from "./mesh/index.js"
 import { makeLocalSlotScheduler } from "./mesh/local-slots.js"
 import { Definition, Status } from "./rpc.js"
 import { Storage } from "./storage/index.js"
+import { make as makeSmartSearch } from "./smart-search/index.js"
+import { make as makeSections } from "./smart-search/sections.js"
 import { register as registerSystem } from "./system/index.js"
 import { register as registerTelemetry } from "./telemetry/index.js"
 import { register as registerVerify } from "./verify/index.js"
@@ -180,12 +182,15 @@ export default Plugin.define({
       "codegraph",
       registerCodegraph(ctx, { ...deps, ...(codegraph === undefined ? {} : { services: codegraph }) }),
     )
+    const smart =
+      codegraph === undefined ? undefined : yield* makeSmartSearch({ host: ctx, storage, repo: codegraph.repo, names: codegraph.search, config })
     yield* isolated(
       "intel",
       registerIntel(ctx, {
         ...deps,
         codegraph: port,
         ...(codegraph === undefined ? {} : { graph: { search: codegraph.search, structural: codegraph.structural } }),
+        ...(smart === undefined ? {} : { smart }),
         ...(codegraph === undefined || isHomeOrAbove(projectRoot)
           ? {}
           : { ensureGraph: () => ensureReadyForRepositoryTools(codegraph.readiness, projectRoot) }),
@@ -215,7 +220,12 @@ export default Plugin.define({
     const query = codegraph === undefined ? undefined : makeGatewayProbe(codegraph.repo, { storage })
     yield* isolated(
       "gateway",
-      registerGateway(ctx, { ...deps, ...(query === undefined ? {} : { codegraph: query }), availableTools }),
+      registerGateway(ctx, {
+        ...deps,
+        ...(query === undefined ? {} : { codegraph: query }),
+        ...(codegraph === undefined ? {} : { sections: makeSections({ host: ctx, repo: codegraph.repo, config }) }),
+        availableTools,
+      }),
     )
 
     yield* isolated("telemetry", registerTelemetry(ctx, deps))

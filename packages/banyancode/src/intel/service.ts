@@ -1,4 +1,6 @@
 import { Effect } from "effect"
+import type { Interface as SmartSearch } from "../smart-search/index.js"
+import { isPlainLanguage } from "../smart-search/words.js"
 import { bfs } from "./bfs.js"
 import type { CodegraphPort } from "./codegraph-port.js"
 import { computeExcerpt, type ExcerptResult } from "./excerpt.js"
@@ -24,8 +26,11 @@ import type {
  * `packages/core/src/banyancode/repository-intelligence/layer.ts`.
  *
  * The graph is reached exclusively through `CodegraphPort`; git through a
- * small `GitPort`. Nothing here imports `src/codegraph`.
+ * small `GitPort`.
  */
+
+/** Each hit is expanded with its neighbours, so a plain-language query keeps only the best files. */
+const PLAIN_LIMIT = 15
 
 export interface QueryInput {
   readonly query: string
@@ -178,6 +183,8 @@ export interface Options {
   readonly git?: GitPort
   /** Default git working directory (the plugin's project root). */
   readonly cwd?: string
+  /** Ranks files for plain-language queries. */
+  readonly smart?: Pick<SmartSearch, "search">
 }
 
 export const make = (port: CodegraphPort, options: Options = {}): Interface => {
@@ -392,9 +399,15 @@ export const make = (port: CodegraphPort, options: Options = {}): Interface => {
       const symbolResult = yield* findSymbol({ name: input.query, workspace: input.workspace }, ctx)
       const fileMatches = fileByPath ? allNodesLight.filter((node) => node.fileID === fileByPath.id) : []
 
-      const rawHits = port.searchFullText
-        ? yield* port.searchFullText({ query: input.query, limit: input.limit ?? 50 }).pipe(Effect.orElseSucceed(() => []))
-        : []
+      const plain =
+        options.smart !== undefined && isPlainLanguage(input.query)
+          ? yield* options.smart.search(input.query, Math.min(input.limit ?? PLAIN_LIMIT, PLAIN_LIMIT))
+          : undefined
+      const rawHits = plain?.hits.length
+        ? plain.hits.map((hit) => hit.node)
+        : port.searchFullText
+          ? yield* port.searchFullText({ query: input.query, limit: input.limit ?? 50 }).pipe(Effect.orElseSucceed(() => []))
+          : []
       const ftsHits = applyFocusDirsFilter(rawHits, input.workspace, indexedRoot, pathByID)
       const ftsDerivation = ftsHits.length > 0 ? "fts-bm25" : undefined
 

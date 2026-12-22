@@ -10,7 +10,8 @@ import type { Decision, DecideInput, GatewayRouteName, GatewayTarget } from "./t
 /** Tools the gateway may rewrite. */
 export const GATEWAY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "glob"])
 
-export const DEFAULT_READ_OUTLINE_LINES = 400
+/** In agent runs, files up to about 800 lines took fewer steps read whole than through an outline. */
+export const DEFAULT_READ_OUTLINE_LINES = 800
 
 /** Lean workers read on a slow local model: outline early and cap the page. */
 export const LEAN_READ_OUTLINE_LINES = 80

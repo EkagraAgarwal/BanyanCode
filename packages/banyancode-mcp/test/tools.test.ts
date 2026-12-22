@@ -179,10 +179,13 @@ describe("MCP task tools", () => {
       }))
 
     const checkup = await r.client.callTool({ name: "banyan_checkup", arguments: {} })
+    const cleanTask = (structured(checkup)["tasks"] as Array<Record<string, unknown>>)[0]!
+    expect("reported_failures" in cleanTask).toBe(false)
     expect(JSON.stringify(structured(checkup)).length).toBeLessThan(900)
 
     const result = structured(await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID } }))
     expect(JSON.stringify(result).length).toBeLessThan(1_500)
+    expect("reported_failures" in result).toBe(false)
     expect(result["title"]).toBe("fix it")
     expect(result["status"]).toBe("done")
     expect(result["summary"] as string).toStartWith("Fixed the parser; tests pass.")
@@ -199,6 +202,27 @@ describe("MCP task tools", () => {
       await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID, detail: "diff" } }),
     )
     expect((diff["diff"] as unknown[]).length).toBeGreaterThan(0)
+  }, 15_000)
+
+  test("a done receipt and checkup flag reported failures from the full last text", async () => {
+    const r = await rig()
+    rigs.push(r)
+    const started = await r.client.callTool({ name: "banyan_task_start", arguments: { prompt: "ship it\nlong brief" } })
+    const taskID = structured(started)["task_id"] as string
+    const session = r.port.sessions.get(r.engine.get(taskID).sessionID)!
+    const report = `Fixed the parser; all done.\n\n${"A long changelog line.\n".repeat(400)}3 tests failed after the change.`
+    session.log = [event(1, "session.step.started"), event(2, "session.text.ended", { text: report })]
+    session.outcome = "succeeded"
+
+    const checkup = structured(await r.client.callTool({ name: "banyan_checkup", arguments: {} }))
+    const task = (checkup["tasks"] as Array<Record<string, unknown>>)[0]!
+    expect(task["task_id"]).toBe(taskID)
+    expect(task["reported_failures"]).toBe(true)
+
+    const result = structured(await r.client.callTool({ name: "banyan_task_result", arguments: { task_id: taskID } }))
+    expect(result["status"]).toBe("done")
+    expect(result["reported_failures"]).toBe(true)
+    expect(String(result["summary"]).length).toBeLessThan(report.length)
   }, 15_000)
 
   test("unknown handles return the coded UNKNOWN_TASK error", async () => {
