@@ -11,8 +11,8 @@ export const DEFAULT_EMBEDDING_MODEL = "opencode-go/qwen3-embedding-8b"
 export type Host = Pick<Context, "model" | "provider" | "integration" | "experimental">
 
 export interface Choice {
-  /** Why smart search is on or off: an explicit setting, or the OpenCode Go sign-in. */
-  readonly source: "setting" | "login" | "off"
+  /** `setting`: decided by the config. `off`: nothing is set. */
+  readonly source: "setting" | "off"
   readonly enabled: boolean
   readonly decision?: string
   readonly embedding?: string
@@ -67,19 +67,18 @@ export const embeddingModels = (host: Host): Effect.Effect<readonly string[]> =>
   ).pipe(Effect.map((lists) => lists.flat()))
 
 /**
- * Settles the setting against what is signed in. Automatic mode needs the Go
- * plan: its models are part of the subscription, while the same models on a
- * plain OpenCode login are billed per request.
+ * Smart search runs only when it is turned on: agent runs showed no measurable
+ * gain from it. Models that are not set default to the Go plan's, whose use is
+ * part of the subscription.
  */
 export const choose = (setting: SmartSearch | undefined, available: readonly string[]): Choice => {
+  if (setting?.enabled !== true) return { enabled: false, source: setting?.enabled === false ? "setting" : "off" }
   const go = available.some((model) => model.startsWith("opencode-go/"))
-  const enabled = setting?.enabled ?? go
-  if (!enabled) return { enabled, source: setting?.enabled === false ? "setting" : "off" }
-  const decision = setting?.decision_model ?? (available.includes(DEFAULT_DECISION_MODEL) ? DEFAULT_DECISION_MODEL : false)
-  const embedding = setting?.embedding_model ?? (go ? DEFAULT_EMBEDDING_MODEL : false)
+  const decision = setting.decision_model ?? (available.includes(DEFAULT_DECISION_MODEL) ? DEFAULT_DECISION_MODEL : false)
+  const embedding = setting.embedding_model ?? (go ? DEFAULT_EMBEDDING_MODEL : false)
   return {
-    enabled,
-    source: setting?.enabled === true ? "setting" : "login",
+    enabled: true,
+    source: "setting",
     ...(decision === false ? {} : { decision }),
     ...(embedding === false ? {} : { embedding }),
   }

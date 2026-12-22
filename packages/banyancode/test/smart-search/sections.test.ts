@@ -62,7 +62,7 @@ const read = async (input: {
           repo,
           config: {
             get: () =>
-              Effect.succeed({ config: { banyancode_smart_search: input.setting ?? { read_sections: true } } } as never),
+              Effect.succeed({ config: { banyancode_smart_search: input.setting ?? { enabled: true, read_sections: true } } } as never),
           },
         })({ sessionID: "ses_1", path: "steps.ts" })
       }),

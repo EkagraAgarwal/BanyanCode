@@ -141,7 +141,7 @@ export async function openSmartSearch(context: Context, live: Live): Promise<voi
     options: [
       {
         title: "Status",
-        description: now.enabled ? (now.source === "login" ? "on, with your OpenCode Go plan" : "on") : "off",
+        description: now.enabled ? "on" : "off",
         value: "enabled",
       },
       { title: "Decision model", description: now.decisionModel ?? "none", value: "decision_model" },
@@ -158,17 +158,15 @@ export async function openSmartSearch(context: Context, live: Live): Promise<voi
     report(notify, await live.core.update({ banyancode_smart_search: next }), "Saved smart search")
 
   if (picked === "enabled") {
-    const { enabled: _enabled, ...models } = setting
-    const mode = await context.ui.dialog.select<"auto" | "on" | "off">({
+    const mode = await context.ui.dialog.select<"on" | "off">({
       title: "Smart code search",
-      current: setting.enabled === undefined ? "auto" : setting.enabled ? "on" : "off",
+      current: setting.enabled === true ? "on" : "off",
       options: [
-        { title: "Automatic", description: "On if you have an OpenCode Go plan", value: "auto" },
         { title: "On", description: "Sends searches and code to the models you pick", value: "on" },
         { title: "Off", description: "Search stays on this machine", value: "off" },
       ],
     })
-    if (mode !== undefined) await save(mode === "auto" ? models : { ...models, enabled: mode === "on" })
+    if (mode !== undefined) await save({ ...setting, enabled: mode === "on" })
     return
   }
 

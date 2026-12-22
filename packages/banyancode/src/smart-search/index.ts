@@ -45,7 +45,7 @@ export interface Interface {
 
 export interface Status {
   readonly enabled: boolean
-  readonly source: "setting" | "login" | "off"
+  readonly source: "setting" | "off"
   readonly decisionModel?: string
   readonly embeddingModel?: string
   readonly decisionModels: readonly string[]

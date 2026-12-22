@@ -328,7 +328,7 @@ const smartSearch = async (setting: object | undefined, answers: { selects: unkn
         ok: true as const,
         value: {
           enabled: true,
-          source: "login",
+          source: "setting",
           decisionModels: ["opencode-go/jev-1.16"],
           embeddingModels: ["opencode-go/gemini-embedding-2"],
           embedded: 0,
@@ -349,11 +349,11 @@ test("smart search saves the picked model and keeps the other choices", async ()
   ])
 })
 
-test("smart search can be switched off, back to automatic, and to a model without a list entry", async () => {
+test("smart search can be switched off and on, and to a model without a list entry", async () => {
   const off = await smartSearch(undefined, { selects: ["enabled", "off"] })
   expect(off.written).toEqual([{ banyancode_smart_search: { enabled: false } }])
-  const automatic = await smartSearch({ enabled: false }, { selects: ["enabled", "auto"] })
-  expect(automatic.written).toEqual([{ banyancode_smart_search: {} }])
+  const on = await smartSearch({ enabled: false, read_sections: true }, { selects: ["enabled", "on"] })
+  expect(on.written).toEqual([{ banyancode_smart_search: { enabled: true, read_sections: true } }])
   const typed = await smartSearch({}, { selects: ["embedding_model", "other"], prompts: ["local/bge-m3"] })
   expect(typed.written).toEqual([{ banyancode_smart_search: { embedding_model: "local/bge-m3" } }])
   const invalid = await smartSearch({}, { selects: ["embedding_model", "other"], prompts: ["bge-m3"] })

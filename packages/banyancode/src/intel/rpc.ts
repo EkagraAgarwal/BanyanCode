@@ -72,8 +72,8 @@ const CodeFindRpcInput = Schema.Struct({
 
 export const SmartSearchStatus = Schema.Struct({
   enabled: Schema.Boolean,
-  /** `setting`: decided by the config. `login`: on because an OpenCode Go plan is signed in. */
-  source: Schema.Literals(["setting", "login", "off"]),
+  /** `setting`: decided by the config. `off`: nothing is set. */
+  source: Schema.Literals(["setting", "off"]),
   decisionModel: Schema.optional(Schema.String),
   embeddingModel: Schema.optional(Schema.String),
   decisionModels: Schema.Array(Schema.String),

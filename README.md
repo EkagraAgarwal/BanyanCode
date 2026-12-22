@@ -288,7 +288,7 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_yolo_mode` | `false` | Auto-approve all permissions (including dangerous). |
 | `banyancode_disable_websearch` | `false` | Disable the free researcher agent. |
 | `banyancode_codegraph_watch_enabled` | `true` | Update the code graph as files change. |
-| `banyancode_smart_search` | automatic | Improve plain-language code search with online models. See below. |
+| `banyancode_smart_search` | off | Improve plain-language code search with online models. See below. |
 
 ### Smart code search
 
@@ -297,7 +297,7 @@ Plain-language searches such as "where are sessions resumed after a restart" are
 - A **decision model** puts the best matches first. It is sent the search text, file paths and symbol names.
 - An **embedding model** finds code by meaning. It is sent the source of indexed functions, classes and types, up to 1,000 characters each. Test files are skipped. Vectors are stored in the project database, and only new or changed code is sent again.
 
-It is on by default only while you are signed in to OpenCode with a Go plan, and its calls count toward that plan. Otherwise it is off until you turn it on. Use `/smart-search` to change this, or set it in `banyancode.json`:
+It is off by default. In our tests it ranked files better, but agents did not finish tasks measurably better with it. Turn it on with `/smart-search`, or in `banyancode.json`. With an OpenCode Go plan its calls count toward that plan:
 
 ```json
 {
@@ -311,7 +311,7 @@ It is on by default only while you are signed in to OpenCode with a Go plan, and
 
 Add `"read_sections": true` to use the decision model for large files too. When an agent opens a code file longer than 800 lines, it gets the file's outline plus the parts it most likely needs. The model is sent the task, the agent's last message and the file's symbol names, but not the source.
 
-Set `"enabled": false` to keep all searches on your machine, or set either model to `false` to use only the other one. When a model does not answer, search uses the local ranking.
+Set either model to `false` to use only the other one. When a model does not answer, search uses the local ranking.
 
 ---
 

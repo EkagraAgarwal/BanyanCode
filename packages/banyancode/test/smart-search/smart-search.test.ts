@@ -105,7 +105,7 @@ const withProject = async (
           storage,
           repo,
           names,
-          config: { get: () => Effect.succeed({ config: { banyancode_smart_search: input.setting } } as never) },
+          config: { get: () => Effect.succeed({ config: { banyancode_smart_search: input.setting ?? { enabled: true } } } as never) },
           fetch: embeddings(calls, input.status),
         })
         const find = (target: string, include?: string) =>
@@ -123,15 +123,16 @@ const withProject = async (
 const paths = (found: { readonly hits: ReadonlyArray<{ readonly path: string }> }) => found.hits.map((hit) => hit.path)
 
 describe("smart search setting", () => {
-  test("is on without a setting only when the Go plan's models are available", () => {
-    expect(choose(undefined, GO)).toEqual({
+  test("is off until turned on, then defaults to the Go plan's models", () => {
+    expect(choose(undefined, GO)).toEqual({ enabled: false, source: "off" })
+    expect(choose({ read_sections: true }, GO)).toEqual({ enabled: false, source: "off" })
+    expect(choose({ enabled: true }, GO)).toEqual({
       enabled: true,
-      source: "login",
+      source: "setting",
       decision: "opencode-go/gemini-decision-2",
       embedding: "opencode-go/qwen3-embedding-8b",
     })
-    expect(choose(undefined, [])).toEqual({ enabled: false, source: "off" })
-    expect(choose(undefined, ["opencode/jev-1.13-free"])).toEqual({ enabled: false, source: "off" })
+    expect(choose({ enabled: true }, ["opencode/jev-1.13-free"])).toEqual({ enabled: true, source: "setting" })
   })
 
   test("an explicit setting wins, and each model can be replaced or dropped", () => {
@@ -141,8 +142,8 @@ describe("smart search setting", () => {
       source: "setting",
       decision: "openrouter/x/y",
     })
-    expect(choose({ embedding_model: "openai/text-embedding-3-small" }, GO)).toMatchObject({
-      source: "login",
+    expect(choose({ enabled: true, embedding_model: "openai/text-embedding-3-small" }, GO)).toMatchObject({
+      decision: "opencode-go/gemini-decision-2",
       embedding: "openai/text-embedding-3-small",
     })
   })
@@ -189,7 +190,7 @@ describe("smart search", () => {
 
   test("the decision model orders the candidates and never sees code", () =>
     withProject(
-      { setting: { embedding_model: false }, decide: () => Effect.succeed({ "src/session/list.ts": 0.9 }) },
+      { setting: { enabled: true, embedding_model: false }, decide: () => Effect.succeed({ "src/session/list.ts": 0.9 }) },
       ({ smart, calls }) =>
         Effect.gen(function* () {
           const found = yield* smart.search("resume a session after restart", 10)
@@ -201,7 +202,7 @@ describe("smart search", () => {
     ))
 
   test("a failing decision model leaves the local order", () =>
-    withProject({ setting: { embedding_model: false }, decide: () => Effect.fail("429") }, ({ smart }) =>
+    withProject({ setting: { enabled: true, embedding_model: false }, decide: () => Effect.fail("429") }, ({ smart }) =>
       Effect.gen(function* () {
         const found = yield* smart.search("resume a session after restart", 10)
         expect(found.ranking).toBe("keywords")
@@ -219,7 +220,7 @@ describe("smart search", () => {
     })
 
   test("embeddings add files the words miss, skip tests, and only resend changed code", () =>
-    withProject({ setting: { decision_model: false } }, ({ smart, calls, root, reindex }) =>
+    withProject({ setting: { enabled: true, decision_model: false } }, ({ smart, calls, root, reindex }) =>
       Effect.gen(function* () {
         const first = yield* smart.search("session money owed", 10)
         expect(first.ranking).toBe("keywords")
@@ -243,7 +244,7 @@ describe("smart search", () => {
   test("a first search in a large project also starts the embeddings", () =>
     withProject(
       {
-        setting: { decision_model: false },
+        setting: { enabled: true, decision_model: false },
         files: Object.fromEntries(
           Array.from({ length: 301 }, (_, index) => [`src/many/file${index}.ts`, `export function many${index}() {}\n`]),
         ),
@@ -257,7 +258,7 @@ describe("smart search", () => {
     ))
 
   test("a refused embedding request is reported once and leaves the local ranking", () =>
-    withProject({ setting: { decision_model: false }, status: 401 }, ({ smart, calls }) =>
+    withProject({ setting: { enabled: true, decision_model: false }, status: 401 }, ({ smart, calls }) =>
       Effect.gen(function* () {
         yield* smart.search("resume a session after restart", 10)
         expect((yield* settled(smart)).problem).toContain("HTTP 401")
