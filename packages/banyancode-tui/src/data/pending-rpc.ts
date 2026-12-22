@@ -115,6 +115,7 @@ export type CodegraphFile = TypeOf<(typeof CodegraphDefinition.methods)["files"]
 export const IntelRpc: PortableDefinitionOf<typeof IntelDefinition> = portableDefinition(IntelDefinition)
 
 export type IntelQueryOutput = TypeOf<(typeof IntelDefinition.methods)["query"]["output"]>
+export type SmartSearchStatus = TypeOf<(typeof IntelDefinition.methods)["smartSearch"]["output"]>
 export type IntelSlice = TypeOf<(typeof IntelDefinition.methods)["explain"]["output"]>
 
 // ---------------------------------------------------------------------------

@@ -278,6 +278,7 @@ const CheckupOutput = z.object({
       cost: z.number().optional(),
       // Finished tasks.
       done_with_failures: z.boolean().optional(),
+      reported_failures: z.boolean().optional(),
       error: z.string().optional(),
       error_code: z.string().optional(),
       summary: z.string().optional(),
@@ -307,6 +308,7 @@ const ResultOutput = z.object({
   title: z.string(),
   status: z.string(),
   done_with_failures: z.boolean().optional(),
+  reported_failures: z.boolean().optional(),
   error: z.string().optional(),
   error_code: z.string().optional(),
   summary: z.string().optional(),
@@ -722,6 +724,7 @@ export function registerTaskTools(mcp: McpServer, deps: TaskToolsDeps): void {
         "holding the changes, and any error. That is normally all you need. Ask for more only when you have to: " +
         "detail=report for the worker's full final message, diff for patches, transcript to page the " +
         "conversation. done_with_failures means a tool failure was never resolved or an approval was refused. " +
+        "reported_failures means the worker's own report mentions failing checks: read detail=report before relying on it. " +
         HANDLE_LIFETIME,
       inputSchema: ResultInput,
       outputSchema: ResultOutput,

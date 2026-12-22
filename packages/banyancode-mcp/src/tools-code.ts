@@ -135,16 +135,16 @@ const invoke = async (
 // the advertised JSON schema and keep inference shallow.
 const CodeFindInput = z.object({
   intent: z
-    .enum(["definition", "callers", "dependents", "impact", "find_file"])
+    .enum(["search", "definition", "callers", "dependents", "impact", "find_file"])
     .describe(
-      "Search kind: definition locates the symbol, callers/dependents/impact traverse it, find_file locates a file.",
+      "Search kind: search takes a plain description of what the code does and returns the most relevant files, best first; definition locates the symbol, callers/dependents/impact traverse it, find_file locates a file.",
     ),
-  target: z.string().min(1).max(512).describe("Symbol name (e.g. 'MemoryRepo.update'), filename, or node ID."),
+  target: z.string().min(1).max(512).describe("A plain description (search), symbol name (e.g. 'MemoryRepo.update'), filename, or node ID."),
   includeKeywordFallback: z
     .boolean()
     .optional()
     .describe("Fallback to substring matching when the exact symbol is absent. Defaults to true."),
-  limit: z.number().int().min(1).max(500).optional().describe("Max results. Defaults to 50."),
+  limit: z.number().int().min(1).max(500).optional().describe("Max results. Defaults to 50, or 15 for search."),
 })
 type CodeFindArgs = z.infer<typeof CodeFindInput>
 
@@ -273,7 +273,7 @@ export function registerCodeTools(mcp: McpServer, deps: CodeToolsDeps): void {
     CodeFindToolName,
     {
       title: "Code symbol finder",
-      description: `Symbol locator across the codebase graph (banyancode.intel.codeFind). ${UNTRUSTED_NOTE}`,
+      description: `Find code in the indexed repository: describe what you are looking for (intent=search), or locate a symbol and what uses it. ${UNTRUSTED_NOTE}`,
       inputSchema: CodeFindInput,
       outputSchema: CodeToolOutputSchema,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -287,7 +287,7 @@ export function registerCodeTools(mcp: McpServer, deps: CodeToolsDeps): void {
             intent: args.intent,
             target: args.target,
             includeKeywordFallback: args.includeKeywordFallback ?? true,
-            ...(args.limit !== undefined ? { limit: args.limit } : {}),
+            ...(args.limit !== undefined ? { limit: args.limit } : args.intent === "search" ? { limit: 15 } : {}),
           },
           { location: { directory: deps.cwd } },
         ),

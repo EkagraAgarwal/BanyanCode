@@ -35,6 +35,7 @@ import {
   openAgentControl,
   openAgentModel,
   openMaxSubagents,
+  openSmartSearch,
 } from "./components/dialogs/actions"
 
 /**
@@ -452,6 +453,16 @@ export default Plugin.define({
           slash: { name: "agent-model" },
           async run() {
             await openAgentModel(context, live)
+          },
+        },
+        {
+          id: "search.smart",
+          title: "Set up smart code search",
+          group: "BanyanCode",
+          palette: true,
+          slash: { name: "smart-search" },
+          async run() {
+            await openSmartSearch(context, live)
           },
         },
         {

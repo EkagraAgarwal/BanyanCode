@@ -269,7 +269,7 @@ export const buildTools = (deps: ToolDeps): readonly Tool.Info[] => {
   const codeFind: Tool.Info<typeof CodeFindToolInput, typeof CodeFindOutput> = {
     name: NAMES.codeFind,
     description:
-      "Locate and traverse indexed code symbols. Use when: you need to find where a symbol or file lives, who calls it, or which tests cover it, before reading files. intent=definition (where is X), usages (definitions plus incoming calls/references), callers/references/dependents (graph traversal), implementations/overrides (structural), symbols (name lookup), search (scored fuzzy/BM25), find_file (file lookup). Read-only.\nReturns: { intent, matches: [{ node, derivation, path? }], files, results?, _diagnostic? } plus rendered text with repo-relative paths and line numbers.",
+      "Locate and traverse indexed code symbols. Use when: you need to find where a symbol or file lives, who calls it, or which tests cover it, before reading files. intent=definition (where is X), usages (definitions plus incoming calls/references), callers/references/dependents (graph traversal), implementations/overrides (structural), symbols (name lookup), search (describe what the code does in plain words, or give part of a name; returns the most relevant files), find_file (file lookup). Read-only.\nReturns: { intent, matches: [{ node, derivation, path? }], files, results?, _diagnostic? } plus rendered text with repo-relative paths and line numbers.",
     input: CodeFindToolInput,
     output: CodeFindOutput,
     options: { permission: NAMES.codeFind, codemode: true },

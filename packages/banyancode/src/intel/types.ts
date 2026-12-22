@@ -478,6 +478,7 @@ export const SearchSignalsSchema = Schema.Struct({
 
 export const CodeFindResultSchema = Schema.Struct({
   node: GraphNodeSchema,
+  path: Schema.optional(Schema.String),
   score: Schema.Number,
   signals: SearchSignalsSchema,
 })
@@ -496,6 +497,8 @@ export const CodeFindOutput = Schema.Struct({
     }),
   ),
   results: Schema.optional(Schema.Array(CodeFindResultSchema)),
+  /** What ordered a plain-language search: one file per result, best first. */
+  ranking: Schema.optional(Schema.String),
   meta: Schema.optional(GraphMetaSchema),
   intent: Schema.String,
   dispatchedTo: Schema.optional(Schema.String),

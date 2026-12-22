@@ -251,4 +251,36 @@ export const migrations: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    // The trigram index above answers partial identifiers. Plain-language search
+    // needs whole words, split identifiers and the file path, so it has its own
+    // index, filled from TypeScript because SQL cannot split camelCase.
+    // `search_files.stamp` records which version of a file is in it.
+    id: "20261221000100_smart_search",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS search_files (
+        file_id text PRIMARY KEY NOT NULL,
+        stamp text NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS search_nodes (
+        id integer PRIMARY KEY AUTOINCREMENT,
+        node_id text NOT NULL,
+        file_id text NOT NULL,
+        is_test integer NOT NULL DEFAULT 0,
+        text_hash text
+      )`,
+      `CREATE INDEX IF NOT EXISTS search_nodes_file_idx ON search_nodes (file_id)`,
+      `CREATE INDEX IF NOT EXISTS search_nodes_hash_idx ON search_nodes (text_hash)`,
+      `CREATE VIRTUAL TABLE IF NOT EXISTS search_words USING fts5(
+        path, name, signature, code,
+        content='', contentless_delete=1, tokenize='porter unicode61'
+      )`,
+      `CREATE TABLE IF NOT EXISTS search_vectors (
+        text_hash text NOT NULL,
+        model text NOT NULL,
+        vector blob NOT NULL,
+        PRIMARY KEY (text_hash, model)
+      ) WITHOUT ROWID`,
+    ],
+  },
 ]

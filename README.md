@@ -258,6 +258,7 @@ Type `/` in the TUI to browse every command. The core workflow:
 | `/codegraph-build` | Build or refresh the Tree-sitter code graph. |
 | `/repo` | Repository search, explain, trace, impact and tests through the graph. |
 | `/websearch-free` | Run the free DuckDuckGo researcher agent. |
+| `/smart-search` | Turn smart code search on or off and pick its models. |
 | `/max-subagents` | Set the mesh concurrency ceiling (1–20). |
 | `/lsp` | Toggle built-in language servers. |
 | `/yolo` | Toggle automatic permission approval. |
@@ -287,6 +288,28 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_yolo_mode` | `false` | Auto-approve all permissions (including dangerous). |
 | `banyancode_disable_websearch` | `false` | Disable the free researcher agent. |
 | `banyancode_codegraph_watch_enabled` | `true` | Update the code graph as files change. |
+| `banyancode_smart_search` | automatic | Improve plain-language code search with online models. See below. |
+
+### Smart code search
+
+Plain-language searches such as "where are sessions resumed after a restart" are ranked on your machine. Smart search can improve that ranking with two online models:
+
+- A **decision model** puts the best matches first. It is sent the search text, file paths and symbol names.
+- An **embedding model** finds code by meaning. It is sent the source of indexed functions, classes and types, up to 1,000 characters each. Test files are skipped. Vectors are stored in the project database, and only new or changed code is sent again.
+
+It is on by default only while you are signed in to OpenCode with a Go plan, and its calls count toward that plan. Otherwise it is off until you turn it on. Use `/smart-search` to change this, or set it in `banyancode.json`:
+
+```json
+{
+  "banyancode_smart_search": {
+    "enabled": true,
+    "decision_model": "opencode-go/gemini-decision-2",
+    "embedding_model": "opencode-go/qwen3-embedding-8b"
+  }
+}
+```
+
+Set `"enabled": false` to keep all searches on your machine, or set either model to `false` to use only the other one. When a model does not answer, search uses the local ranking.
 
 ---
 

@@ -376,6 +376,7 @@ export function intelLive(input: { readonly entries?: readonly IntelEntry[] } = 
   return {
     entries: accessor(input.entries ?? []),
     push: () => {},
+    smartSearch: async () => ({ ok: false, unavailable: true, message: "not available" }),
   }
 }
 

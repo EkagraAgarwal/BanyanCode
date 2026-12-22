@@ -7,6 +7,7 @@ import {
   openAgentControl,
   openAgentModel,
   openMaxSubagents,
+  openSmartSearch,
   steerSubagent,
   killSubagent,
 } from "../src/components/dialogs/actions"
@@ -308,4 +309,54 @@ test("thinking/variant/reasoning intercept reads and sets the model variant", ()
   expect(fake.setVariant.at(-1)).toBe("low")
   applyVariantCommand(fake.context, "ultra")
   expect(fake.toasts.at(-1)?.variant).toBe("warning")
+})
+
+const smartSearch = async (setting: object | undefined, answers: { selects: unknown[]; prompts?: string[] }) => {
+  const fake = fakeContext(answers)
+  const written: unknown[] = []
+  const live = {
+    core: {
+      config: () => ({ banyancode_smart_search: setting }),
+      refresh: async () => {},
+      update: async (config: unknown) => {
+        written.push(config)
+        return { ok: true as const, value: {} }
+      },
+    },
+    intel: {
+      smartSearch: async () => ({
+        ok: true as const,
+        value: {
+          enabled: true,
+          source: "login",
+          decisionModels: ["opencode-go/jev-1.16"],
+          embeddingModels: ["opencode-go/gemini-embedding-2"],
+          embedded: 0,
+          total: 0,
+        },
+      }),
+    },
+  }
+  await openSmartSearch(fake.context, live as unknown as Parameters<typeof openSmartSearch>[1])
+  return { written, toasts: fake.toasts }
+}
+
+test("smart search saves the picked model and keeps the other choices", async () => {
+  const setting = { enabled: true, embedding_model: false }
+  const { written } = await smartSearch(setting, { selects: ["decision_model", "opencode-go/jev-1.16"] })
+  expect(written).toEqual([
+    { banyancode_smart_search: { enabled: true, embedding_model: false, decision_model: "opencode-go/jev-1.16" } },
+  ])
+})
+
+test("smart search can be switched off, back to automatic, and to a model without a list entry", async () => {
+  const off = await smartSearch(undefined, { selects: ["enabled", "off"] })
+  expect(off.written).toEqual([{ banyancode_smart_search: { enabled: false } }])
+  const automatic = await smartSearch({ enabled: false }, { selects: ["enabled", "auto"] })
+  expect(automatic.written).toEqual([{ banyancode_smart_search: {} }])
+  const typed = await smartSearch({}, { selects: ["embedding_model", "other"], prompts: ["local/bge-m3"] })
+  expect(typed.written).toEqual([{ banyancode_smart_search: { embedding_model: "local/bge-m3" } }])
+  const invalid = await smartSearch({}, { selects: ["embedding_model", "other"], prompts: ["bge-m3"] })
+  expect(invalid.written).toEqual([])
+  expect(invalid.toasts.at(-1)?.variant).toBe("error")
 })
