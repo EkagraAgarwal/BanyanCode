@@ -309,6 +309,8 @@ It is on by default only while you are signed in to OpenCode with a Go plan, and
 }
 ```
 
+Add `"read_sections": true` to use the decision model for large files too. When an agent opens a code file longer than 800 lines, it gets the file's outline plus the parts it most likely needs. The model is sent the task, the agent's last message and the file's symbol names, but not the source.
+
 Set `"enabled": false` to keep all searches on your machine, or set either model to `false` to use only the other one. When a model does not answer, search uses the local ranking.
 
 ---

@@ -21,6 +21,7 @@ import {
 import { emitTrace, traceFor } from "./trace.js"
 import type { Decision, GatewayMetadata, GatewayProbe, ProbeResult } from "./types.js"
 import { UNPROBED } from "./types.js"
+import type { Sections } from "../smart-search/sections.js"
 
 // v2 repository gateway.
 //
@@ -45,6 +46,8 @@ export interface GatewayDeps {
   readonly config: BanyanConfig.Interface
   /** Optional until the codegraph port lands; every feature no-ops without it. */
   readonly codegraph?: GatewayProbe
+  /** Source of the parts of an outlined file the agent probably needs. */
+  readonly sections?: Sections
   /** Tool ids the host registered. A rewrite never targets an absent tool. */
   readonly availableTools?: ReadonlySet<string>
 }
@@ -224,11 +227,12 @@ const resultBytes = (result: Tool.Result): number => {
   )
 }
 
-const swapNote = (from: string, to: string, op: string, lean: boolean): string => {
+const swapNote = (from: string, to: string, op: string, lean: boolean, sections: boolean): string => {
   const repeat = `Repeat this ${from} for raw text.]`
   if (from === "read") {
     const tail = lean ? LEAN_OUTLINE_TAIL : repeat
-    return `[gateway: read -> ${to} (${op}). Symbols only, not the file body. ${tail}`
+    const shown = sections ? "Symbols and the source above, not the whole file." : "Symbols only, not the file body."
+    return `[gateway: read -> ${to} (${op}). ${shown} ${tail}`
   }
   if (from === "glob") return `[gateway: glob -> ${to} (${op}). Indexed files only. Repeat this glob for the filesystem list.]`
   return `[gateway: grep -> ${to} (${op}). Comments and strings are not included. ${repeat}`
@@ -427,16 +431,23 @@ export const register = (ctx: Context, deps: GatewayDeps): Effect.Effect<void, n
               )
             : undefined
 
+        const sections =
+          initial.route === "swapped" && initial.op === "outline" && !route.lean && deps.sections !== undefined
+            ? yield* deps.sections({ sessionID: event.sessionID, path: readPath(route.arguments) })
+            : undefined
         const gateway: GatewayMetadata =
           wantsHeader && header !== undefined && header !== ""
             ? { route: "augmented", from: route.from, reason: "symbol-header" }
             : wantsHeader
               ? { route: "direct", from: route.from, reason: "augment-empty" }
-              : initial
+              : initial.bytesSaved === undefined || sections === undefined
+                ? initial
+                : { ...initial, bytesSaved: Math.max(0, initial.bytesSaved - Buffer.byteLength(sections, "utf8")) }
 
         if (header !== undefined && header !== "") event.result = prependHeader(event.result, header)
+        if (sections !== undefined) event.result = appendText(event.result, `\n${sections}`)
         if (gateway.route === "swapped" && gateway.to !== undefined) {
-          event.result = appendText(event.result, swapNote(route.from, gateway.to, gateway.op ?? "", route.lean))
+          event.result = appendText(event.result, swapNote(route.from, gateway.to, gateway.op ?? "", route.lean, sections !== undefined))
           ledgers.add(event.sessionID, route.from, route.arguments)
         }
         if (route.clampedRead === true) event.result = appendText(event.result, LEAN_READ_CLAMP_NOTE)

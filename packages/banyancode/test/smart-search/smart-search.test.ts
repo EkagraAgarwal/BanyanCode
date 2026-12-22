@@ -42,7 +42,7 @@ const makeHost = (calls: Calls, decide: (paths: string[]) => Effect.Effect<Recor
     },
     experimental: {
       generate: {
-        decisions: (input: { questions: Array<{ choices: Array<{ value: string }> }> }) => {
+        decisions: (input: { questions: Array<{ name: string; choices: Array<{ value: string }> }> }) => {
           const paths = input.questions[0]!.choices.map((choice) => choice.value)
           calls.decisions.push(paths)
           return decide(paths).pipe(
@@ -50,7 +50,7 @@ const makeHost = (calls: Calls, decide: (paths: string[]) => Effect.Effect<Recor
               answers: [
                 {
                   type: "choice",
-                  name: "file",
+                  name: input.questions[0]!.name,
                   value: paths[0],
                   probabilities: paths.map((value) => ({ value, probability: scores[value] ?? 0 })),
                 },

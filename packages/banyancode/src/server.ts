@@ -21,6 +21,7 @@ import { makeLocalSlotScheduler } from "./mesh/local-slots.js"
 import { Definition, Status } from "./rpc.js"
 import { Storage } from "./storage/index.js"
 import { make as makeSmartSearch } from "./smart-search/index.js"
+import { make as makeSections } from "./smart-search/sections.js"
 import { register as registerSystem } from "./system/index.js"
 import { register as registerTelemetry } from "./telemetry/index.js"
 import { register as registerVerify } from "./verify/index.js"
@@ -219,7 +220,12 @@ export default Plugin.define({
     const query = codegraph === undefined ? undefined : makeGatewayProbe(codegraph.repo, { storage })
     yield* isolated(
       "gateway",
-      registerGateway(ctx, { ...deps, ...(query === undefined ? {} : { codegraph: query }), availableTools }),
+      registerGateway(ctx, {
+        ...deps,
+        ...(query === undefined ? {} : { codegraph: query }),
+        ...(codegraph === undefined ? {} : { sections: makeSections({ host: ctx, repo: codegraph.repo, config }) }),
+        availableTools,
+      }),
     )
 
     yield* isolated("telemetry", registerTelemetry(ctx, deps))

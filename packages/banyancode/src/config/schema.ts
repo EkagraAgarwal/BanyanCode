@@ -107,6 +107,7 @@ export const SmartSearch = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   decision_model: Schema.optional(Schema.Union([Schema.String, Schema.Literal(false)])),
   embedding_model: Schema.optional(Schema.Union([Schema.String, Schema.Literal(false)])),
+  read_sections: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "BanyanSmartSearch" })
 
 export type SmartSearch = typeof SmartSearch.Type
@@ -226,7 +227,7 @@ const infoFields = {
   banyancode_augment_read: Schema.optional(Schema.Boolean),
   banyancode_read_outline_lines: Schema.optional(Schema.Number).annotate({
     description:
-      "A whole-file read of an indexed code file longer than this many lines returns the file outline instead. Defaults to 400. Repeat the read for the raw text.",
+      "A whole-file read of an indexed code file longer than this many lines returns the file outline instead. Defaults to 800. Repeat the read for the raw text.",
   }),
   banyancode_goal_evaluator_model: Schema.optional(Schema.String),
   banyancode_max_goal_iterations: Schema.optional(Schema.Number),
@@ -259,7 +260,7 @@ const infoFields = {
   }),
   banyancode_smart_search: Schema.optional(SmartSearch).annotate({
     description:
-      "Improve plain-language code search with online models. `decision_model` ranks the best matches and is sent the search text, file paths and symbol names. `embedding_model` finds code by meaning and is sent the source of indexed functions, classes and types, up to 1000 characters each (test files are skipped). Models are written as provider/model; false turns one off. When `enabled` is not set, smart search is on only while you are signed in to OpenCode with a Go plan, using opencode-go/gemini-decision-2 and opencode-go/qwen3-embedding-8b. Set `enabled: false` to keep search on this machine. Search falls back to local keyword ranking whenever a model does not answer.",
+      "Improve plain-language code search with online models. `decision_model` ranks the best matches and is sent the search text, file paths and symbol names. `embedding_model` finds code by meaning and is sent the source of indexed functions, classes and types, up to 1000 characters each (test files are skipped). `read_sections` (off by default) adds the parts of a large file the agent probably needs to its outline; the decision model picks them and is sent the task, the agent's last message and the file's symbol names. Models are written as provider/model; false turns one off. When `enabled` is not set, smart search is on only while you are signed in to OpenCode with a Go plan, using opencode-go/gemini-decision-2 and opencode-go/qwen3-embedding-8b. Set `enabled: false` to keep search on this machine. Search falls back to local keyword ranking whenever a model does not answer.",
   }),
   banyancode_tool_search_defer: Schema.optional(Schema.Boolean),
   banyancode_lsp: Schema.optional(LSP).annotate({

@@ -75,7 +75,7 @@ describe("lean routing", () => {
     expect(legacy.outside).toMatchObject({ route: "direct", reason: "outside-project" })
   })
 
-  test("the outline threshold is 80 for lean and 400 for default", () => {
+  test("the outline threshold is 80 for lean and 800 for default", () => {
     expect(call("read", { path: "src/app.ts" }, { probe: OVER_OUTLINE }, true)).toMatchObject({
       route: "swap",
       reason: "outline",

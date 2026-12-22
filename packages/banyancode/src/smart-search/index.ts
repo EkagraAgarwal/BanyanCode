@@ -166,11 +166,14 @@ export const make = (deps: Deps): Effect.Effect<Interface, never, Scope.Scope> =
         const scores = yield* rank(
           deps.host,
           model,
-          query,
-          candidates.map((hit) => ({
-            path: hit.path,
-            description: `defines ${[...new Set(names.get(hit.node.fileID)?.map((row) => row.name))].join(", ").slice(0, 300)}`,
-          })),
+          {
+            text: `Looking for: ${query}`,
+            instructions: "Which source file is the most relevant place in the codebase for this?",
+            choices: candidates.map((hit) => ({
+              value: hit.path,
+              description: `defines ${[...new Set(names.get(hit.node.fileID)?.map((row) => row.name))].join(", ").slice(0, 300)}`,
+            })),
+          },
         ).pipe(Effect.timeout(DECISION_TIMEOUT))
         return candidates.toSorted((left, right) => (scores.get(right.path) ?? 0) - (scores.get(left.path) ?? 0))
       }).pipe(Effect.catch(() => Effect.succeed(undefined)))

@@ -95,25 +95,28 @@ export class SmartSearchError extends Schema.TaggedError<SmartSearchError>()("Ba
 export const rank = (
   host: Host,
   model: string,
-  query: string,
-  candidates: ReadonlyArray<{ readonly path: string; readonly description: string }>,
+  input: {
+    readonly text: string
+    readonly instructions: string
+    readonly choices: ReadonlyArray<{ readonly value: string; readonly description: string }>
+  },
 ) =>
   Effect.gen(function* () {
     const ref = parseModel(model)
     if (ref === undefined) return yield* new SmartSearchError({ message: `"${model}" is not a provider/model name` })
     const result = yield* host.experimental.generate.decisions({
       model: { providerID: Provider.ID.make(ref.providerID), id: Model.ID.make(ref.id) },
-      input: [{ type: "text", text: `Looking for: ${query}` }],
+      input: [{ type: "text", text: input.text }],
       questions: [
         {
           type: "choice",
-          name: "file",
-          instructions: "Which source file is the most relevant place in the codebase for this?",
-          choices: candidates.map((candidate) => ({ value: candidate.path, description: candidate.description })),
+          name: "pick",
+          instructions: input.instructions,
+          choices: [...input.choices],
         },
       ],
     })
-    const answer = result.answers.find((answer) => answer.name === "file")
+    const answer = result.answers.find((answer) => answer.name === "pick")
     if (answer?.type !== "choice") return yield* new SmartSearchError({ message: "The decision model gave no ranking" })
     return new Map((answer.probabilities ?? []).map((item) => [item.value, item.probability]))
   })
