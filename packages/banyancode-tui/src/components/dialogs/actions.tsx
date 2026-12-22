@@ -140,7 +140,7 @@ export async function openSmartSearch(context: Context, live: Live): Promise<voi
     title: "Smart code search",
     options: [
       {
-        title: "Turn on or off",
+        title: "Status",
         description: now.enabled ? (now.source === "login" ? "on, with your OpenCode Go plan" : "on") : "off",
         value: "enabled",
       },
@@ -163,7 +163,7 @@ export async function openSmartSearch(context: Context, live: Live): Promise<voi
       title: "Smart code search",
       current: setting.enabled === undefined ? "auto" : setting.enabled ? "on" : "off",
       options: [
-        { title: "Automatic", description: "On while you are signed in to OpenCode with a Go plan", value: "auto" },
+        { title: "Automatic", description: "On if you have an OpenCode Go plan", value: "auto" },
         { title: "On", description: "Sends searches and code to the models you pick", value: "on" },
         { title: "Off", description: "Search stays on this machine", value: "off" },
       ],
