@@ -78,11 +78,12 @@ const withProject = async (
     setting?: SmartSearch
     decide?: (paths: string[]) => Effect.Effect<Record<string, number>, unknown>
     status?: number
+    files?: Readonly<Record<string, string>>
   },
   run: (project: { smart: Interface; calls: Calls; root: string; reindex: () => Effect.Effect<unknown>; find: (target: string, include?: string) => Effect.Effect<string> }) => Effect.Effect<void>,
 ) => {
   const root = await mkdtemp(path.join(tmpdir(), "banyancode-smart-"))
-  for (const [file, content] of Object.entries(FILES)) {
+  for (const [file, content] of Object.entries({ ...FILES, ...input.files })) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true })
     await writeFile(path.join(root, file), content)
   }
@@ -237,6 +238,22 @@ describe("smart search", () => {
         expect(calls.embedded.filter((text) => text.startsWith("src/"))).toHaveLength(1)
         expect(status.problem).toBeUndefined()
       }),
+    ))
+
+  test("a first search in a large project also starts the embeddings", () =>
+    withProject(
+      {
+        setting: { decision_model: false },
+        files: Object.fromEntries(
+          Array.from({ length: 301 }, (_, index) => [`src/many/file${index}.ts`, `export function many${index}() {}\n`]),
+        ),
+      },
+      ({ smart, calls }) =>
+        Effect.gen(function* () {
+          yield* smart.search("resume a session after restart", 10)
+          expect((yield* settled(smart)).embedded).toBeGreaterThan(301)
+          expect(calls.embedded.filter((text) => text === "resume a session after restart")).toEqual([])
+        }),
     ))
 
   test("a refused embedding request is reported once and leaves the local ranking", () =>

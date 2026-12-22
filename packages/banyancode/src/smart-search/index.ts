@@ -175,6 +175,14 @@ export const make = (deps: Deps): Effect.Effect<Interface, never, Scope.Scope> =
         return candidates.toSorted((left, right) => (scores.get(right.path) ?? 0) - (scores.get(left.path) ?? 0))
       }).pipe(Effect.catch(() => Effect.succeed(undefined)))
 
+    /** Starts embedding as soon as the first word index is built, so the next search can use it. */
+    const prepare = Effect.gen(function* () {
+      const { choice } = yield* current
+      if (choice.embedding === undefined) return
+      const progress = yield* index.progress(choice.embedding)
+      if (progress.ready < progress.total && progress.total <= MAX_EMBEDDED) yield* refresh(choice.embedding)
+    })
+
     const words = (query: string, limit: number) =>
       Effect.gen(function* () {
         if (state.syncing) return []
@@ -184,6 +192,7 @@ export const make = (deps: Deps): Effect.Effect<Interface, never, Scope.Scope> =
         }
         state.syncing = true
         yield* index.sync.pipe(
+          Effect.andThen(prepare),
           Effect.ensuring(Effect.sync(() => (state.syncing = false))),
           Effect.forkIn(scope),
         )
