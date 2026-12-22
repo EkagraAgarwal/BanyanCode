@@ -11,7 +11,7 @@ const TOOL_NAMES: readonly string[] = [
   "bash", "read", "grep", "glob", "webfetch", "websearch", "shell", "edit", "write", "patch", "todowrite",
   "question", "goal", "subagent", "delegate_local", "code_find", "repo", "change_check", "safe_rename",
   "codegraph", "codegraph_staleness", "banyan_status", "banyan_test", "banyan_typecheck", "banyan_lint",
-  "banyan_compile", "banyan_tool_search", "system_status", "systeminfo", "lsp", "guard_claims", "guard_report",
+  "banyan_compile", "banyan_tool_search", "system_status", "systeminfo", "debug", "look", "lsp", "guard_claims", "guard_report",
   "mesh_status", "mesh_control", "mesh_subscribe", "subagent_message", "shared_memory",
 ].sort()
 
@@ -44,14 +44,14 @@ const EXPLORE = ["code_find", "codegraph", "glob", "grep", "read", "repo", "webf
 const SCOUT = ["code_find", "codegraph", "glob", "grep", "read", "repo"]
 
 const UNCHANGED: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["build", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "delegate_local", "goal", "mesh_control", "mesh_status", "mesh_subscribe", "question", "repo", "safe_rename", "shared_memory", "subagent_message", "system_status", "systeminfo"]],
+  ["build", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "debug", "delegate_local", "goal", "look", "mesh_control", "mesh_status", "mesh_subscribe", "question", "repo", "safe_rename", "shared_memory", "subagent_message", "system_status", "systeminfo"]],
   ["plan", ["banyan_tool_search", "change_check", "code_find", "question", "repo", "system_status", "systeminfo"]],
-  ["coder", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "question", "repo", "safe_rename", "shared_memory", "system_status", "systeminfo", "todowrite"]],
+  ["coder", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "debug", "look", "question", "repo", "safe_rename", "shared_memory", "system_status", "systeminfo", "todowrite"]],
   ["worker-local", ["code_find", "edit", "grep", "read", "shell"]],
   ["reviewer", ["change_check", "code_find", "codegraph", "glob", "grep", "read", "repo", "webfetch"]],
-  ["verifier", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "glob", "grep", "read", "repo", "safe_rename", "shell", "system_status", "systeminfo", "webfetch"]],
+  ["verifier", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "debug", "glob", "grep", "look", "read", "repo", "safe_rename", "shell", "system_status", "systeminfo", "webfetch"]],
   ["researcher", ["code_find", "glob", "grep", "read", "repo", "shared_memory", "webfetch", "websearch"]],
-  ["orchestrator", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "delegate_local", "goal", "mesh_control", "mesh_status", "mesh_subscribe", "question", "repo", "safe_rename", "shared_memory", "subagent_message", "system_status", "systeminfo", "todowrite"]],
+  ["orchestrator", ["banyan_compile", "banyan_lint", "banyan_status", "banyan_test", "banyan_tool_search", "banyan_typecheck", "change_check", "code_find", "codegraph", "debug", "delegate_local", "goal", "look", "mesh_control", "mesh_status", "mesh_subscribe", "question", "repo", "safe_rename", "shared_memory", "subagent_message", "system_status", "systeminfo", "todowrite"]],
   ["compaction", ["codegraph_staleness", "mesh_status"]],
   ["title", ["codegraph_staleness", "mesh_status"]],
   ["summary", ["codegraph_staleness", "mesh_status"]],
@@ -71,7 +71,7 @@ describe("recon agent tool sets", () => {
       "mesh_status", "mesh_control", "mesh_subscribe", "subagent_message", "shared_memory",
       "banyan_test", "banyan_typecheck", "banyan_lint", "banyan_compile",
       "change_check", "safe_rename", "system_status", "systeminfo", "banyan_status",
-      "banyan_tool_search", "websearch",
+      "banyan_tool_search", "websearch", "debug", "look",
     ]
     for (const id of ["explore", "scout"]) {
       const rules = agent(id).permissions
@@ -88,7 +88,7 @@ describe("recon agent tool sets", () => {
   })
 
   test("prompts name only retained tools", () => {
-    const dropped = ["change_check", "safe_rename", "websearch", "mesh_status", "shared_memory", "banyan_test", "banyan_typecheck", "banyan_lint", "banyan_compile", "banyan_tool_search", "system_status", "systeminfo"]
+    const dropped = ["change_check", "safe_rename", "websearch", "mesh_status", "shared_memory", "banyan_test", "banyan_typecheck", "banyan_lint", "banyan_compile", "banyan_tool_search", "debug", "system_status", "systeminfo"]
     for (const id of ["explore", "scout"]) {
       const system = agent(id).system ?? ""
       for (const name of dropped) expect(system, `${id} prompt names ${name}`).not.toContain(name)

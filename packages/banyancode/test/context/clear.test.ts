@@ -320,3 +320,28 @@ describe("context hook registration", () => {
     expect(clearedStubs(messages)).toHaveLength(17)
   })
 })
+
+describe("screenshots", () => {
+  const screenshot = (messages: Messages, index: number, base64: number) => {
+    const part = messages[index * 2 + 1]!.content[0] as { result: unknown }
+    part.result = {
+      type: "content",
+      value: [
+        { type: "text", text: "No layout problems measured." },
+        { type: "file", uri: `data:image/png;base64,${"A".repeat(base64)}`, mime: "image/png", name: "look.png" },
+      ],
+    }
+    return messages
+  }
+
+  test("an image is sized as an image, not as its base64 text", () => {
+    const messages = screenshot(history(12), 0, 500_000)
+    expect(clearToolResults(messages, settings())).toBe(0)
+  })
+
+  test("an old screenshot is cleared with the other old results", () => {
+    const messages = screenshot(history(40), 0, 500_000)
+    expect(clearToolResults(messages, settings())).toBeGreaterThan(0)
+    expect(resultText(messages, 0)).toStartWith("[tool result cleared: read src/file-0.ts")
+  })
+})

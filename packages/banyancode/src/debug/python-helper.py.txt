@@ -1,0 +1,266 @@
+"""Runs a program under sys.settrace and writes what the requested lines saw as JSON lines."""
+
+import json
+import os
+import runpy
+import sys
+import threading
+import traceback
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    CONFIG = json.load(handle)
+
+OUT = open(CONFIG["out"], "a", encoding="utf-8")
+ROOT = os.path.normcase(os.path.realpath(CONFIG["root"]))
+HELPER = os.path.normcase(os.path.realpath(__file__))
+POINTS = CONFIG["points"]
+MAX_HITS = CONFIG["maxHits"]
+COUNTS = [0] * len(POINTS)
+FILES = {}
+CACHE = {}
+
+
+def emit(event, **data):
+    OUT.write(json.dumps({"e": event, **data}) + "\n")
+    OUT.flush()
+
+
+def path_key(name):
+    return os.path.normcase(os.path.realpath(name))
+
+
+def cut(text, limit):
+    return text if len(text) <= limit else text[:limit] + "… (%d chars)" % len(text)
+
+
+def preview(value, depth=0, seen=()):
+    kind = type(value)
+    if value is None or kind in (bool, int, float, complex):
+        return repr(value)
+    if isinstance(value, (str, bytes, bytearray)):
+        return repr(value) if len(value) <= 200 else "%r… (%d chars)" % (value[:200], len(value))
+    if id(value) in seen:
+        return "[circular]"
+    seen = seen + (id(value),)
+
+    def join(items, total, show):
+        text = ", ".join(show(item) for item in items)
+        return text + (", … %d items total" % total if total > len(items) else "")
+
+    def inner(item):
+        return preview(item, depth + 1, seen)
+
+    if isinstance(value, dict):
+        if depth >= 3:
+            return "{…%d keys}" % dict.__len__(value)
+        items = list(dict.items(value))[:20]
+        return "{" + join(items, dict.__len__(value), lambda pair: "%s: %s" % (inner(pair[0]), inner(pair[1]))) + "}"
+    if isinstance(value, (list, tuple, set, frozenset)):
+        if depth >= 3:
+            return "%s(%d items)" % (kind.__name__, len(value))
+        items = []
+        for item in value:
+            if len(items) == 10:
+                break
+            items.append(item)
+        left, right = ("[", "]") if isinstance(value, list) else ("(", ")") if isinstance(value, tuple) else ("{", "}")
+        name = "" if kind in (list, tuple, set) else kind.__name__
+        return name + left + join(items, len(value), inner) + right
+    if callable(value):
+        return "[%s %s]" % (kind.__name__, getattr(value, "__name__", ""))
+    # Plain attributes only: properties are code and may have side effects.
+    fields = getattr(value, "__dict__", None)
+    if type(fields) is dict and fields and kind.__module__ != "builtins" and depth < 3:
+        items = list(fields.items())[:20]
+        return "%s(%s)" % (kind.__name__, join(items, len(fields), lambda pair: "%s=%s" % (pair[0], inner(pair[1]))))
+    return cut(repr(value), 200)
+
+
+def safe(value):
+    try:
+        return cut(preview(value), 600)
+    except BaseException as error:
+        return "[unreadable: %s]" % type(error).__name__
+
+
+def frame_locals(frame):
+    module = frame.f_code.co_name == "<module>"
+    entries = [
+        (name, value)
+        for name, value in list(frame.f_locals.items())
+        if not name.startswith(("__", "@"))
+        and not (module and (callable(value) or type(value).__name__ == "module"))
+    ]
+    return [[name, safe(value)] for name, value in entries[: CONFIG["localsLimit"]]]
+
+
+def in_project(filename):
+    # Frozen and generated code has names like <frozen runpy>, which would resolve into the cwd.
+    name = path_key(filename)
+    return not filename.startswith("<") and name != HELPER and name.startswith(ROOT) and "site-packages" not in name
+
+
+def frame_stack(frame):
+    stack = []
+    while frame is not None and len(stack) < CONFIG["stackLimit"]:
+        if in_project(frame.f_code.co_filename):
+            stack.append("%s:%d" % (os.path.realpath(frame.f_code.co_filename), frame.f_lineno))
+        frame = frame.f_back
+    return stack
+
+
+def evaluate(frame, expression):
+    return eval(expression, {**frame.f_globals, **frame.f_locals})
+
+
+def hit(index, frame):
+    point = POINTS[index]
+    note = None
+    if point.get("condition"):
+        try:
+            if not evaluate(frame, point["condition"]):
+                return
+        except BaseException as error:
+            note = "condition threw: %s: %s" % (type(error).__name__, error)
+    COUNTS[index] += 1
+    number = COUNTS[index]
+    if number > MAX_HITS:
+        # Powers of two keep a usable count when a timeout kills the process.
+        if number & (number - 1) == 0:
+            emit("count", i=index, n=number)
+        return
+    expressions = []
+    for expression in point["expressions"]:
+        try:
+            expressions.append([expression, safe(evaluate(frame, expression))])
+        except BaseException as error:
+            expressions.append([expression, "threw %s: %s" % (type(error).__name__, cut(str(error), 200))])
+    emit(
+        "hit",
+        i=index,
+        number=number,
+        name=frame.f_code.co_name,
+        stack=frame_stack(frame),
+        locals=frame_locals(frame),
+        expressions=expressions,
+        note=note,
+    )
+
+
+def executable_lines(filename):
+    with open(filename, "rb") as handle:
+        codes = [compile(handle.read(), filename, "exec")]
+    lines = set()
+    while codes:
+        code = codes.pop()
+        lines.update(line for _, _, line in code.co_lines() if line)
+        codes.extend(const for const in code.co_consts if type(const) is type(code))
+    return lines
+
+
+def prepare():
+    for index, point in enumerate(POINTS):
+        name = path_key(point["file"])
+        try:
+            lines = executable_lines(point["file"])
+        except (SyntaxError, ValueError, OSError) as error:
+            emit("problem", i=index, text="cannot compile the file: %s" % error)
+            continue
+        line = min((item for item in lines if item >= point["line"]), default=None)
+        if line is None:
+            emit("problem", i=index, text="no executable code at or after this line")
+            continue
+        if point.get("condition"):
+            try:
+                compile(point["condition"], "condition", "eval")
+            except SyntaxError as error:
+                emit("problem", i=index, text="condition is not a valid expression: %s" % error.msg)
+                continue
+        if line != point["line"]:
+            emit("placed", i=index, line=line)
+        FILES.setdefault(name, {}).setdefault(line, []).append(index)
+
+
+def trace_lines(frame, event, arg):
+    if event == "line":
+        for index in CACHE[frame.f_code.co_filename].get(frame.f_lineno, ()):
+            sys.settrace(None)
+            hit(index, frame)
+            sys.settrace(trace_calls)
+    return trace_lines
+
+
+def trace_calls(frame, event, arg):
+    filename = frame.f_code.co_filename
+    if filename not in CACHE:
+        name = path_key(filename)
+        CACHE[filename] = FILES.get(name)
+        if CACHE[filename] is not None:
+            for indexes in CACHE[filename].values():
+                for index in indexes:
+                    emit("loaded", i=index)
+    return trace_lines if CACHE[filename] else None
+
+
+RAISED = [0]
+
+
+def uncaught(error, tb):
+    RAISED[0] += 1
+    if RAISED[0] > 1:
+        emit("other")
+        return
+    frames = []
+    while tb is not None:
+        if in_project(tb.tb_frame.f_code.co_filename):
+            frames.append((tb.tb_frame, tb.tb_lineno))
+        tb = tb.tb_next
+    emit(
+        "exception",
+        message=cut("%s: %s" % (type(error).__name__, error), 2000),
+        stack=["%s:%d" % (os.path.realpath(f.f_code.co_filename), line) for f, line in frames[::-1]][: CONFIG["stackLimit"]],
+        locals=frame_locals(frames[-1][0]) if frames else [],
+    )
+
+
+class PytestPlugin:
+    def pytest_exception_interact(self, node, call, report):
+        if call.excinfo is not None:
+            uncaught(call.excinfo.value, call.excinfo.tb)
+
+
+def main():
+    prepare()
+    mode, target, args = CONFIG["mode"], CONFIG["target"], CONFIG["args"]
+    sys.path[0] = os.path.dirname(os.path.abspath(target)) if mode == "script" else os.getcwd()
+    sys.argv = [target, *args]
+    threading.settrace(trace_calls)
+    sys.settrace(trace_calls)
+    try:
+        if mode == "pytest":
+            import pytest
+
+            sys.exit(pytest.main(args, plugins=[PytestPlugin()]))
+        if mode == "module":
+            runpy.run_module(target, run_name="__main__", alter_sys=True)
+        else:
+            runpy.run_path(target, run_name="__main__")
+    except SystemExit:
+        raise
+    except BaseException as error:
+        sys.settrace(None)
+        uncaught(error, error.__traceback__)
+        # Leave the helper's and runpy's frames out, as plain `python` would.
+        first = error.__traceback__
+        while first is not None and not in_project(first.tb_frame.f_code.co_filename):
+            first = first.tb_next
+        traceback.print_exception(type(error), error, first or error.__traceback__)
+        sys.exit(1)
+    finally:
+        sys.settrace(None)
+        for index, count in enumerate(COUNTS):
+            if count:
+                emit("count", i=index, n=count)
+
+
+main()

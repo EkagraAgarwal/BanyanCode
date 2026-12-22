@@ -77,8 +77,11 @@ const BANYAN_TOOLS: readonly string[] = [
   "banyan_lint",
   "banyan_compile",
   "banyan_tool_search",
+  "debug",
   "system_status",
   "systeminfo",
+  // Starts a headless browser on the page an agent built (`src/look`).
+  "look",
 ]
 
 /** Mesh tools (workstream 3f). Allowed explicitly so a `*: deny` base does not lock them out. */
@@ -90,13 +93,15 @@ const MESH_TOOLS: readonly string[] = ["mesh_status", "mesh_control", "mesh_subs
  */
 const RECON_TOOLS: readonly string[] = ["read", "grep", "glob", "code_find", "repo", "codegraph"]
 
-/** BanyanCode tools that write files, run project commands or steer other agents. A read-only agent gets none. */
+/** BanyanCode tools that write files, run project commands or a browser, or steer other agents. A read-only agent gets none. */
 const ACTING_TOOLS: readonly string[] = [
   "safe_rename",
   "banyan_typecheck",
   "banyan_test",
   "banyan_lint",
   "banyan_compile",
+  "debug",
+  "look",
   "mesh_status",
   "mesh_control",
   "mesh_subscribe",
@@ -206,6 +211,10 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         // write files or run project scripts. A shell command can write anything.
         ...allows(["code_find", "repo", "change_check", "banyan_tool_search", "system_status", "systeminfo"]),
         deny("safe_rename"),
+        // Runs project code.
+        deny("debug"),
+        // `look` runs page scripts, which can call a local dev server.
+        deny("look"),
         // Delegation spawns an editing worker, which would bypass plan's read-only rule.
         deny("delegate_local"),
         { action: "codegraph", resource: "*", effect: "ask" },
