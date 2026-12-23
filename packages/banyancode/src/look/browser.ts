@@ -1,7 +1,8 @@
 export * as LookBrowser from "./browser.js"
 
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import { mkdir } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
@@ -13,6 +14,34 @@ export const MISSING =
 export const find = (env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform) => {
   if (env.BANYANCODE_BROWSER) return existsSync(env.BANYANCODE_BROWSER) ? env.BANYANCODE_BROWSER : undefined
   return candidates(env, platform).find((file) => existsSync(file))
+}
+
+/**
+ * Where the throwaway profile goes. A snap has a private /tmp: a profile there is invisible from outside and would
+ * never be removed. Its own data folder is the one place both sides can always use.
+ */
+export const profileRoot = async (executable: string) => {
+  const name = snapName(executable)
+  if (name === undefined) return os.tmpdir()
+  const directory = path.join(accountHome(), "snap", name, "common")
+  await mkdir(directory, { recursive: true })
+  return directory
+}
+
+/** The home folder snapd uses, whatever HOME says. Bun's `os.userInfo()` only repeats HOME. */
+const accountHome = () => {
+  const account = readFileSync("/etc/passwd", "utf8")
+    .split("\n")
+    .map((line) => line.split(":"))
+    .find((fields) => fields[2] === String(os.userInfo().uid))
+  return account?.[5] ?? os.homedir()
+}
+
+const snapName = (executable: string) => {
+  // Ubuntu's `chromium-browser` is a script that starts the snap.
+  if (executable === "/usr/bin/chromium-browser" && existsSync("/snap/bin/chromium")) return "chromium"
+  // Commands there are named `snap` or `snap.command`.
+  return executable.match(/\/snap\/bin\/([^/.]+)[^/]*$/)?.[1]
 }
 
 const candidates = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => {
@@ -33,20 +62,19 @@ const candidates = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => {
         path.join(root, `${name}.app/Contents/MacOS/${name}`),
       ),
     )
-  return (env.PATH ?? "")
-    .split(path.delimiter)
-    .filter(Boolean)
-    .flatMap((directory) =>
-      [
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-        "microsoft-edge",
-        "microsoft-edge-stable",
-        "brave-browser",
-      ].map((name) => path.join(directory, name)),
-    )
+  // Services often run without /snap/bin on their PATH.
+  const directories = [...(env.PATH ?? "").split(path.delimiter).filter(Boolean), "/snap/bin"]
+  return [
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "brave-browser",
+    "brave",
+    // Last: on Ubuntu this is a slow wrapper that also edits desktop settings, or only says what to install.
+    "chromium-browser",
+  ].flatMap((name) => directories.map((directory) => path.join(directory, name)))
 }
 
 /** Starts a headless browser on a throwaway profile. The sandbox is always left on. */
@@ -94,14 +122,18 @@ export const launch = (executable: string, profile: string, proxyPort: number) =
       if (url) done(url)
     })
     child.once("error", (error) => fail(new Error(`could not start ${executable}: ${error.message}`)))
-    child.once("exit", (code) =>
-      fail(new Error(`${executable} exited (${code}) before it was ready: ${output.trim().slice(-800)}`)),
+    child.once("exit", (code, signal) =>
+      fail(
+        new Error(
+          `${executable} exited (${code ?? signal}) before it was ready. ${advice(output)}Its output: ${output.trim().slice(-800) || "none"}`,
+        ),
+      ),
     )
   })
   // Observed by whoever awaits it; a kill before that must not be an unhandled rejection.
   endpoint.catch(() => {})
 
-  /** Kills the whole process tree this call started. */
+  /** Stops the whole process tree this call started. */
   const kill = async () => {
     const pid = child.pid
     if (pid === undefined) return
@@ -113,12 +145,30 @@ export const launch = (executable: string, profile: string, proxyPort: number) =
         killer.once("error", () => done())
       })
     }
-    // Fails only when the group is already gone.
-    if (process.platform !== "win32") await Promise.resolve().then(() => process.kill(-pid, "SIGKILL")).catch(() => {})
+    if (process.platform !== "win32") {
+      // Fails only when the group is already gone.
+      const signal = (name: NodeJS.Signals) =>
+        Promise.resolve()
+          .then(() => process.kill(-pid, name))
+          .catch(() => {})
+      // A browser stopped politely takes its temporary files with it.
+      await signal("SIGTERM")
+      await Promise.race([exited, new Promise((done) => setTimeout(done, 1_000).unref())])
+      await signal("SIGKILL")
+    }
     await exited
   }
 
   return { pid: child.pid, endpoint, exited, kill }
+}
+
+/** Known reasons for a browser not to start on Linux. The sandbox is never turned off to get around them. */
+const advice = (output: string) => {
+  if (/root without --no-sandbox/.test(output))
+    return "Browsers do not run as root with their sandbox on, and look keeps it on: run BanyanCode as a normal user. "
+  if (/No usable sandbox/.test(output))
+    return "This system does not let this browser use its sandbox. Install Google Chrome or Chromium as a system package, or set BANYANCODE_BROWSER to a browser that starts normally. "
+  return ""
 }
 
 export type Listener = (params: never, sessionId: string | undefined) => void

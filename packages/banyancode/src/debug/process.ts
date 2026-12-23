@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 
 const TAIL_LIMIT = 4000
@@ -25,6 +25,22 @@ export const executable = (name: string, cwd: string): string | undefined => {
           : [path.join(directory, `${bare}.exe`)],
     )
     .find((file) => existsSync(file))
+}
+
+/**
+ * The program that runs `name`. Python tools run in the environment they were installed in, and many Linux systems
+ * have a `python3` but no `python`.
+ */
+export const interpreter = (name: string, cwd: string): string | undefined => {
+  const found = executable(name, cwd)
+  if (path.basename(name).replace(/\.exe$/i, "") !== "pytest")
+    return found ?? (name === "python" ? executable("python3", cwd) : undefined)
+  if (found === undefined) return interpreter("python", cwd)
+  // The script's first line names its interpreter, unless that path was too long or it goes through `env`.
+  const named = readFileSync(found, "utf8").match(/^#!\s*(\/\S*python[\d.]*)(\s|$)/)?.[1]
+  return [named, path.join(path.dirname(found), process.platform === "win32" ? "python.exe" : "python")].find(
+    (file) => file !== undefined && existsSync(file),
+  ) ?? interpreter("python", cwd)
 }
 
 /** Spawns without a shell, in its own process group on POSIX so the whole tree can be killed. */
@@ -84,7 +100,7 @@ export const launch = (command: string, args: readonly string[], cwd: string) =>
         .split(/\r?\n/)
         .filter(
           (line) =>
-            !/Bun Inspector|^Listening:|^\s+ws:\/\/127|^Inspect in browser:|debug\.bun\.sh|^Debugger (listening|attached|ending)|nodejs\.org\/en\/docs\/inspector|^Waiting for the debugger/.test(
+            !/Bun Inspector|^Listening:|^\s+ws:\/\/127|^Inspect in browser:|debug\.bun\.sh|^Debugger (listening|attached|ending)|^For help, see: https:\/\/nodejs\.org\/|^Waiting for the debugger/.test(
               line,
             ),
         )

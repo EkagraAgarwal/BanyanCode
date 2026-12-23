@@ -5,6 +5,7 @@ import { lookup } from "node:dns/promises"
 import { readFile, realpath, stat } from "node:fs/promises"
 import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http"
 import { BlockList, connect, isIP, type Socket } from "node:net"
+import { networkInterfaces } from "node:os"
 import path from "node:path"
 import type { Duplex } from "node:stream"
 
@@ -24,14 +25,22 @@ export interface Policy {
   readonly remote?: boolean
   /** Project directory (real path) served to the page. */
   readonly root?: string
+  /** Addresses of a host name; the system resolver unless given. */
+  readonly resolve?: (name: string) => Promise<string[]>
 }
 
-/** Every address that ends up on this machine, including the wildcard ones. */
-const machine = new BlockList()
-machine.addSubnet("127.0.0.0", 8, "ipv4")
-machine.addAddress("0.0.0.0", "ipv4")
-machine.addAddress("::1", "ipv6")
-machine.addAddress("::", "ipv6")
+/** Every address that ends up on this machine: loopback, the wildcards and its own network addresses. */
+const machineAddresses = () => {
+  const list = new BlockList()
+  list.addSubnet("127.0.0.0", 8, "ipv4")
+  list.addAddress("0.0.0.0", "ipv4")
+  list.addAddress("::1", "ipv6")
+  list.addAddress("::", "ipv6")
+  Object.values(networkInterfaces())
+    .flatMap((addresses) => addresses ?? [])
+    .forEach((item) => list.addAddress(item.address, item.family === "IPv4" ? "ipv4" : "ipv6"))
+  return list
+}
 
 /** Cloud metadata and link-local addresses, refused whatever the policy says. */
 const forbidden = new BlockList()
@@ -80,8 +89,6 @@ export const isForbidden = (address: string) => {
   return family !== 0 && forbidden.check(bare(address), family === 4 ? "ipv4" : "ipv6")
 }
 
-const isMachine = (address: string) => machine.check(address, isIP(address) === 4 ? "ipv4" : "ipv6")
-
 export const hostKey = (url: URL) =>
   `${bare(url.hostname)}:${url.port || (url.protocol === "https:" || url.protocol === "wss:" ? "443" : "80")}`
 
@@ -101,6 +108,19 @@ export const start = async (policy: Policy) => {
   /** Loopback ports the page must not reach: the debugger and this proxy. */
   const reserved = new Set<number>()
   const sockets = new Set<Duplex>()
+  const machine = machineAddresses()
+  const isMachine = (address: string) => machine.check(address, isIP(address) === 4 ? "ipv4" : "ipv6")
+  const lookupName =
+    policy.resolve ?? ((name: string) => lookup(name, { all: true }).then((found) => found.map((item) => item.address)))
+  /** One answer per name for the whole call, so a name cannot point somewhere else once it was allowed. */
+  const answers = new Map<string, Promise<string[]>>()
+  const addressesOf = (name: string) => {
+    const known = answers.get(name)
+    if (known) return known
+    const answer = lookupName(name).catch((): string[] => [])
+    answers.set(name, answer)
+    return answer
+  }
 
   const track = <T extends Duplex>(socket: T) => {
     sockets.add(socket)
@@ -119,13 +139,12 @@ export const start = async (policy: Policy) => {
       ? [name]
       : name === "localhost" || name.endsWith(".localhost")
         ? ["127.0.0.1", "::1"]
-        : await lookup(name, { all: true }).then(
-            (found) => found.map((item) => item.address),
-            () => [],
-          )
+        : await addressesOf(name)
     if (addresses.some(isForbidden)) return { refused: "link-local or cloud metadata address, never allowed" }
-    // Checked on the address, so a public name that points at 127.0.0.1 does not get through either.
-    if (policy.remote && hostKey(url) !== policy.origin && addresses.some(isMachine))
+    // Checked on the address, so a public name that points at 127.0.0.1 does not get through either. The target
+    // itself may be this machine under another name, but then every address of it is.
+    const own = hostKey(url) === policy.origin && addresses.every(isMachine)
+    if (policy.remote && !own && addresses.some(isMachine))
       return { refused: "a public page may not reach this machine" }
     // By port alone: 0.0.0.0, mapped addresses and local interface addresses all reach loopback too.
     if (reserved.has(port)) return { refused: "port reserved by the browser session" }
@@ -160,6 +179,8 @@ export const start = async (policy: Policy) => {
     const found = await realpath((await stat(requested)).isDirectory() ? path.join(requested, "index.html") : requested)
     if (!inside(root, found) || path.relative(root, found).split(path.sep).some(isHidden))
       return refuse(response, 403, "outside the project or a dotfile")
+    // Reading a named pipe or a device would never end.
+    if (!(await stat(found)).isFile()) return refuse(response, 403, "not a regular file")
     const body = await readFile(found)
     response.writeHead(200, {
       "content-type": TYPES[path.extname(found).toLowerCase()] ?? "application/octet-stream",

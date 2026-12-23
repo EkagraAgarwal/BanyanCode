@@ -1,5 +1,6 @@
 """Runs a program under sys.settrace and writes what the requested lines saw as JSON lines."""
 
+import dis
 import json
 import os
 import runpy
@@ -153,7 +154,7 @@ def executable_lines(filename):
     lines = set()
     while codes:
         code = codes.pop()
-        lines.update(line for _, _, line in code.co_lines() if line)
+        lines.update(line for _, line in dis.findlinestarts(code) if line)
         codes.extend(const for const in code.co_consts if type(const) is type(code))
     return lines
 

@@ -1,7 +1,6 @@
 export * as LookCapture from "./capture.js"
 
 import { mkdtemp, rm } from "node:fs/promises"
-import os from "node:os"
 import path from "node:path"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Schedule } from "effect"
@@ -80,7 +79,11 @@ export const capture = (input: Request): Effect.Effect<Shot[], Tool.Error> =>
       (server) => Effect.sync(server.close),
     )
     const profile = yield* Effect.acquireRelease(
-      Effect.promise(() => mkdtemp(path.join(input.temp ?? os.tmpdir(), "banyancode-look-"))),
+      Effect.tryPromise({
+        try: async () =>
+          mkdtemp(path.join(input.temp ?? (await LookBrowser.profileRoot(input.executable)), "banyancode-look-")),
+        catch: (error) => new Tool.Error({ message: `look: could not create a browser profile: ${String(error)}` }),
+      }),
       // Windows keeps profile files locked for a moment after the browser exits.
       (directory) =>
         Effect.tryPromise(() => rm(directory, { recursive: true, force: true })).pipe(
@@ -104,7 +107,10 @@ export const capture = (input: Request): Effect.Effect<Shot[], Tool.Error> =>
     return yield* Effect.tryPromise({
       try: async () => {
         const endpoint = await within(browser.endpoint, START_TIMEOUT_MS)
-        if (!endpoint) throw new Error(`${input.executable} did not start within ${START_TIMEOUT_MS / 1000}s`)
+        if (!endpoint)
+          throw new Error(
+            `${input.executable} did not start within ${START_TIMEOUT_MS / 1000}s. Check that it runs outside BanyanCode, or set BANYANCODE_BROWSER to another browser.`,
+          )
         proxy.reserve(Number(new URL(endpoint).port))
         connection.current = await LookBrowser.connect(endpoint)
         await connection.current.send("Browser.setDownloadBehavior", { behavior: "deny" })
@@ -176,6 +182,10 @@ const FREEZE = `(() => {
   }
 })()`
 
+/** The protocol's answers when the document it was asked about is gone. */
+const NAVIGATED =
+  /^(Cannot find context|Execution context was destroyed|Inspected target navigated|Promise was collected|No frame)/
+
 /** Resolves once two frames have been drawn, so the screenshot is not of the state before `FREEZE`. */
 const PAINTED = `new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`
 
@@ -214,6 +224,9 @@ const shoot = async (
     })
   const listeners = [
     listen("Page.loadEventFired", () => (state.loaded = true)),
+    listen<{ frame: { parentId?: string } }>("Page.frameNavigated", (event) => {
+      if (event.frame.parentId === undefined) state.loaded = false
+    }),
     listen("Page.javascriptDialogOpening", () => {
       send("Page.handleJavaScriptDialog", { accept: false }).catch(() => {})
     }),
@@ -269,9 +282,11 @@ const shoot = async (
       },
     ),
     listen<{ entry: { level: string; source: string; text: string } }>("Log.entryAdded", (event) => {
-      // Network entries repeat what the request events already report.
-      if (event.entry.level === "error" && event.entry.source !== "network")
-        add("console-error", label(event.entry.text))
+      // Network entries repeat what the request events already report, and so do CORS errors about blocked requests.
+      if (event.entry.level !== "error" || event.entry.source === "network") return
+      const denied = event.entry.text.match(/^Access to .* at '(\w+:\/\/[^']+)' .* blocked by CORS policy/)?.[1]
+      if (denied && blockedReason(denied)) return
+      add("console-error", label(event.entry.text))
     }),
   ]
 
@@ -296,21 +311,50 @@ const shoot = async (
       `could not load the page (${navigation.errorText})${reasons ? `. Blocked: ${reasons}` : ". Is the server running?"}`,
     )
   }
-  const notes: string[] = []
-  if (!(await until(() => state.loaded, 10_000))) notes.push("the load event did not fire within 10s")
 
-  const frames = await send<{ frameTree: { frame: { id: string; url: string } } }>("Page.getFrameTree")
-  const world = await send<{ executionContextId: number }>("Page.createIsolatedWorld", {
-    frameId: frames.frameTree.frame.id,
-    worldName: "banyancode-look",
-  })
-  const evaluate = async <T>(expression: string) => {
+  const inspect = async () => {
+    const notes: string[] = []
+    if (!(await until(() => state.loaded, 10_000))) notes.push("the load event did not fire within 10s")
+    // A refused redirect lands on the proxy's refusal text instead of the page.
+    const denied = refused.get(navigation.loaderId ?? "")
+    if (denied) throw new Error(`the page was blocked: ${denied}`)
+
+    const frames = await send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree")
+    const world = await send<{ executionContextId: number }>("Page.createIsolatedWorld", {
+      frameId: frames.frameTree.frame.id,
+      worldName: "banyancode-look",
+    })
+    const evaluate = <T>(expression: string) => evaluateIn<T>(world.executionContextId, expression)
+    if (input.waitFor) {
+      const found = `document.querySelector(${JSON.stringify(input.waitFor)}) !== null`
+      if (!(await until(() => evaluate<boolean>(found), 8_000)))
+        notes.push(`waitFor selector ${JSON.stringify(input.waitFor)} never appeared (waited 8s)`)
+    }
+    await within(evaluate("document.fonts.ready.then(() => true)"), 3_000)
+    await until(() => inflight.size === 0 && Date.now() - state.activity >= 300, 3_000)
+    if (input.fullPage) await evaluate(REVEAL)
+    await evaluate(FREEZE)
+    await within(evaluate(PAINTED), 1_000)
+    const measured = await evaluate<Measurement | null>(
+      `(${measure.toString()})(${JSON.stringify(input.selector ?? null)})`,
+    )
+    return { measured, notes }
+  }
+  /** Starts over when the page loads another one by itself: a redirect to a login, a dev server's first reload. */
+  const settle = async (attempts: number): ReturnType<typeof inspect> =>
+    inspect().catch(async (error: Error) => {
+      if (!NAVIGATED.test(error.message)) throw error
+      if (attempts === 1) throw new Error("the page keeps loading another page by itself")
+      await new Promise((done) => setTimeout(done, 100))
+      return settle(attempts - 1)
+    })
+  const evaluateIn = async <T>(contextId: number, expression: string) => {
     const reply = await send<{
       result: { value: T }
       exceptionDetails?: { text: string; exception?: { description?: string } }
     }>("Runtime.evaluate", {
       expression,
-      contextId: world.executionContextId,
+      contextId,
       awaitPromise: true,
       returnByValue: true,
     })
@@ -319,24 +363,7 @@ const shoot = async (
     return reply.result.value
   }
 
-  // A refused redirect lands on the proxy's refusal text instead of the page.
-  const denied = refused.get(navigation.loaderId ?? "")
-  if (denied) throw new Error(`the page was blocked: ${denied}`)
-
-  if (input.waitFor) {
-    const found = `document.querySelector(${JSON.stringify(input.waitFor)}) !== null`
-    if (!(await until(() => evaluate<boolean>(found), 8_000)))
-      notes.push(`waitFor selector ${JSON.stringify(input.waitFor)} never appeared (waited 8s)`)
-  }
-  await within(evaluate("document.fonts.ready.then(() => true)"), 3_000)
-  await until(() => inflight.size === 0 && Date.now() - state.activity >= 300, 3_000)
-  if (input.fullPage) await evaluate(REVEAL)
-  await evaluate(FREEZE)
-  await within(evaluate(PAINTED), 1_000)
-
-  const measured = await evaluate<Measurement | null>(
-    `(${measure.toString()})(${JSON.stringify(input.selector ?? null)})`,
-  )
+  const { measured, notes } = await settle(4)
   if (!measured) throw new Error(`no element matches selector ${JSON.stringify(input.selector)}`)
   if (measured.clip.width < 1 || measured.clip.height < 1)
     throw new Error(`the element matching ${JSON.stringify(input.selector)} has no size`)

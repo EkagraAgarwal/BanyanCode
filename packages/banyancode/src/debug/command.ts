@@ -66,9 +66,11 @@ export const parse = (command: string, cwd: string): Command | { readonly error:
   const name = path.basename(program).replace(/\.exe$/i, "")
   if (name === "node") return node(program, rest, cwd)
   if (name === "bun") return bun(program, rest, cwd)
-  if (name === "pytest") return python("python", [], ["-m", "pytest", ...rest], cwd)
+  if (name === "pytest") return python(program, [], ["-m", "pytest", ...rest], cwd)
   if (/^(python(\d(\.\d+)?)?|py)$/.test(name)) {
-    const start = rest.findIndex((arg) => arg === "-m" || !arg.startsWith("-"))
+    const start = rest.findIndex(
+      (arg, index) => arg === "-m" || (!arg.startsWith("-") && !VALUE_FLAGS.has(rest[index - 1] ?? "")),
+    )
     return python(program, rest.slice(0, start), start === -1 ? [] : rest.slice(start), cwd)
   }
   return { error: `Unsupported command "${program}". ${SUPPORTED}` }

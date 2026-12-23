@@ -7,7 +7,7 @@ import { Checkout } from "../checkout.js"
 import { withinProject } from "../verify/service.js"
 import { parse, tokenize, type Command } from "./command.js"
 import { key, prepareJavaScript, run } from "./javascript.js"
-import { executable, killTree, launch, type Running } from "./process.js"
+import { interpreter, killTree, launch, type Running } from "./process.js"
 import { preparePython } from "./python.js"
 import { render } from "./report.js"
 import type { Point, Trace } from "./types.js"
@@ -18,8 +18,12 @@ const DEFAULT_TIMEOUT_MS = 60_000
 const MAX_TIMEOUT_MS = 300_000
 const DEFAULT_MAX_HITS = 5
 const MAX_HITS = 20
-/** Calls, assignments and the like. Property access, arithmetic and comparisons only read. */
-const ACTS = /[(`]|(^|[^=!<>])=(?!=)|\+\+|--|\b(new|delete|await|import)\b/
+/**
+ * Calls, assignments and the like, including the ones without a call or a plain `=`: shift assignments, spreads and
+ * unpacking (they run iterators), and Python comprehensions (they also assign to their target). Property access,
+ * arithmetic and comparisons only read.
+ */
+const ACTS = /[(`]|(^|[^=!<>])=(?!=)|<<=|>>=|\+\+|--|\.\.\.|[[{,]\s*\*|\b(new|delete|await|import|for)\b/
 
 export const Input = Schema.Struct({
   command: Schema.String.annotate({
@@ -85,7 +89,7 @@ export const make = (ctx: Context): Tool.Info<typeof Input> => ({
           ...(point.condition === undefined ? {} : { condition: point.condition }),
         })
       }
-      const program = executable(command.program, cwd)
+      const program = interpreter(command.program, cwd)
       if (program === undefined) return yield* refuse(`"${command.program}" was not found on PATH.`)
 
       // This runs project code, so it answers to the same rules as the shell tool. Re-joining the words keeps

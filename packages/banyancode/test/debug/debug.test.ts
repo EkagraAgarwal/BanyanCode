@@ -1,11 +1,12 @@
-import { mkdtemp, rm } from "node:fs/promises"
+import { chmod, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
-import { executable } from "../../src/debug/process.js"
+import { parse } from "../../src/debug/command.js"
+import { executable, interpreter } from "../../src/debug/process.js"
 import { make } from "../../src/debug/tool.js"
 
 /** Real processes against small programs in a temporary project; only the plugin host is stubbed. */
@@ -349,6 +350,25 @@ describe("debug: python", () => {
   )
 })
 
+test.skipIf(process.platform === "win32")("pytest runs in the environment its script belongs to", async () => {
+  const write = async (file: string, text: string) => {
+    await Bun.write(path.join(project, file), text)
+    await chmod(path.join(project, file), 0o755)
+    return path.join(project, file)
+  }
+  const python = await write("venv/bin/python", "#!/bin/sh\n")
+  await write("elsewhere/pytest", `#!${python} -s\n# -*- coding: utf-8 -*-\n`)
+  // Installers use a shell trampoline when the interpreter's path is too long for a first line.
+  await write("venv/bin/pytest", "#!/bin/sh\nexec some/long/python script\n")
+  expect(interpreter("elsewhere/pytest", project)).toBe(python)
+  expect(interpreter("venv/bin/pytest", project)).toBe(python)
+  expect(parse("venv/bin/pytest -q", project)).toMatchObject({ program: "venv/bin/pytest", mode: "pytest" })
+  expect(parse("python -W ignore -X dev py/app.py", project)).toMatchObject({
+    flags: ["-W", "ignore", "-X", "dev"],
+    target: "py/app.py",
+  })
+})
+
 describe("debug: safety", () => {
   test(
     "a timeout kills the whole tree",
@@ -418,6 +438,16 @@ describe("debug: safety", () => {
     expect(asked.map((request) => request.resources)).toEqual([
       ["node touch.mjs x", "debug: run()", "debug: a = 1", "debug: del(1)"],
     ])
+  })
+
+  test("asks for assignments and iteration that need neither a call nor a plain equals sign", async () => {
+    const acting = ["a <<= 1", "a >>>= 1", "[...rows]", "[*rows]", "[0 for a.limit in [1]]"]
+    const reading = ["a << 1", "a >> 1", "a * 2", "[a, b]", "a <= b", "format"]
+    const { asked } = await debug(
+      { command: "node touch.mjs x", points: [{ file: "touch.mjs", line: 2, expressions: [...acting, ...reading] }] },
+      true,
+    )
+    expect(asked[0]!.resources).toEqual(["node touch.mjs x", ...acting.map((expression) => `debug: ${expression}`)])
   })
 
   test("refuses outside paths, shell operators and unsupported commands before asking", async () => {

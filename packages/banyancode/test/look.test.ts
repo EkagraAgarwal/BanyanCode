@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { mkdtemp, readdir, rm, symlink } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises"
 import { createServer, request, type Server } from "node:http"
-import { homedir, tmpdir } from "node:os"
+import { homedir, networkInterfaces, tmpdir } from "node:os"
 import path from "node:path"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Tool } from "@opencode/schema/tool"
@@ -67,8 +67,8 @@ const SLANTED = (step: number) => {
 }
 
 const directories: string[] = []
-const temporary = async (prefix: string) => {
-  const directory = await mkdtemp(path.join(tmpdir(), prefix))
+const temporary = async (prefix: string, parent = tmpdir()) => {
+  const directory = await mkdtemp(path.join(parent, prefix))
   directories.push(directory)
   return directory
 }
@@ -87,7 +87,8 @@ let dev: { server: Server; port: number }
 beforeAll(async () => {
   project = await temporary("banyancode-look-project-")
   outside = await temporary("banyancode-look-outside-")
-  profiles = await temporary("banyancode-look-profiles-")
+  // Where the tool itself would put them: a snap browser cannot use the shared /tmp.
+  profiles = await temporary("banyancode-look-profiles-", browser && (await LookBrowser.profileRoot(browser)))
   const files: Record<string, string> = {
     "clean.html": CLEAN,
     "broken.html": BROKEN,
@@ -129,6 +130,12 @@ beforeAll(async () => {
   dev = await listen((request, response) => {
     if (request.url === "/away") return response.writeHead(302, { location: "http://elsewhere.example.invalid/" }).end()
     if (request.url === "/meta") return response.writeHead(302, { location: "http://169.254.169.254/" }).end()
+    if (request.url === "/jump")
+      return response
+        .writeHead(200, { "content-type": "text/html" })
+        .end(PAGE(`<h1>First</h1><script>setTimeout(() => { location.href = "/landed" }, 200)</script>`))
+    if (request.url === "/landed")
+      return response.writeHead(200, { "content-type": "text/html" }).end(PAGE(`<p style="color:#bbb">Landed here</p>`))
     response.writeHead(200, { "content-type": "text/html" }).end(PAGE("<h1>Dev server</h1>"))
   })
 })
@@ -163,8 +170,11 @@ const call = (
   } as unknown as Context
   const tool = LookTool.make(ctx, {
     temp: profiles,
-    onLaunch: (pid, profile) => launched.push({ pid, profile }),
     ...options,
+    onLaunch: (pid, profile) => {
+      launched.push({ pid, profile })
+      options.onLaunch?.(pid, profile)
+    },
   })
   return Effect.runPromiseExit(
     tool.execute(input as never, { sessionID: "s", agent: "coder", messageID: "m", id: "c" } as never),
@@ -254,6 +264,28 @@ describe("look without a browser", () => {
     expect(result.message).toContain("BANYANCODE_BROWSER")
   })
 
+  test("prefers a real browser over Ubuntu's chromium-browser wrapper, wherever it is on PATH", async () => {
+    const directories = await Promise.all(["chromium-browser", "google-chrome"].map(async (name) => {
+      const directory = path.join(project, `bin-${name}`)
+      await mkdir(directory)
+      await Bun.write(path.join(directory, name), "")
+      return directory
+    }))
+    expect(LookBrowser.find({ PATH: directories.join(path.delimiter) }, "linux")).toBe(
+      path.join(directories[1]!, "google-chrome"),
+    )
+  })
+
+  test.skipIf(process.platform === "win32")("says what to do when the browser cannot start its sandbox", async () => {
+    const file = path.join(project, "no-sandbox")
+    await Bun.write(file, `#!/bin/sh\necho "FATAL: No usable sandbox! If you are running on Ubuntu" >&2\nexit 1\n`)
+    await chmod(file, 0o755)
+    const result = await failure({ target: "clean.html" }, { env: { BANYANCODE_BROWSER: file } })
+    expect(result.message).toContain("exited (1) before it was ready")
+    expect(result.message).toContain("Install Google Chrome or Chromium as a system package")
+    expect(await readdir(profiles)).toEqual([])
+  })
+
   test("network rules", () => {
     expect(["localhost", "a.localhost", "127.0.0.1", "127.9.9.9", "[::1]"].every(LookNetwork.isLoopback)).toBe(true)
     expect(["example.com", "127.example.com", "10.0.0.1", "0.0.0.0"].some(LookNetwork.isLoopback)).toBe(false)
@@ -263,6 +295,74 @@ describe("look without a browser", () => {
       ),
     ).toBe(true)
     expect([".env", ".git", "prod.env", "x.env.local", "a:b", "name.", ".."].every(LookNetwork.isHidden)).toBe(true)
+  })
+})
+
+describe("look's proxy", () => {
+  const status = (proxy: LookNetwork.Proxy, url: string) =>
+    new Promise<number | undefined>((done, fail) => {
+      request({ host: "127.0.0.1", port: proxy.port, path: url }, (response) => {
+        response.resume()
+        done(response.statusCode)
+      })
+        .on("error", fail)
+        .end()
+    })
+
+  test("serves nothing hidden or outside the project, also not through links", async () => {
+    // Creating a file link needs privileges on Windows.
+    if (process.platform !== "win32") await symlink(".env", path.join(project, "innocent.txt"))
+    const proxy = await LookNetwork.start({ network: false, root: project })
+    const urls = ["/.env", "/%2eenv", "/%2e%2e%2fsecret.html", "/linked/secret.html", "/innocent.txt"]
+    expect(await status(proxy, `${proxy.files}/style.css`)).toBe(200)
+    expect(await Promise.all(urls.map((url) => status(proxy, proxy.files + url)))).toEqual(
+      urls.map((url) => (url === "/innocent.txt" && process.platform === "win32" ? 404 : 403)),
+    )
+    proxy.close()
+  })
+
+  test.skipIf(process.platform === "win32")("does not hang on a named pipe in the project", async () => {
+    expect(Bun.spawnSync(["mkfifo", path.join(project, "pipe")]).exitCode).toBe(0)
+    const proxy = await LookNetwork.start({ network: false, root: project })
+    expect(await status(proxy, `${proxy.files}/pipe`)).toBe(403)
+    proxy.close()
+  })
+
+  test("a public page cannot reach this machine, whatever address or name it uses", async () => {
+    const proxy = await LookNetwork.start({
+      network: true,
+      remote: true,
+      origin: "example.com:80",
+      resolve: async () => ["127.0.0.1"],
+    })
+    const own = Object.values(networkInterfaces())
+      .flatMap((addresses) => addresses ?? [])
+      .filter((item) => item.family === "IPv4")
+      .map((item) => item.address)
+    const urls = ["localhost", "[::1]", "0.0.0.0", "[::ffff:127.0.0.1]", "public.example", ...own].map(
+      (host) => `http://${host}:${dev.port}/`,
+    )
+    expect(await Promise.all(urls.map((url) => status(proxy, url)))).toEqual(urls.map(() => 403))
+    proxy.close()
+  })
+
+  test("the target's own name cannot be repointed at this machine during a call", async () => {
+    const answers = [[], ["127.0.0.1"]]
+    const policy = { network: false, remote: true, origin: `rebind.example:${dev.port}` }
+    const url = `http://rebind.example:${dev.port}/`
+    const changing = await LookNetwork.start({ ...policy, resolve: async () => answers.shift() ?? ["127.0.0.1"] })
+    expect(await status(changing, url)).toBe(502)
+    expect(await status(changing, url)).toBe(502)
+    changing.close()
+
+    const mixed = await LookNetwork.start({ ...policy, resolve: async () => ["192.0.2.1", "127.0.0.1"] })
+    expect(await status(mixed, url)).toBe(403)
+    mixed.close()
+
+    // A name that only ever means this machine is a local dev server under another name.
+    const local = await LookNetwork.start({ ...policy, resolve: async () => ["127.0.0.1"] })
+    expect(await status(local, url)).toBe(200)
+    local.close()
   })
 })
 
@@ -408,24 +508,6 @@ describe.skipIf(!browser)("look in a browser", () => {
     timeout,
   )
 
-  test("a public page cannot reach this machine, even through a public name", async () => {
-    const proxy = await LookNetwork.start({ network: true, remote: true, origin: "example.com:80" })
-    const status = (url: string) =>
-      new Promise<number | undefined>((done, fail) => {
-        request({ host: "127.0.0.1", port: proxy.port, path: url }, (response) => {
-          response.resume()
-          done(response.statusCode)
-        })
-          .on("error", fail)
-          .end()
-      })
-    const urls = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0", "[::ffff:127.0.0.1]"].map(
-      (host) => `http://${host}:${dev.port}/`,
-    )
-    expect(await Promise.all(urls.map(status))).toEqual(urls.map(() => 403))
-    proxy.close()
-  })
-
   test(
     "opens a dev server and refuses redirects to blocked hosts",
     async () => {
@@ -445,9 +527,31 @@ describe.skipIf(!browser)("look in a browser", () => {
   )
 
   test(
+    "follows a page that loads another one by itself",
+    async () => {
+      const result = await look({ target: `http://localhost:${dev.port}/jump` })
+      expect(result.facts.map((fact) => [fact.kind, fact.text])).toEqual([["low-contrast", "Landed here"]])
+    },
+    timeout,
+  )
+
+  test(
     "a timeout kills the browser and removes its profile",
     async () => {
-      const result = await failure({ target: "loop.html" }, { timeoutMs: 5_000 })
+      const used: Array<Promise<boolean>> = []
+      const deadline = Date.now() + 4_000
+      const hasFiles = async (directory: string): Promise<boolean> => {
+        if ((await readdir(directory)).length > 0) return true
+        if (Date.now() > deadline) return false
+        await Bun.sleep(20)
+        return hasFiles(directory)
+      }
+      const result = await failure(
+        { target: "loop.html" },
+        { timeoutMs: 5_000, onLaunch: (_pid, profile) => used.push(hasFiles(profile)) },
+      )
+      // A snap writes to a private copy of /tmp, where removing the folder that was passed to it removes nothing.
+      expect(await Promise.all(used)).toEqual([true])
       expect(result.message).toContain("timed out after 5s")
       expect(alive(result.launched[0]!.pid!)).toBe(false)
       expect(existsSync(result.launched[0]!.profile)).toBe(false)
