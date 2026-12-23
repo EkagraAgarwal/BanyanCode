@@ -1,0 +1,50 @@
+function (...values) {
+  const seen = new Set()
+  const cut = (text, limit) => (text.length > limit ? text.slice(0, limit) + "… (" + text.length + " chars)" : text)
+  const list = (items, total, show) =>
+    items.map(show).join(", ") + (total > items.length ? ", … " + total + " items total" : "")
+  const show = (value, depth) => {
+    if (typeof value === "string")
+      return value.length > 200
+        ? JSON.stringify(value.slice(0, 200)) + "… (" + value.length + " chars)"
+        : JSON.stringify(value)
+    if (typeof value === "bigint") return value + "n"
+    if (typeof value === "function") return "[function " + (value.name || "anonymous") + "]"
+    if (value === null || typeof value !== "object") return String(value)
+    if (value instanceof Error) return cut(value.name + ": " + value.message, 300)
+    if (value instanceof Date) return "Date(" + value.getTime() + ")"
+    if (value instanceof RegExp) return String(value)
+    if (value instanceof Promise) return "Promise"
+    if (seen.has(value)) return "[circular]"
+    const prototype = Object.getPrototypeOf(value)
+    const type = (prototype && Object.getOwnPropertyDescriptor(prototype, "constructor")?.value?.name) || ""
+    const array = Array.isArray(value) || (ArrayBuffer.isView(value) && typeof value.length === "number")
+    const collection = value instanceof Map || value instanceof Set
+    if (depth >= 3) return array ? "Array(" + value.length + ")" : (type || "Object") + " {…}"
+    seen.add(value)
+    const result = array
+      ? (type === "Array" ? "" : type) +
+        "[" + list(Array.prototype.slice.call(value, 0, 10), value.length, (item) => show(item, depth + 1)) + "]"
+      : collection
+        ? type + "(" + value.size + ") {" +
+          list([...value].slice(0, 10), value.size, (item) =>
+            value instanceof Map ? show(item[0], depth + 1) + " => " + show(item[1], depth + 1) : show(item, depth + 1),
+          ) + "}"
+        : (type && type !== "Object" ? type + " " : "") +
+          "{" +
+          list(Object.keys(value).slice(0, 20), Object.keys(value).length, (key) => {
+            const property = Object.getOwnPropertyDescriptor(value, key)
+            return key + ": " + (property.get ? "[getter]" : show(property.value, depth + 1))
+          }) +
+          "}"
+    seen.delete(value)
+    return result
+  }
+  return values.map((value) => {
+    try {
+      return cut(show(value, 0), 600)
+    } catch (error) {
+      return "[unreadable]"
+    }
+  })
+}

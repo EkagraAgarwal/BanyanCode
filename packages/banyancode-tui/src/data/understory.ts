@@ -92,6 +92,8 @@ const TOOL_LETTERS: Readonly<Record<string, ToolLetter>> = {
   banyan_typecheck: "V",
   banyan_lint: "V",
   banyan_compile: "V",
+  debug: "V",
+  look: "V",
   webfetch: "W",
   websearch: "W",
   subagent: "T",

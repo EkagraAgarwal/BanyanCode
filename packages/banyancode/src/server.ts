@@ -7,6 +7,7 @@ import { register as registerCache } from "./cache/index.js"
 import { makeServices as makeCodegraphServices, register as registerCodegraph } from "./codegraph/index.js"
 import { BanyanConfig, setConfigUpdatedListener, summarize, updateConfig, type Loaded } from "./config/index.js"
 import { register as registerContext } from "./context/index.js"
+import { register as registerDebug } from "./debug/index.js"
 import { register as registerGateway } from "./gateway/index.js"
 import { register as registerGuard } from "./guard/index.js"
 import { empty as emptyCodegraphPort, make as makeCodegraphPort } from "./integration/codegraph-port.js"
@@ -15,6 +16,7 @@ import { withJsonSafeRpc } from "./integration/json-rpc.js"
 import { ensureReadyForRepositoryTools } from "./codegraph/codegraph-readiness.js"
 import { isHomeOrAbove } from "./codegraph/workspace-identity.js"
 import { register as registerIntel } from "./intel/index.js"
+import { register as registerLook } from "./look/index.js"
 import { register as registerLsp } from "./lsp/index.js"
 import { register as registerMesh } from "./mesh/index.js"
 import { makeLocalSlotScheduler } from "./mesh/local-slots.js"
@@ -197,6 +199,8 @@ export default Plugin.define({
       }),
     )
     yield* isolated("verify", registerVerify(ctx, { ...deps, codegraph: port }))
+    yield* isolated("debug", registerDebug(ctx))
+    yield* isolated("look", registerLook(ctx))
     yield* isolated("agents", registerAgents(ctx, { config }))
     // Observation masking runs on the `context` draft only; stored history keeps
     // every tool result. Independent of the system-prompt hooks, so order is free.

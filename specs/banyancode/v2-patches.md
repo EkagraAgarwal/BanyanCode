@@ -102,7 +102,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/config/watch.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
 | `packages/core/test/formatter.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
 | `packages/core/test/instance-vanilla.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
-| `packages/core/test/location-layer.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
+| `packages/core/test/location-layer.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env, and the tool list includes `debug` and `look` | — |
 | `packages/core/test/plugin/plan.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
 | `packages/core/test/plugin/supervisor-reload.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
 | `packages/core/test/session-move.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |

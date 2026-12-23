@@ -9,6 +9,7 @@
  *   - intel      `src/intel/tools.ts` NAMES
  *   - mesh       `src/mesh/tools.ts`
  *   - verify     `src/verify/tools.ts` NAME_*
+ *   - look       `src/look/tool.ts` NAME
  *   - system     `src/system/tools.ts` TOOL_IDS
  *   - agents     `src/agents/goal-tool.ts` GOAL_TOOL
  *   - host       `packages/core/src/tool/plugin/*` primitive tools
@@ -145,6 +146,8 @@ export const CATALOG: ReadonlyArray<string> = [
   "banyan_typecheck",
   "banyan_lint",
   "banyan_compile",
+  "debug",
+  "look",
   // system + goal
   "system_status",
   "systeminfo",

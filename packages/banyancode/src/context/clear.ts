@@ -37,6 +37,11 @@ const LEAN_CLEAR_AT_LEAST_CHARS = 6_000
 const MIN_RESULT_CHARS = 1_000
 /** Approximate stub length used when sizing a cleared result in the fold. */
 const STUB_CHARS = 200
+/**
+ * A model pays for an image by its pixels (about 1,500 tokens), not by the
+ * length of its base64, which would count one screenshot as a full window.
+ */
+const IMAGE_CHARS = 6_000
 /** Tools whose results are already short, already parsed, or must stay intact. */
 const DEFAULT_EXCLUDE = ["subagent", "delegate_local", "shared_memory", "question"] as const
 /** Input keys that name the thing a tool looked at, in priority order. */
@@ -241,7 +246,10 @@ const clearable = (part: ToolResultPart, settings: Settings): boolean =>
 const resultChars = (part: ToolResultPart): number => {
   if (part.result.type === "error") return 0
   if (part.result.type === "content") {
-    return part.result.value.reduce((sum, item) => sum + (item.type === "text" ? item.text.length : item.uri.length), 0)
+    return part.result.value.reduce((sum, item) => {
+      if (item.type === "text") return sum + item.text.length
+      return sum + (item.mime.startsWith("image/") ? IMAGE_CHARS : item.uri.length)
+    }, 0)
   }
   return textChars(part.result.value)
 }

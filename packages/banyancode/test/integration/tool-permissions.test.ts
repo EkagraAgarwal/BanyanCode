@@ -3,6 +3,7 @@ import type { Permission } from "@opencode/schema/permission"
 import { definitions } from "../../src/agents/definitions.js"
 import { TOOL_IDS as CODEGRAPH_TOOL_IDS } from "../../src/codegraph/index.js"
 import { INTEL_TOOL_NAMES } from "../../src/intel/index.js"
+import { LookTool } from "../../src/look/index.js"
 import { SHARED_MEMORY_TOOL } from "../../src/mesh/shared-memory.js"
 import { MESH_TOOL_NAMES } from "../../src/mesh/tools.js"
 import { NAME_COMPILE, NAME_LINT, NAME_TEST, NAME_TYPECHECK } from "../../src/verify/index.js"
@@ -41,6 +42,7 @@ const registeredToolIds = [
     ...MESH_TOOL_NAMES,
     SHARED_MEMORY_TOOL,
     "banyan_status",
+    LookTool.NAME,
   ]),
 ].sort()
 
