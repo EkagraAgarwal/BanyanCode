@@ -137,7 +137,7 @@ const describe = (target: string, shots: ReadonlyArray<LookCapture.Shot>) =>
 export const make = (ctx: Context, options: Options = {}): Tool.Info<typeof Input, typeof Output> => ({
   name: NAME,
   description:
-    "Screenshot a page you built and measure its layout. Use when: you created or changed a page, component or SVG. Look at it before finishing, fix what is wrong, then look once more. target is a project .html/.svg file or an http(s) URL such as a dev server; widths [1280, 390] also checks a phone.\nReturns: one screenshot per width plus measured facts (overflow, clipped or overlapping text, low contrast, broken images, console errors, failed or blocked requests).",
+    "Screenshot a page you built and measure its layout. Use when: you created or changed a page, component or SVG. Look at it before finishing, fix what is wrong, then look once more. target is a project .html/.svg file or an http(s) URL such as a dev server; widths [1280, 390] also checks a phone.\nReturns: one screenshot per width plus measured facts (overflow, clipped, overlapping or tiny text, low contrast, broken images, console errors, failed or blocked requests).",
   input: Input,
   output: Output,
   options: { permission: NAME, codemode: false },

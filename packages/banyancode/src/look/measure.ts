@@ -20,6 +20,7 @@ export type Kind =
   | "svg-text-outside"
   | "console-error"
   | "low-contrast"
+  | "tiny-text"
 
 export interface Problem {
   readonly kind: Kind
@@ -44,6 +45,8 @@ export const measure = async (selector: string | null): Promise<Measurement | nu
   window.scrollTo(0, 0)
   const width = window.innerWidth
   const style = (element: Element, pseudo?: string) => getComputedStyle(element, pseudo)
+  /** Rendered font size in CSS pixels below which text is reported. */
+  const SMALLEST = 8
   const problems: Problem[] = []
   const seen = new Set<string>()
 
@@ -244,9 +247,82 @@ export const measure = async (selector: string | null): Promise<Measurement | nu
     return [data[0], data[1], data[2], data[3] / 255]
   }
 
+  /** Rotation and scale between an element's own units and the window. */
+  const matrixOf = (element: Element) => {
+    let matrix = new DOMMatrix()
+    for (const item of chain(element)) {
+      // Covers the viewBox and every transform further out.
+      // Chromium returns the older SVGMatrix, which cannot be multiplied by a DOMMatrix.
+      if (item instanceof SVGGraphicsElement)
+        return DOMMatrix.fromMatrix(item.getScreenCTM() ?? undefined).multiply(matrix)
+      const css = style(item)
+      if (css.display === "inline") continue
+      const own = [
+        /^[-\d.]+deg$/.test(css.rotate) ? `rotate(${css.rotate})` : "",
+        /^\d/.test(css.scale) ? `scale(${css.scale.split(" ").slice(0, 2).join(",")})` : "",
+        css.transform === "none" ? "" : css.transform,
+      ]
+      matrix = new DOMMatrix(own.join(" ").trim() || undefined).multiply(matrix)
+    }
+    return matrix
+  }
+
+  /** The outline of a line of text and its two edge normals. The browser only gives the upright box around slanted text. */
+  const outline = (element: Element, rect: DOMRect, visible: DOMRect) => {
+    const { a, b, c, d } = matrixOf(element)
+    const css = style(element)
+    const upright = Math.min(Math.abs(a), Math.abs(b)) < 0.03 * Math.max(Math.abs(a), Math.abs(b))
+    if (upright || !paint || css.writingMode !== "horizontal-tb")
+      return {
+        corners: [
+          [visible.left, visible.top],
+          [visible.right, visible.top],
+          [visible.right, visible.bottom],
+          [visible.left, visible.bottom],
+        ],
+        across: [0, 1],
+        along: [1, 0],
+        height: visible.height,
+      }
+    paint.font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`
+    const font = paint.measureText("x")
+    const height = font.fontBoundingBoxAscent + font.fontBoundingBoxDescent
+    const length = Math.max(
+      0,
+      Math.abs(a) >= Math.abs(b)
+        ? (rect.width - Math.abs(c) * height) / Math.abs(a)
+        : (rect.height - Math.abs(d) * height) / Math.abs(b),
+    )
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    const run = Math.hypot(a, b)
+    const rise = Math.hypot(c, d)
+    return {
+      corners: [
+        [-1, -1],
+        [1, -1],
+        [1, 1],
+        [-1, 1],
+      ].map(([i, j]) => [
+        x + (i * a * length + j * c * height) / 2,
+        y + (i * b * length + j * d * height) / 2,
+      ]),
+      across: [-b / run, a / run],
+      along: [d / rise, -c / rise],
+      height: (Math.abs(a * d - b * c) / run) * height,
+    }
+  }
+  type Outline = ReturnType<typeof outline>
+  /** How deep two outlines reach into each other along an axis; negative when there is a gap. */
+  const depth = (a: Outline, b: Outline, axis: number[]) => {
+    const spans = [a, b].map((item) => item.corners.map(([x, y]) => x * axis[0] + y * axis[1]))
+    return Math.min(...spans.map((span) => Math.max(...span))) - Math.max(...spans.map((span) => Math.min(...span)))
+  }
+
   const shown = items
     .map((item) => ({ ...item, visible: intersect(item.rect, item.svg ? [] : clippers(item.element)) }))
     .filter((item) => item.visible.width > 2 && item.visible.height > 2)
+    .map((item) => ({ ...item, outline: outline(item.element, item.rect, item.visible) }))
   const pinned = (element: Element) => chain(element).some((item) => /fixed|sticky/.test(style(item).position))
   const opaqueBelow = (element: Element, other: Element) =>
     chain(element)
@@ -257,7 +333,10 @@ export const measure = async (selector: string | null): Promise<Measurement | nu
       if (a.node === b.node || a.element.contains(b.element) || b.element.contains(a.element)) return
       const x = Math.min(a.visible.right, b.visible.right) - Math.max(a.visible.left, b.visible.left)
       const y = Math.min(a.visible.bottom, b.visible.bottom) - Math.max(a.visible.top, b.visible.top)
-      if (x <= 3 || y <= Math.min(a.visible.height, b.visible.height) * 0.35) return
+      if (x <= 3 || y <= 0) return
+      const wide = Math.min(...[a, b].map((item) => depth(a.outline, b.outline, item.outline.along)))
+      const deep = Math.min(...[a, b].map((item) => depth(a.outline, b.outline, item.outline.across)))
+      if (wide <= 3 || deep <= Math.min(a.outline.height, b.outline.height) * 0.35) return
       if (pinned(a.element) || pinned(b.element)) return
       const top = at(
         Math.max(a.visible.left, b.visible.left) + x / 2,
@@ -273,8 +352,8 @@ export const measure = async (selector: string | null): Promise<Measurement | nu
       report(
         "text-overlap",
         a.element,
-        `overlaps ${name(b.element)} "${snippet(b.element)}" by ${Math.round(x)}x${Math.round(y)}px`,
-        x * y,
+        `overlaps ${name(b.element)} "${snippet(b.element)}" by ${Math.round(wide)}x${Math.round(deep)}px`,
+        wide * deep,
         name(b.element) + snippet(b.element),
       )
     })
@@ -364,6 +443,22 @@ export const measure = async (selector: string | null): Promise<Measurement | nu
       `contrast ${ratio.toFixed(2)}:1, needs ${required}:1 (${hex(front)} on ${hex(back)})`,
       required - ratio,
     )
+  })
+
+  // A chart or a scaled-down box shrinks its text with it. One report per picture, or one for the rest of the page.
+  const tiny = new Map<Element, Map<Element, number>>()
+  shown.forEach((item) => {
+    if (!/[\p{L}\p{N}]/u.test(item.node.data) || item.element.closest("[aria-hidden=true]")) return
+    const { a, b, c, d } = matrixOf(item.element)
+    const size = parseFloat(style(item.element).fontSize) * Math.sqrt(Math.abs(a * d - b * c))
+    if (size >= SMALLEST) return
+    const group = item.svg ?? root
+    tiny.set(group, (tiny.get(group) ?? new Map<Element, number>()).set(item.element, size))
+  })
+  tiny.forEach((sizes, group) => {
+    const [element, size] = [...sizes].reduce((least, item) => (item[1] < least[1] ? item : least))
+    const others = sizes.size > 1 ? `; ${sizes.size} texts in ${short(group)} are under ${SMALLEST}px` : ""
+    report("tiny-text", element, `shown at ${size.toFixed(1)}px, hard to read${others}`, SMALLEST - size)
   })
 
   await Promise.all(

@@ -28,6 +28,7 @@ const RANK: ReadonlyArray<Kind> = [
   "text-clipped",
   "outside-viewport",
   "text-overlap",
+  "tiny-text",
   "svg-text-outside",
   "console-error",
   "low-contrast",

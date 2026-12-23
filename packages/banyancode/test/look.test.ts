@@ -56,6 +56,16 @@ const CLEAN = PAGE(
   `<link rel="stylesheet" href="/style.css">`,
 )
 
+const SLANTED = (step: number) => {
+  const months = ["September", "October", "November", "December"]
+  const box = (index: number, css: string) =>
+    `position:absolute;left:${40 + index * step}px;top:0;font-size:12px;line-height:1;transform-origin:0 0;${css}`
+  return `
+    <svg width="400" height="120">${months.map((month, index) => `<text x="${90 + index * step}" y="20" font-size="12" text-anchor="end" transform="rotate(-45 ${90 + index * step} 20)">${month}</text>`).join("")}</svg>
+    <div style="position:relative;height:120px">${months.map((month, index) => `<div style="${box(index, "transform:rotate(45deg)")}">${month}</div>`).join("")}</div>
+    <div style="position:relative;height:120px">${months.map((month, index) => `<div style="${box(index, "rotate:60deg")}">${month}</div>`).join("")}</div>`
+}
+
 const directories: string[] = []
 const temporary = async (prefix: string) => {
   const directory = await mkdtemp(path.join(tmpdir(), prefix))
@@ -85,6 +95,14 @@ beforeAll(async () => {
     "dot.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>`,
     "chart.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><text x="10" y="50">Inside</text><text x="170" y="80">Spills past the edge</text></svg>`,
     "phone.html": PAGE(`<div class="row" style="width:600px">A row with a fixed width of six hundred pixels</div>`),
+    // Month labels at 45 degrees, close but apart: as SVG, as a rotated box and with the `rotate` property.
+    "slanted.html": PAGE(SLANTED(24)),
+    "slanted-collide.html": PAGE(SLANTED(6)),
+    "tiny.html": PAGE(`
+      <svg viewBox="0 0 1000 100" width="400" height="40"><text x="10" y="50" font-size="16">January</text><text x="300" y="50" font-size="14">February</text><text x="600" y="50" font-size="40">March</text></svg>
+      <div style="transform:scale(.5);font-size:12px">Halved by its box</div>
+      <div style="transform:scale(.5);font-size:12px" aria-hidden="true">Decoration</div>
+      <p style="font-size:9px">Small print that is still readable</p>`),
     "tall.html": PAGE(`<div style="height:6000px;background:#eee">Top</div>`),
     ".env": "SECRET=hunter2",
     "secrets.html": PAGE(
@@ -328,6 +346,30 @@ describe.skipIf(!browser)("look in a browser", () => {
         { width: 1280, height: 2_000 },
       ])
       expect(tall.text).toContain("screenshot cut at 4000px")
+    },
+    timeout,
+  )
+
+  test(
+    "judges slanted text by its real outline, not the upright box around it",
+    async () => {
+      expect((await look({ target: "slanted.html" })).facts).toEqual([])
+      const collide = await look({ target: "slanted-collide.html" })
+      expect(new Set(collide.facts.map((fact) => fact.kind))).toEqual(new Set(["text-overlap"]))
+      expect(collide.facts.some((fact) => fact.element?.includes("text"))).toBe(true)
+      expect(collide.facts.some((fact) => fact.element?.includes("div"))).toBe(true)
+    },
+    timeout,
+  )
+
+  test(
+    "reports text that ends up too small to read, once per chart",
+    async () => {
+      const result = await look({ target: "tiny.html" })
+      expect(result.facts.map((fact) => [fact.kind, fact.text, fact.detail])).toEqual([
+        ["tiny-text", "February", "shown at 5.6px, hard to read; 2 texts in svg are under 8px"],
+        ["tiny-text", "Halved by its box", "shown at 6.0px, hard to read"],
+      ])
     },
     timeout,
   )
