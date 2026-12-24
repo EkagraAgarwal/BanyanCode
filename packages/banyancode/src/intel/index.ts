@@ -8,6 +8,7 @@ import type { CodeFindGraph } from "./code-find.js"
 import type { CodegraphPort } from "./codegraph-port.js"
 import { registerCommands } from "./commands.js"
 import { makeEditPlanner } from "./edit-planner.js"
+import { registerEditTestsHook } from "./edit-tests.js"
 import { Definition, handlers } from "./rpc.js"
 import { make } from "./service.js"
 import { buildTools, NAMES } from "./tools.js"
@@ -74,6 +75,9 @@ export const register = (ctx: Context, deps: IntelDeps): Effect.Effect<void, nev
 
     // `/repository-*` slash commands (v1 command templates).
     yield* registerCommands(ctx)
+
+    // "Tests covering this file: ..." after edit/write/patch, from the built graph only.
+    yield* registerEditTestsHook(ctx, deps.codegraph)
   })
 
 const WORKTREE_NOTE =
