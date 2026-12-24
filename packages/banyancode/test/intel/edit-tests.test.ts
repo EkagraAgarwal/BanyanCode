@@ -74,13 +74,21 @@ const withProject = async (
   }
 }
 
-const edited = (path: string) => ({ tool: "edit", input: { path }, result: { output: {}, content: "Edit applied." } })
+// The runtime hands hooks content as parts and joins text parts with "\n" for the model.
+const parts = (text: string) => [{ type: "text" as const, text }]
+const edited = (path: string) => ({
+  tool: "edit",
+  input: { path },
+  result: { output: {}, content: parts("Edit applied.") },
+})
 
 describe("registerEditTestsHook", () => {
   test("names the tests that cover an edited file, direct users first", async () => {
     await withProject({ indexed: true }, async (run) => {
       const result = await run(edited("src/math.ts"))
-      expect(result.content).toBe("Edit applied.\n\nTests covering this file: test/math.test.ts, test/cart.test.ts.")
+      expect(result.content).toEqual(
+        parts("Edit applied.\n\nTests covering this file: test/math.test.ts, test/cart.test.ts."),
+      )
     })
   })
 
@@ -89,9 +97,9 @@ describe("registerEditTestsHook", () => {
       const result = await run({
         tool: "write",
         input: { path: join(root, "src/cart.ts") },
-        result: { output: {}, content: "Wrote file." },
+        result: { output: {}, content: parts("Wrote file.") },
       })
-      expect(result.content).toBe("Wrote file.\n\nTests covering this file: test/cart.test.ts.")
+      expect(result.content).toEqual(parts("Wrote file.\n\nTests covering this file: test/cart.test.ts."))
     })
   })
 
@@ -107,35 +115,35 @@ describe("registerEditTestsHook", () => {
               { type: "update", resource: "src/lonely.ts", target: join(root, "src/lonely.ts") },
             ],
           },
-          content: "Success.",
+          content: parts("Success."),
         },
       })
-      expect(result.content).toBe("Success.\n\nTests covering these files: test/cart.test.ts.")
+      expect(result.content).toEqual(parts("Success.\n\nTests covering these files: test/cart.test.ts."))
     })
   })
 
   test("adds nothing when no test covers the file", async () => {
     await withProject({ indexed: true }, async (run) => {
-      expect((await run(edited("src/lonely.ts"))).content).toBe("Edit applied.")
+      expect((await run(edited("src/lonely.ts"))).content).toEqual(parts("Edit applied."))
     })
   })
 
   test("adds nothing when the edited file is itself a test", async () => {
     await withProject({ indexed: true }, async (run) => {
-      expect((await run(edited("test/math.test.ts"))).content).toBe("Edit applied.")
+      expect((await run(edited("test/math.test.ts"))).content).toEqual(parts("Edit applied."))
     })
   })
 
   test("adds nothing when the index has not been built", async () => {
     await withProject({ indexed: false }, async (run) => {
-      expect((await run(edited("src/math.ts"))).content).toBe("Edit applied.")
+      expect((await run(edited("src/math.ts"))).content).toEqual(parts("Edit applied."))
     })
   })
 
   test("adds nothing for a failed edit or another tool", async () => {
     await withProject({ indexed: true }, async (run) => {
-      expect((await run({ ...edited("src/math.ts"), status: "error" })).content).toBe("Edit applied.")
-      expect((await run({ ...edited("src/math.ts"), tool: "read" })).content).toBe("Edit applied.")
+      expect((await run({ ...edited("src/math.ts"), status: "error" })).content).toEqual(parts("Edit applied."))
+      expect((await run({ ...edited("src/math.ts"), tool: "read" })).content).toEqual(parts("Edit applied."))
     })
   })
 })
