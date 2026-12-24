@@ -317,7 +317,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/config/keybind.ts` | hook | `agent.mode.toggle`, Tab between build and plan | — |
 | `packages/tui/src/config/v1/keybind.ts` | hook | v1 alias for `agent.mode.toggle` | — |
 | `packages/tui/src/context/local.tsx` | hook | `agent.toggleMode()` behind the Tab binding | — |
-| `packages/tui/src/feature-plugins/prompt/footer.tsx` | hook | shows the Tab target mode in the mode's colour | — |
+| `packages/tui/src/feature-plugins/prompt/footer.tsx` | hook | shows the Tab target mode in the mode's colour; sub-cent cost reads like $0.0038, not $0.00 | — |
 | `packages/tui/src/routes/session/activity-summary.ts` | hook | collapsed activity label carries the gateway tally | — |
 | `packages/tui/src/routes/session/group-view.tsx` | hook | collapsed exploration row carries the gateway tally, since it hides each call's marker | — |
 | `packages/tui/test/keybind.test.ts` | hook | pins the Tab default for `agent.mode.toggle` | — |
@@ -403,8 +403,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/routes/session/dialog-execute.tsx` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.test.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
-| `packages/cli/src/run/noninteractive.ts` | fix | `run` prints "Retrying in Ns (attempt k)" and a `retry` JSON event; a retried step failure no longer decides the error or exit code, the last attempt does | — |
-| `packages/cli/test/run/noninteractive.test.ts` | fix | covers a retried step failure and the error after the last retry | — |
+| `packages/cli/src/run/noninteractive.ts` | fix | `run` prints "Retrying in Ns (attempt k)" and a `retry` JSON event; a retried step failure no longer decides the error or exit code, the last attempt does; non-JSON `run` ends with one stderr line of the run's tokens, cache hits and cost | — |
+| `packages/cli/test/run/noninteractive.test.ts` | fix | covers a retried step failure and the error after the last retry, and the usage line | — |
 | `packages/core/src/session/projector.ts` | fix | the message adapter returns the latest assistant, completed or not, so a failed step's retry can be cleared | — |
 | `packages/core/test/session-projector.test.ts` | fix | covers clearing a failed step's retry at the continuation step and at interruption | — |
 | `packages/cli/src/services/updater-action.ts` | fix | offers only a strictly newer release (base version, then prerelease precedence; the dist-tag dev build of the same base counts as newer), so a build ahead of its dist-tag is never downgraded | — |
@@ -435,3 +435,6 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/test/cli/cmd/tui/notifications.test.ts` | fix | covers the new messages, the 30 s rule, subagent asks and a user interrupt | — |
 | `packages/tui/test/attention.test.ts` | fix | covers notifications being on by default and `attention.notifications: false` turning them off | — |
 | `packages/web/src/content/docs/tui.mdx` | fix | attention docs match the real settings: notifications on by default, sounds off, the 30 s rule, tmux passthrough | — |
+| `packages/tui/src/util/locale.ts` | fix | `Locale.money` keeps up to four decimals below one cent so cheap runs do not read $0.00 | — |
+| `packages/tui/test/util/locale.test.ts` | fix | covers sub-cent money formatting | — |
+| `packages/tui/src/feature-plugins/sidebar/context.tsx` | fix | spend uses `Locale.money`, so sub-cent cost does not read $0.00 | — |

@@ -725,6 +725,7 @@ export async function runNonInteractivePrompt(input: Input) {
     return {
       found: projected.found,
       responded: projected.messages.some((message) => message.type === "assistant"),
+      usage: usageSummary(projected.messages),
     }
   }
 
@@ -832,12 +833,45 @@ export async function runNonInteractivePrompt(input: Input) {
       process.exitCode = 1
       if (!emit("error", Date.now(), { error })) UI.error(error.message)
     }
+    // JSON output already carries tokens and cost in its step_finish events.
+    if (input.format !== "json" && projected.usage) {
+      UI.empty()
+      UI.println(UI.Style.TEXT_DIM + projected.usage + UI.Style.TEXT_NORMAL)
+    }
   } finally {
     process.off("SIGINT", interrupt)
     controller.abort()
     if (input.compatibility === "v1") await stream.return?.(undefined).catch(() => {})
     else void stream.return?.(undefined).catch(() => {})
   }
+}
+
+/** One line of what this run's steps and compactions used and cost; undefined when they used nothing. */
+function usageSummary(messages: ReadonlyArray<SessionMessageInfo>) {
+  const total = messages.reduce(
+    (sum, message) => {
+      // Assistant steps and finished compactions carry usage; other messages have no `tokens` field.
+      if (!("tokens" in message) || !message.tokens) return sum
+      return {
+        input: sum.input + message.tokens.input + message.tokens.cache.read + message.tokens.cache.write,
+        output: sum.output + message.tokens.output + message.tokens.reasoning,
+        read: sum.read + message.tokens.cache.read,
+        write: sum.write + message.tokens.cache.write,
+        cost: sum.cost + (message.cost ?? 0),
+      }
+    },
+    { input: 0, output: 0, read: 0, write: 0, cost: 0 },
+  )
+  if (total.input + total.output === 0 && total.cost === 0) return
+  const count = (value: number) => value.toLocaleString("en-US")
+  const hit = total.input > 0 ? ` (${Math.round((total.read / total.input) * 100)}% hit)` : ""
+  // Cheap models cost fractions of a cent per run, so keep up to four decimals below one cent.
+  const cost = total.cost.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: total.cost > 0 && total.cost < 0.01 ? 4 : 2,
+  })
+  return `Usage: ${count(total.input)} in, ${count(total.output)} out · cache ${count(total.read)} read, ${count(total.write)} write${hit} · ${cost}`
 }
 
 function sameLocation(left: LocationRef | undefined, right: LocationRef) {

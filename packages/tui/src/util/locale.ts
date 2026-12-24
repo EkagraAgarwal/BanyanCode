@@ -26,6 +26,14 @@ export function number(num: number): string {
   return num.toString()
 }
 
+const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+const fractions = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 })
+
+/** Cheap models spend fractions of a cent, so amounts under one cent keep up to four decimals instead of reading $0.00. */
+export function money(value: number) {
+  return value > 0 && value < 0.01 ? fractions.format(value) : dollars.format(value)
+}
+
 export { duration } from "@opencode/util/duration"
 
 export function truncate(str: string, len: number): string {

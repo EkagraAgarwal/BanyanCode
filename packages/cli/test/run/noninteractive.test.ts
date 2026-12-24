@@ -436,6 +436,69 @@ describe("runNonInteractivePrompt", () => {
     expect(seen.filter((event) => event.type === "step_finish")).toHaveLength(1)
   })
 
+  test("summarizes the run's tokens, cache hits and cost on stderr", async () => {
+    const step = (
+      id: string,
+      cost: number,
+      input: number,
+      output: number,
+      reasoning: number,
+      read: number,
+      write: number,
+    ) =>
+      ({
+        id,
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "test-model" },
+        content: [{ type: "text", text: id }],
+        finish: "stop",
+        cost,
+        tokens: { input, output, reasoning, cache: { read, write } },
+        time: { created: 2, completed: 3 },
+      }) satisfies SessionMessageInfo
+    // Newest first, as the message list returns them; the step before this run's prompt is not counted.
+    const output = (format: "default" | "json", cost: number) =>
+      capture({
+        format,
+        turn: (messageID) => [prompted(messageID)],
+        wait: () => Promise.resolve(),
+        messages: (messageID) => [
+          step("msg_2", cost, 50, 30, 0, 950, 0),
+          step("msg_1", cost, 100, 20, 5, 800, 100),
+          { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+          step("msg_0", 9, 9_000, 9, 0, 0, 0),
+        ],
+      })
+
+    const paid = await output("default", 0.0025)
+    expect(paid.stderr).toContain("Usage: 2,000 in, 55 out · cache 1,750 read, 100 write (88% hit) · $0.005\u001b")
+    expect(paid.stdout).not.toContain("Usage")
+    expect((await output("default", 0)).stderr).toContain("(88% hit) · $0.00\u001b")
+    expect((await output("json", 0.0025)).stderr).not.toContain("Usage")
+  })
+
+  test("prints no usage summary when the run used no tokens", async () => {
+    const output = await capture({
+      turn: (messageID) => [prompted(messageID)],
+      wait: () => Promise.resolve(),
+      messages: (messageID) => [
+        {
+          id: "msg_assistant",
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "test-model" },
+          content: [{ type: "text", text: "done" }],
+          finish: "stop",
+          time: { created: 2, completed: 3 },
+        },
+        { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+      ],
+    })
+    expect(output.stdout).toContain("done")
+    expect(output.stderr).not.toContain("Usage")
+  })
+
   test("reports an observed execution failure before prompt promotion", async () => {
     const output = await capture({
       format: "json",
@@ -490,7 +553,10 @@ describe("runNonInteractivePrompt", () => {
     }
     expect(sdk.session.form.cancel).toHaveBeenCalledWith({ sessionID: "global", formID: "frm_live" }, globalOptions)
     expect(sdk.session.form.cancel).toHaveBeenCalledWith({ sessionID: "ses_1", formID: "frm_pending" })
-    expect(sdk.session.form.cancel).toHaveBeenCalledWith({ sessionID: "global", formID: "frm_pending_global" }, globalOptions)
+    expect(sdk.session.form.cancel).toHaveBeenCalledWith(
+      { sessionID: "global", formID: "frm_pending_global" },
+      globalOptions,
+    )
     expect(sdk.form.list).toHaveBeenCalledWith({
       location: { directory: "/work tree" },
     })
@@ -505,7 +571,10 @@ describe("runNonInteractivePrompt", () => {
     })
     expect(sdk.session.form.cancel).toHaveBeenCalledWith({ sessionID: "ses_1", formID: "frm_pending" })
     expect(sdk.form.list).not.toHaveBeenCalled()
-    expect(sdk.session.form.cancel).not.toHaveBeenCalledWith({ sessionID: "global", formID: "frm_live" }, expect.anything())
+    expect(sdk.session.form.cancel).not.toHaveBeenCalledWith(
+      { sessionID: "global", formID: "frm_live" },
+      expect.anything(),
+    )
     expect(sdk.session.form.cancel).not.toHaveBeenCalledWith(
       { sessionID: "global", formID: "frm_pending_global" },
       expect.anything(),

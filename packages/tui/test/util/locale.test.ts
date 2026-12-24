@@ -8,6 +8,14 @@ test("truncates text from the right by terminal width", () => {
   expect(Locale.truncateWidth("abcdefgh", 0)).toBe("")
 })
 
+test("keeps sub-cent amounts visible in dollars", () => {
+  expect(Locale.money(0)).toBe("$0.00")
+  expect(Locale.money(0.0038)).toBe("$0.0038")
+  expect(Locale.money(0.00415)).toBe("$0.0042")
+  expect(Locale.money(0.01)).toBe("$0.01")
+  expect(Locale.money(1234.567)).toBe("$1,234.57")
+})
+
 test("takes whole graphemes within terminal width", () => {
   expect(Locale.takeWidth("ab界cd", 4)).toBe("ab界")
   expect(Locale.graphemes("a👨‍👩‍👧‍👦b")).toEqual(["a", "👨‍👩‍👧‍👦", "b"])

@@ -21,9 +21,11 @@ export function formatAge(ms: number, now = Date.now()): string {
 }
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+const fractions = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 })
 
+/** Cheap models spend fractions of a cent, so amounts under one cent keep up to four decimals instead of reading $0.00. */
 export function formatMoney(value: number): string {
-  return money.format(value)
+  return value > 0 && value < 0.01 ? fractions.format(value) : money.format(value)
 }
 
 /** Compact elapsed time for a running row: `9s`, `1m 04s`, `1h 02m`. */

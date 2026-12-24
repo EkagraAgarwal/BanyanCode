@@ -6,12 +6,8 @@ import { RGBA, TextAttributes } from "@opentui/core"
 import { useInteractivity } from "../../context/interactivity"
 import { useLocal } from "../../context/local"
 import { stringWidth } from "../../util/string-width"
+import { Locale } from "../../util/locale"
 import { createGoal, GoalStatus } from "./goal"
-
-const money = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-})
 
 export type AgentModeHint = {
   /** The mode Tab switches to from the current agent. */
@@ -68,7 +64,7 @@ export function PromptFooter(props: {
     const cost = props.context.data.session.cost(props.sessionID)
     return [
       usage ? formatContextUsage(usage.tokens, usage.percent) : undefined,
-      cost > 0 ? money.format(cost) : undefined,
+      cost > 0 ? Locale.money(cost) : undefined,
     ].filter((item): item is string => Boolean(item))
   })
   const live = createMemo(() => Boolean(subagents() || shells()))

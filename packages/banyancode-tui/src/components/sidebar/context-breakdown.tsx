@@ -1,7 +1,13 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { BoxRenderable } from "@opentui/core"
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { allocateBarWidths, categorizeTokens, formatTokensCompact, type TokenBreakdown } from "../../data/tokens"
+import {
+  allocateBarWidths,
+  cacheHitPercent,
+  categorizeTokens,
+  formatTokensCompact,
+  type TokenBreakdown,
+} from "../../data/tokens"
 import { formatMoney } from "../../data/format"
 import { palette, type Palette } from "../../theme"
 
@@ -49,6 +55,17 @@ export function ContextBreakdownPanel(props: { readonly context: Context; readon
   const messages = createMemo(() => props.context.data.session.message.list(props.sessionID))
   const breakdown = createMemo(() => categorizeTokens(messages()))
   const cost = createMemo(() => props.context.data.session.cost(props.sessionID))
+  // Free models spend nothing, but their cache hit share still shows how much of each prompt was reused.
+  const spend = createMemo(() => {
+    const tokens = props.context.data.session.get(props.sessionID)?.tokens
+    const hit = tokens ? cacheHitPercent(tokens) : undefined
+    return [
+      cost() > 0 ? `${formatMoney(cost())} spent` : undefined,
+      hit === undefined ? undefined : `${hit}% cache hit`,
+    ]
+      .filter((part) => part !== undefined)
+      .join(" · ")
+  })
   const limit = createMemo(() => {
     const model = breakdown()?.model
     if (!model) return undefined
@@ -135,8 +152,8 @@ export function ContextBreakdownPanel(props: { readonly context: Context; readon
               </box>
             )}
           </For>
-          <Show when={cost() > 0}>
-            <text fg={theme().muted}>{formatMoney(cost())} spent</text>
+          <Show when={spend()}>
+            <text fg={theme().muted}>{spend()}</text>
           </Show>
         </box>
       )}
