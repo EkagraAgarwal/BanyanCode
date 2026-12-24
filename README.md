@@ -2,10 +2,10 @@
 
 # BanyanCode
 
-### A coding agent with a team, a memory, and a map.
+### A coding agent with a team and a map.
 *It queries the code graph instead of reading through it.*
 
-**Parallel subagents. Cross-session memory. Tree-sitter code graph. Free web research.**
+**Parallel subagents. Tree-sitter code graph. Free web research.**
 One coordinated TUI for agentic coding — built on [OpenCode](https://github.com/anomalyco/opencode).
 
 [![npm version](https://img.shields.io/npm/v/banyancode?style=flat-square&color=cb3837)](https://www.npmjs.com/package/banyancode)
@@ -31,16 +31,16 @@ One coordinated TUI for agentic coding — built on [OpenCode](https://github.co
 
 - **Tools over tokens.** Agents query the code graph for callers, tests, and blast radius — they don't read 500 lines to guess at them.
 - **A team, not a chat window.** An orchestrator fans work out to parallel specialist subagents and watches them work, live.
-- **Memory that survives the session.** Decisions and conventions persist across chats and feed the next one automatically.
+- **Checks its own work.** Agents run your tests, type checker and linter, see runtime values with `debug`, and screenshot the pages they build with `look`.
 - **Research without leaving the terminal.** A free, keyless web researcher agent, cited and in-loop with the coding work.
 
 ---
 
 ## What is BanyanCode?
 
-BanyanCode is an **open-source terminal coding agent** for serious software engineering. It's built on [OpenCode](https://github.com/anomalyco/opencode) and extends it with an **orchestrator-led subagent mesh**, a **cross-session memory engine**, a **Tree-sitter code graph**, and a **free web researcher** — all wired into one fast, keyboard-driven TUI.
+BanyanCode is an **open-source terminal coding agent** for serious software engineering. It's built on [OpenCode](https://github.com/anomalyco/opencode) and extends it with an **orchestrator-led subagent mesh**, a **Tree-sitter code graph**, and a **free web researcher** — all wired into one fast, keyboard-driven TUI.
 
-You ask for a refactor, migration, debug, or research-heavy implementation. BanyanCode decomposes it, fans work out to **specialist subagents in parallel**, gives every agent the context it needs from the code graph and memory, watches them work in real time, **verifies** the result, and remembers what it learned for next time — treating a full-file read as a last resort, not a first instinct.
+You ask for a refactor, migration, debug, or research-heavy implementation. BanyanCode decomposes it, fans work out to **specialist subagents in parallel**, gives every agent the context it needs from the code graph, watches them work in real time, and **verifies** the result — treating a full-file read as a last resort, not a first instinct.
 
 > **One prompt. A coordinated engineering team that knows what it's touching before it touches it.**
 
@@ -56,7 +56,7 @@ BanyanCode's rule is simple: **structural questions get structural tools, not ey
 
 ---
 
-## The Four Pillars
+## The Three Pillars
 
 ### 1. Parallel Subagent Mesh
 
@@ -70,13 +70,7 @@ The orchestrator decomposes your task and dispatches specialist agents — `scou
   <sub>The <b>AGENTS</b> tab: every subagent on one timeline, live or replayed. Switch to Roots for a map of the files they touch, or Stream for a merged log.</sub>
 </p>
 
-### 2. Cross-Session Memory
-
-Most agents forget between chats. BanyanCode has a **persistent memory engine**: structured JSONB payloads, versioned for non-destructive evolution, hybrid FTS5 + tag retrieval, automated hygiene (expire → reconcile → prune). Subagents emit **candidates**; the orchestrator **promotes** the durable ones. Your decisions, conventions, and hard-won lessons **survive the chat** and feed the next session automatically.
-
-> **Stop re-explaining your project.**
-
-### 3. Tree-Sitter Code Graph — know before you touch
+### 2. Tree-Sitter Code Graph — know before you touch
 
 `/codegraph-build` (or the `codegraph` tool) indexes your repository into a **queryable graph of symbols, callers, dependents, tests, configs, routes, and impact**. Every agent gets structural context, not just file names or grep hits. Before any edit, agents run `change_check` and `repo` (trace, impact, tests) to **know what breaks before they touch the code** — no 500-line read required.
 
@@ -90,7 +84,7 @@ Most agents forget between chats. BanyanCode has a **persistent memory engine**:
 
 > **See the system, not just the file.**
 
-### 4. Free Web Researcher
+### 3. Free Web Researcher
 
 When the answer isn't in the repo, a `researcher` subagent hits the web through **DuckDuckGo HTML** — **no API key, no rate-limit bill**. Findings return with citations your agents can act on, inside the same loop as the implementation work.
 
@@ -104,7 +98,6 @@ When the answer isn't in the repo, a `researcher` subagent hits the web through 
 |---|---|
 | One model is a bottleneck on every task | **Fan work out to specialists** — explore, implement, research, review in parallel |
 | Parallel sessions don't coordinate | **Orchestrator-led mesh** with typed peer messaging and live progress |
-| Chats forget prior decisions | **Cross-session memory** with candidate promotion and durable recall |
 | Full-file reads burn tokens and still miss the blast radius | **Structural tools** return exact callers, dependents, tests, and risk in one query |
 | Research breaks the coding flow | **Built-in cited web researcher** that runs as a subagent |
 | Parallel work becomes opaque | **Live TUI activity** with agent tree, status pills, and review hooks |
@@ -115,7 +108,7 @@ Use it for **refactors, migrations, debugging, codebase onboarding, research-hea
 
 ## The Toolbelt
 
-Every subagent draws from the same toolbelt, organized by job — **tools across 8 categories**, called only when the task actually needs them. Structural questions go to structural tools; `read` is there when nothing else fits.
+Every subagent draws from the same toolbelt, organized by job, called only when the task actually needs them. Structural questions go to structural tools; `read` is there when nothing else fits. The main agent reaches most BanyanCode tools through Code Mode's `execute` tool, so their definitions stay out of its prompt.
 
 <details>
 <summary><b>Expand full tool reference</b></summary>
@@ -146,32 +139,29 @@ Every subagent draws from the same toolbelt, organized by job — **tools across
 
 | Tool | Purpose |
 |---|---|
-| `bash` | Run shell commands — git, npm, build, etc. |
+| `shell` | Run shell commands — git, npm, build, etc. |
 | `banyan_test` | Run `bun test <path>` with parsed pass/fail/skip counts |
+| `banyan_typecheck` / `banyan_lint` / `banyan_compile` | Run the project's type checker or linter, or check that a file still bundles |
+| `debug` | Run a program once and see runtime values at chosen lines (Node, Bun, Python) |
+| `look` | Screenshot a page the agent built and measure its layout |
 | `system_status` / `systeminfo` | CPU, memory, GPU, VRAM, and platform info |
-
-**Memory & State**
-
-| Tool | Purpose |
-|---|---|
-| `memory_store` / `recall` / `list` / `search` / `forget` | Persistent key-value memory, scoped globally or per session |
-| `memory_candidate_emit` | Emit a pending memory candidate for promotion to durable memory |
-| `shared_memory` | Cross-subagent key-value store with versioning |
 
 **Subagent Mesh**
 
 | Tool | Purpose |
 |---|---|
-| `task` | Launch background subagents — coder, explore, scout, researcher |
+| `subagent` | Launch subagents, in the foreground or background — coder, explore, scout, researcher |
 | `mesh_control` | Checkin, steer, kill, plan-for, or dispatch a reviewer subagent |
 | `mesh_subscribe` | Live stream of peer subagent messages |
-| `subagent_message` | Send request/inform/answer/steer/checkpoint/plan/kill to peers |
+| `mesh_status` | Snapshot of which subagents are active, idle or disconnected |
+| `subagent_message` | Send request/inform/answer/poll/steer/checkpoint/plan/kill to peers |
+| `shared_memory` | Key-value store shared by the lead agent and its subagents within a session |
 
 **Web & Research**
 
 | Tool | Purpose |
 |---|---|
-| `websearch_free` | DuckDuckGo search — no key, no quota |
+| `websearch` | Web search through DuckDuckGo by default — no key, no quota |
 | `webfetch` | Fetch a URL as markdown, text, or HTML |
 
 **Planning & Goals**
@@ -203,24 +193,22 @@ Every subagent draws from the same toolbelt, organized by job — **tools across
 │         ├─► Researcher  checks external knowledge            │
 │         ├─► Coder       implements the change                │
 │         ├─► Reviewer    inspects the diff                    │
-│         ├─► Memory      carries context across sessions      │
 │         └─► Code graph  verifies structure and impact        │
 │                      └─► merged, reviewable result           │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-Every loop is: **trigger → context → plan → execute → verify → remember → repeat.**
+Every loop is: **trigger → context → plan → execute → verify → repeat.**
 
 ---
 
 ## The TUI
 
-Built on **Solid.js + OpenTUI** — fast, keyboard-driven, terminal-native. Five tabs, a sidebar full of live widgets, and a command palette that puts every action one keystroke away.
+Built on **Solid.js + OpenTUI** — fast, keyboard-driven, terminal-native. Four tabs, a sidebar full of live widgets, and a command palette that puts every action one keystroke away.
 
 - **`CHAT`** — prompt, conversation, live tool calls, live synthesis
 - **`AGENTS`** — visual hierarchy tree of the entire mesh with parent-child edges, status, token use, and magnitude bars
 - **`SESSIONS`** — root and subagent sessions with rename, continue, delete
-- **`MEMORY`** — entry manager across global/session scope with promote/reject/forget actions
 - **`CONFIG`** — subagent management and per-agent prompt editor
 
 **Sidebar widgets**: active agents, performance (TTFT, tokens/sec), context, system status (CPU/RAM/GPU/VRAM with health bars), MCP connections, attached files.
@@ -243,7 +231,7 @@ pnpm add -g banyancode               # pnpm
 yarn global add banyancode           # yarn
 ```
 
-Runs on **Linux, macOS, and Windows** across **11 platform targets** (x64/arm64, glibc/musl, baseline variants). Run `banyancode` from any project directory — it opens in the current workspace and starts building an incremental code graph as you work.
+Runs on **Linux, macOS, and Windows** across **12 platform targets** (x64/arm64, glibc/musl, baseline variants). Run `banyancode` from any project directory — it opens in the current workspace and starts building an incremental code graph as you work.
 
 ---
 
@@ -256,7 +244,7 @@ Type `/` in the TUI to browse every command. The core workflow:
 | `/init` | Set up `AGENTS.md` for the workspace. |
 | `/review` | Review uncommitted changes, commits, branches, or pull requests. |
 | `/codegraph-build` | Build or refresh the Tree-sitter code graph. |
-| `/repo` | Repository search, explain, trace, impact and tests through the graph. |
+| `/repository-query` | Repository search through the graph; also `/repository-explain`, `-trace`, `-impact`, `-tests`, `-symbols`, `-relationships` and `-ownership`. |
 | `/websearch-free` | Run the free DuckDuckGo researcher agent. |
 | `/smart-search` | Turn smart code search on or off and pick its models. |
 | `/max-subagents` | Set the mesh concurrency ceiling (1–20). |
@@ -286,7 +274,7 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_lsp` | `false` | Enable built-in language servers. |
 | `banyancode_max_subagents` | `5` | Cap concurrent subagents (1–20). |
 | `banyancode_yolo_mode` | `false` | Auto-approve all permissions (including dangerous). |
-| `banyancode_disable_websearch` | `false` | Disable the free researcher agent. |
+| `banyancode_disable_websearch` | `false` | Turn off the free DuckDuckGo web search. |
 | `banyancode_codegraph_watch_enabled` | `true` | Update the code graph as files change. |
 | `banyancode_smart_search` | off | Improve plain-language code search with online models. See below. |
 
@@ -317,17 +305,16 @@ Set either model to `false` to use only the other one. When a model does not ans
 
 ## Data & Privacy
 
-Project data stays local by default:
+Project data stays on your machine, in one SQLite database per project under BanyanCode's data directory (run `banyancode codegraph path` to print it):
 
 ```text
-.banyancode/
-├── banyancode-<workspaceTag>.db   # libSQL/Turso: memory, code graph, mesh, traces
-├── ignore                         # code graph ignore patterns
-└── trace/
-    └── <sessionID>.jsonl          # per-session tool-call audit log
+~/.local/share/banyancode/projects/
+└── banyancode-<hash>.db   # code graph, search index, subagent messages and plans, verification runs, tool usage
 ```
 
-Global BanyanCode data lives under `~/.config/banyancode/` and `~/.local/share/banyancode/`. BanyanCode **never reads or writes OpenCode configuration or data.**
+To keep paths out of the code graph, list them in `.banyancode/ignore` in the project. Global BanyanCode data lives under `~/.config/banyancode/` and `~/.local/share/banyancode/`. BanyanCode **never reads or writes OpenCode configuration or data.**
+
+**Telemetry.** Release builds send an anonymous ping on first run and a weekly heartbeat. It carries a random install ID, the version and channel, OS, CPU architecture, install method and whether it runs in CI; no prompts, code, paths, project names or models. Turn it off with `banyancode telemetry off` (writes `"banyancode_telemetry": "off"` to your global `banyancode.json`), or set `BANYANCODE_TELEMETRY=off` or `DO_NOT_TRACK=1`. `banyancode telemetry status` shows the current setting. Agent-efficiency events (`banyancode telemetry agent-report`) are stored locally and never sent.
 
 ---
 
@@ -353,10 +340,10 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full service topology, packag
 ## Built On
 
 - [OpenCode](https://github.com/anomalyco/opencode) — the TUI / CLI runtime BanyanCode is built on
-- [Effect](https://effect.website) — type-safe service architecture (`@opencode-ai/core`)
+- [Effect](https://effect.website) — type-safe service architecture (`@opencode/core`)
 - [Tree-Sitter](https://tree-sitter.github.io) — incremental code parsing
 - [DuckDuckGo HTML](https://duckduckgo.com/html/) — free web search
-- [libSQL / Turso](https://turso.tech) — embedded SQL storage
+- [SQLite](https://sqlite.org) — embedded project database
 
 ## License
 
