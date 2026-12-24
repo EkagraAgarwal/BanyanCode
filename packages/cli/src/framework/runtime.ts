@@ -1,5 +1,5 @@
-import { Effect, FileSystem, Scope } from "effect"
-import { Command } from "effect/cli"
+import { Cause, Console, Effect, Exit, FileSystem, Scope } from "effect"
+import { CliError, CliOutput, Command, Param } from "effect/cli"
 import { PrintLogs } from "../commands/commands"
 import { Spec } from "./spec"
 import { Global } from "@opencode/util/global"
@@ -86,9 +86,67 @@ export function run(commands: Spec.Any, handlers: ReadonlyArray<LazyHandler>, op
   // v1 exposed `banyancode completion [shell]`; map it onto the built-in
   // `--completions` action so both spellings generate the same script.
   const completion = completionArgs(process.argv.slice(2))
-  if (completion !== undefined)
-    return Command.runWith(command, options)(completion) as Effect.Effect<void, unknown, Command.Environment>
-  return Command.run(command, options) as Effect.Effect<void, unknown, Command.Environment>
+  return errorsWithoutHelp(
+    commands,
+    completion === undefined ? Command.run(command, options) : Command.runWith(command, options)(completion),
+  ) as Effect.Effect<void, unknown, Command.Environment>
+}
+
+// Effect's CLI prints the whole help page before a parse error, so a one-line "Unrecognized
+// flag" ends below ~50 lines of help. Hold the help page back until the run ends and drop it
+// when parsing failed; `--help` and a bare command group still print it. Help is formatted
+// right before it is logged, so a formatted page is always a held one.
+function errorsWithoutHelp<E, R>(commands: Spec.Any, program: Effect.Effect<void, E, R>) {
+  return Effect.gen(function* () {
+    const console = yield* Console.Console
+    const formatter = yield* CliOutput.Formatter
+    let help: string | undefined
+    return yield* program.pipe(
+      Effect.provideService(CliOutput.Formatter, {
+        ...formatter,
+        formatHelpDoc: (doc) => (help = formatter.formatHelpDoc(doc)),
+        formatErrors: (errors) => formatter.formatErrors(errors.map((error) => withOwners(commands, error))),
+      }),
+      Effect.provideService(Console.Console, {
+        ...console,
+        log: (...args) => {
+          if (args.length === 1 && args[0] === help) return
+          console.log(...args)
+        },
+      }),
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+          if (CliError.isCliError(error) && error._tag === "ShowHelp" && error.errors.length > 0) {
+            console.error(`\nRun \`${error.commandPath.join(" ")} --help\` for usage.`)
+            return
+          }
+          if (help !== undefined) console.log(help)
+        }),
+      ),
+    )
+  })
+}
+
+// An unknown flag that a direct subcommand accepts (`banyancode --model x`) gets that
+// subcommand as the suggestion when the parser found no close match.
+function withOwners(commands: Spec.Any, error: CliError.CliError) {
+  if (error._tag !== "UnrecognizedOption" || error.suggestions.length > 0 || !error.command) return error
+  const path = error.command
+  const node = path.slice(1).reduce<Spec.Any | undefined>((node, name) => node?.commands[name], commands)
+  const name = error.option.replace(/^-+/, "")
+  const owners = Object.values(node?.commands ?? {})
+    .filter((child) =>
+      Object.values(child.params).some((param) => Param.isParam(param) && flagNames(param).includes(name)),
+    )
+    .map((child) => `${path.join(" ")} ${child.name} ${error.option}`)
+  if (!owners.length) return error
+  return new CliError.UnrecognizedOption({ option: error.option, command: path, suggestions: owners })
+}
+
+function flagNames(param: Param.Any): ReadonlyArray<string> {
+  if (Param.isSingle(param)) return param.kind === Param.flagKind ? [param.name, ...param.aliases] : []
+  return "param" in param && Param.isParam(param.param) ? flagNames(param.param) : []
 }
 
 function completionArgs(args: ReadonlyArray<string>) {

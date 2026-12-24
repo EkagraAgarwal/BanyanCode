@@ -17,6 +17,7 @@ export interface Node<
   readonly spec: Spec
   readonly commands: Commands
   readonly aliases: ReadonlyArray<Any>
+  readonly params: Command.Command.Config
 }
 
 export type Any = Node<string, Command.Command<any, any, any, any, any>, Children>
@@ -48,13 +49,14 @@ export function make<
     const aliasSpec = options.globalFlags?.length
       ? aliasDescribed.pipe(Command.withGlobalFlags(options.globalFlags))
       : aliasDescribed
-    return { name: alias, spec: aliasSpec, commands, aliases: [] }
+    return { name: alias, spec: aliasSpec, commands, aliases: [], params }
   })
   return {
     name,
     spec,
     commands,
     aliases: extra,
+    params,
   }
 }
 
