@@ -161,6 +161,54 @@ describe("banyancode config", () => {
     })
   })
 
+  test("misplaced keys in a model's cost are named with the key that works", async () => {
+    await withTemp(async (directory) => {
+      const file = join(directory, "banyancode.json")
+      await writeFile(
+        file,
+        JSON.stringify({
+          providers: {
+            custom: {
+              models: {
+                good: { cost: { input: 1, output: 2, cache: { read: 0.1, write: 1.25 } } },
+                bad: { cost: [{ input: 1, output: 2, cache_read: 0.1, cache: { reads: 0.1 } }] },
+              },
+            },
+          },
+          provider: {
+            legacy: {
+              models: {
+                good: { cost: { input: 1, output: 2, cache_read: 0.1, context_over_200k: { input: 2, output: 4 } } },
+                bad: { cost: { input: 1, output: 2, cache: { read: 0.1 }, context_over_200k: { cache_raed: 0.2 } } },
+              },
+            },
+          },
+        }),
+      )
+
+      const loaded = await load({ directory, projectRoot: directory, globalDir: join(directory, "missing") })
+      const ignored = "is not a known cost setting and is ignored, so spend is counted without it."
+      expect(loaded.notices).toEqual([
+        {
+          file,
+          key: "provider.legacy.models.bad.cost.cache",
+          message: `${ignored} Did you mean "cache_read" and "cache_write"?`,
+        },
+        {
+          file,
+          key: "provider.legacy.models.bad.cost.context_over_200k.cache_raed",
+          message: `${ignored} Did you mean "cache_read"?`,
+        },
+        {
+          file,
+          key: "providers.custom.models.bad.cost[0].cache_read",
+          message: `${ignored} Did you mean "cache.read"?`,
+        },
+        { file, key: "providers.custom.models.bad.cost[0].cache.reads", message: `${ignored} Did you mean "read"?` },
+      ])
+    })
+  })
+
   test("configured models are collected per setting, the nearest file winning", async () => {
     await withTemp(async (directory) => {
       const globalDir = join(directory, "global")
