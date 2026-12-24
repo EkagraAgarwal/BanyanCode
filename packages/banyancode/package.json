@@ -17,7 +17,8 @@
     "./rpc/system": "./src/system/rpc.ts",
     "./config": "./src/config/index.ts",
     "./storage": "./src/storage/index.ts",
-    "./grammar": "./src/grammar.ts"
+    "./grammar": "./src/grammar.ts",
+    "./board": "./src/board/board.ts"
   },
   "imports": {
     "#sqlite": {

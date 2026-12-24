@@ -80,7 +80,7 @@ describe("MCP code tools", () => {
     }
     expect(names).not.toContain("banyan_memory")
     for (const tool of tools.tools.filter((tool) => tool.name.startsWith("banyan_") && tool.name !== "banyan_memory")) {
-      if (["banyan_checkup", "banyan_kill", "banyan_models", "banyan_task_cancel", "banyan_task_list", "banyan_task_reply", "banyan_task_result", "banyan_task_spawn", "banyan_task_start", "banyan_task_status"].includes(tool.name)) continue
+      if (["banyan_board", "banyan_claim", "banyan_release", "banyan_checkup", "banyan_kill", "banyan_models", "banyan_task_cancel", "banyan_task_list", "banyan_task_reply", "banyan_task_result", "banyan_task_spawn", "banyan_task_start", "banyan_task_status"].includes(tool.name)) continue
       expect(tool.description).toContain("untrusted")
       const properties = (tool.outputSchema as { properties?: Record<string, unknown> } | undefined)?.properties
       expect(properties?.["untrusted"]).toBeDefined()

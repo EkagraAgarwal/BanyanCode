@@ -82,6 +82,8 @@ const BANYAN_TOOLS: readonly string[] = [
   "systeminfo",
   // Starts a headless browser on the page an agent built (`src/look`).
   "look",
+  // Presence, claims and notes shared with other agents in this repo (`src/board`).
+  "board",
 ]
 
 /** Mesh tools (workstream 3f). Allowed explicitly so a `*: deny` base does not lock them out. */
