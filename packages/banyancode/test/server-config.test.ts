@@ -101,6 +101,7 @@ describe("BANYANCODE_ENABLE=0 gate", () => {
               Effect.sync(() => {
                 fn({ namespace: () => {}, add: (tool: Tool.Info) => tools.push(tool) })
               }),
+            list: () => Effect.sync(() => tools.map((tool) => ({ ...tool, id: tool.name }))),
           },
           command: {
             transform: (fn: (editor: { add: (command: { name: string }) => void }) => void) =>
@@ -120,6 +121,8 @@ describe("BANYANCODE_ENABLE=0 gate", () => {
               }) => Effect.Effect<unknown>
               yield* update({ config: { banyancode_yolo_mode: true }, scope: "project" })
               yield* Effect.sleep("50 millis")
+              const listed = yield* (rpcs[0]!.handlers.tools as () => Effect.Effect<{ tools: { id: string }[] }>)()
+              expect(listed.tools.map((tool) => tool.id)).toEqual(["banyan_status"])
               return (yield* (rpcs[0]!.handlers.status as () => Effect.Effect<{
                 version: string
                 database: { path: string }
@@ -133,7 +136,7 @@ describe("BANYANCODE_ENABLE=0 gate", () => {
 
         expect(rpcs).toHaveLength(1)
         expect(rpcs[0]!.definition.id).toBe("banyancode")
-        expect(Object.keys(rpcs[0]!.handlers).sort()).toEqual(["config.get", "config.update", "status"])
+        expect(Object.keys(rpcs[0]!.handlers).sort()).toEqual(["config.get", "config.update", "status", "tools"])
         expect(tools.map((tool) => tool.name)).toEqual(["banyan_status"])
         expect(commands).toEqual([])
         expect(emitted).toHaveLength(1)

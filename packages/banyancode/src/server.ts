@@ -149,6 +149,17 @@ export default Plugin.define({
           handleConfigUpdate(config, { directory: ctx.location.directory, projectRoot }, input).pipe(
             Effect.flatMap(describeConfig),
           ),
+        tools: () =>
+          ctx.tool.list().pipe(
+            Effect.map((tools) => ({
+              tools: tools.map((tool) => ({
+                id: tool.id,
+                description: tool.description,
+                ...(tool.options?.namespace === undefined ? {} : { namespace: tool.options.namespace }),
+                ...(tool.options?.source === undefined ? {} : { source: tool.options.source }),
+              })),
+            })),
+          ),
       })
       // ctx.rpc.register has an `unknown` error channel (spike finding).
       .pipe(Effect.orDie)

@@ -879,7 +879,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       },
     }),
     Spec.make("tools", {
-      description: "Print the canonical tool catalog: registered / materialized / visible to the LLM",
+      description: "List the tools registered on the server, grouped by category",
       globalFlags: ServerFlags,
       params: {
         category: Flag.String("category").pipe(

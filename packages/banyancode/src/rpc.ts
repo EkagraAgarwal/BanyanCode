@@ -91,6 +91,24 @@ export const ConfigUpdated = Schema.Struct({
 export type ConfigUpdated = typeof ConfigUpdated.Type
 
 /**
+ * The tools registered on this server, after every plugin's transforms: host
+ * built-ins, BanyanCode's own and MCP servers' (`source: "mcp"`). `banyancode
+ * tools` prints this instead of a hand-kept list.
+ */
+export const ToolList = Schema.Struct({
+  tools: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      description: Schema.String,
+      namespace: Schema.optional(Schema.String),
+      source: Schema.optional(Schema.Literal("mcp")),
+    }),
+  ),
+}).annotate({ identifier: "Banyan.ToolList" })
+
+export type ToolList = typeof ToolList.Type
+
+/**
  * Plugin-owned RPC surface. Workstreams 3a-3h add their namespaces here
  * (`codegraph.*`, `intel.*`, `verify.*`, `mesh.*`, ...); events are emitted as
  * `rpc.banyancode.*` by the host.
@@ -109,6 +127,10 @@ export const Definition = Rpc.define({
     "config.update": {
       input: ConfigUpdateInput,
       output: ConfigGetOutput,
+    },
+    tools: {
+      input: Schema.Struct({}),
+      output: ToolList,
     },
   },
   events: {
