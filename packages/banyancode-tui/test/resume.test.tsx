@@ -168,8 +168,20 @@ test("clicking a row opens that session", async () => {
   }
 })
 
+/** Overrides the location's integrations: `undefined` is "not loaded yet". */
+const integrations = (base: Context, list: readonly { readonly connections: readonly unknown[] }[] | undefined) =>
+  ({
+    ...base,
+    data: {
+      ...base.data,
+      location: { ...base.data.location, integration: { ...base.data.location.integration, list: () => list } },
+    },
+  }) as unknown as Context
+
+const connected = (base: Context) => integrations(base, [{ connections: [{ id: "key" }] }])
+
 test("zero sessions reserve the rows but render no header", async () => {
-  const app = await render(styled([]))
+  const app = await render(connected(styled([])))
   try {
     const frame = app.captureCharFrame()
     expect(frame).not.toContain("RESUME")
@@ -178,6 +190,57 @@ test("zero sessions reserve the rows but render no header", async () => {
     expect(rowOf(frame, TAIL)).toBe(RESUME_ROWS)
   } finally {
     app.renderer.destroy()
+  }
+})
+
+test("a first run with no provider connected shows how to start in the reserved rows", async () => {
+  const dispatched: string[] = []
+  const base = styled([])
+  const app = await render(
+    {
+      ...base,
+      keymap: { ...base.keymap, dispatch: (command: string) => dispatched.push(command) },
+    } as unknown as Context,
+    { width: 60, height: 30 },
+  )
+  try {
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("GET STARTED")
+    expect(frame).toContain("Free models are ready")
+    expect(frame).toContain("/connect  add Claude, GPT, Gemini or 75+ more providers")
+    expect(frame).not.toContain("RESUME")
+    // Same reserved rows as the resume list, so the prompt above never moves.
+    expect(rowOf(frame, TAIL)).toBe(RESUME_ROWS)
+
+    await app.mockMouse.click(4, rowOf(frame, "/connect"))
+    expect(dispatched).toEqual(["provider.connect"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("no first-run guidance once there is a session to resume", async () => {
+  const app = await render(styled(sessions()))
+  try {
+    expect(app.captureCharFrame()).not.toContain("GET STARTED")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("no first-run guidance while the session list or the integrations are still loading", async () => {
+  const pending = styled([])
+  const loadingSessions = {
+    ...pending,
+    client: { ...pending.client, session: { ...pending.client.session, list: () => new Promise(() => {}) } },
+  } as unknown as Context
+  for (const ctx of [loadingSessions, integrations(styled([]), undefined)]) {
+    const app = await render(ctx)
+    try {
+      expect(app.captureCharFrame()).not.toContain("GET STARTED")
+    } finally {
+      app.renderer.destroy()
+    }
   }
 })
 

@@ -67,7 +67,8 @@ export function Resume(props: {
 }) {
   const theme = () => palette(props.context.theme)
   const dimensions = useTerminalDimensions()
-  const [fetched, setFetched] = createSignal<readonly SessionInfo[]>([])
+  // Undefined until the first list lands, so first-run guidance never flashes over a real resume list.
+  const [fetched, setFetched] = createSignal<readonly SessionInfo[]>()
   let request = 0
 
   const location = () => props.context.location ?? props.context.data.location.default()
@@ -102,12 +103,20 @@ export function Resume(props: {
 
   // Live session info wins over the fetched snapshot so a rename lands without a refetch.
   const rows = createMemo(() =>
-    fetched()
+    (fetched() ?? [])
       .filter((item) => !item.parentID && item.location.directory === location().directory)
       .toSorted((a, b) => b.time.updated - a.time.updated)
       .slice(0, RESUME_LIMIT)
       .map((item) => props.context.data.session.get(item.id) ?? item),
   )
+
+  // A first run has nothing to resume and no provider connected. The guidance the
+  // wide session sidebar shows then takes the reserved rows, so 80 columns see it too.
+  const firstRun = createMemo(() => {
+    if (fetched() === undefined || rows().length > 0) return false
+    const integrations = props.context.data.location.integration.list(location())
+    return integrations !== undefined && !integrations.some((item) => item.connections.length > 0)
+  })
 
   // Size-only so the block never appears or moves during growth or after a fetch.
   const eligible = createMemo(() => {
@@ -136,49 +145,80 @@ export function Resume(props: {
   return (
     <Show when={eligible()}>
       <box width="100%" maxWidth={75} height={RESUME_ROWS} flexDirection="column" flexShrink={0}>
-        <box height={1} flexShrink={0}>
-          <Show when={rows().length > 0}>
-            <text fg={fade(props.context.theme.growth.wood)} attributes={TextAttributes.BOLD}>
-              RESUME
-            </text>
-          </Show>
-        </box>
-        <For each={SLOTS}>
-          {(slot) => {
-            const session = createMemo(() => rows()[slot])
-            const [hovered, setHovered] = createSignal(false)
-            return (
-              <Show when={session()} fallback={<box height={1} flexShrink={0} />}>
-                {(item) => (
-                  <box
-                    height={1}
-                    flexShrink={0}
-                    flexDirection="row"
-                    alignItems="center"
-                    backgroundColor={hovered() ? theme().surfaceHigh : undefined}
-                    onMouseOver={() => setHovered(true)}
-                    onMouseOut={() => setHovered(false)}
-                    onMouseUp={() =>
-                      props.context.ui.router.navigate({ type: "session", sessionID: item().id })
-                    }
-                  >
-                    <text width={ROW_ORDINAL} fg={fade(props.context.theme.growth.leaf)} wrapMode="none">
-                      {slot + 1}
-                    </text>
-                    <text fg={fade(theme().muted)} wrapMode="none" flexShrink={1} minWidth={0}>
-                      {fitTitle(sessionTitle(item()), titleBudget())}
-                    </text>
-                    <box flexGrow={1} />
-                    <text width={ROW_AGE} fg={fade(theme().faint)} textAlign="right" wrapMode="none">
-                      {relativeAge(item().time.updated, now())}
-                    </text>
-                  </box>
-                )}
-              </Show>
-            )
-          }}
-        </For>
+        <Show when={!firstRun()} fallback={<GettingStarted context={props.context} fade={fade} />}>
+          <box height={1} flexShrink={0}>
+            <Show when={rows().length > 0}>
+              <text fg={fade(props.context.theme.growth.wood)} attributes={TextAttributes.BOLD}>
+                RESUME
+              </text>
+            </Show>
+          </box>
+          <For each={SLOTS}>
+            {(slot) => {
+              const session = createMemo(() => rows()[slot])
+              const [hovered, setHovered] = createSignal(false)
+              return (
+                <Show when={session()} fallback={<box height={1} flexShrink={0} />}>
+                  {(item) => (
+                    <box
+                      height={1}
+                      flexShrink={0}
+                      flexDirection="row"
+                      alignItems="center"
+                      backgroundColor={hovered() ? theme().surfaceHigh : undefined}
+                      onMouseOver={() => setHovered(true)}
+                      onMouseOut={() => setHovered(false)}
+                      onMouseUp={() =>
+                        props.context.ui.router.navigate({ type: "session", sessionID: item().id })
+                      }
+                    >
+                      <text width={ROW_ORDINAL} fg={fade(props.context.theme.growth.leaf)} wrapMode="none">
+                        {slot + 1}
+                      </text>
+                      <text fg={fade(theme().muted)} wrapMode="none" flexShrink={1} minWidth={0}>
+                        {fitTitle(sessionTitle(item()), titleBudget())}
+                      </text>
+                      <box flexGrow={1} />
+                      <text width={ROW_AGE} fg={fade(theme().faint)} textAlign="right" wrapMode="none">
+                        {relativeAge(item().time.updated, now())}
+                      </text>
+                    </box>
+                  )}
+                </Show>
+              )
+            }}
+          </For>
+        </Show>
       </box>
     </Show>
+  )
+}
+
+/** The sidebar's getting-started box, compacted to the resume block's rows. */
+function GettingStarted(props: { readonly context: Context; readonly fade: (color: RGBA) => RGBA }) {
+  const theme = () => palette(props.context.theme)
+  return (
+    <>
+      <text height={1} fg={props.fade(props.context.theme.growth.wood)} attributes={TextAttributes.BOLD}>
+        GET STARTED
+      </text>
+      <text height={1} fg={props.fade(theme().muted)} wrapMode="none">
+        Free models are ready: type a task above.
+      </text>
+      <box
+        id="home.getting-started.connect"
+        height={1}
+        flexDirection="row"
+        gap={2}
+        onMouseUp={() => props.context.keymap.dispatch("provider.connect")}
+      >
+        <text fg={props.fade(theme().text)} flexShrink={0}>
+          /connect
+        </text>
+        <text fg={props.fade(theme().muted)} wrapMode="none" flexShrink={1} minWidth={0}>
+          add Claude, GPT, Gemini or 75+ more providers
+        </text>
+      </box>
+    </>
   )
 }
