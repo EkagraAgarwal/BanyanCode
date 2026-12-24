@@ -93,20 +93,20 @@ function durable(sessionID: string): { aggregateID: string; seq: number; version
   return { aggregateID: sessionID, seq: 0, version: 1 }
 }
 
-function executionStarted(id: string, sessionID = "session"): OpenCodeEvent {
+function executionStarted(id: string, sessionID = "session", created = 0): OpenCodeEvent {
   return {
     id,
-    created: 0,
+    created,
     type: "session.execution.started",
     durable: durable(sessionID),
     data: { sessionID },
   }
 }
 
-function executionSucceeded(id: string, sessionID = "session"): OpenCodeEvent {
+function executionSucceeded(id: string, sessionID = "session", created = 0): OpenCodeEvent {
   return {
     id,
-    created: 0,
+    created,
     type: "session.execution.succeeded",
     durable: durable(sessionID),
     data: { sessionID },
@@ -127,25 +127,23 @@ function executionFailed(id: string, sessionID = "session"): OpenCodeEvent {
 }
 
 const formNotification: AttentionNotifyOptions = {
-  title: "Input requested",
-  message: "Input needs response",
+  message: "Needs your answer — Demo session: Input requested",
   notification: { when: "blurred" },
   sound: { name: "question", when: "always" },
 }
 
 const titledFormNotification: AttentionNotifyOptions = {
   ...formNotification,
-  title: "Confirm deployment",
+  message: "Needs your answer — Demo session: Confirm deployment",
 }
 
 const globalFormNotification: AttentionNotifyOptions = {
   ...formNotification,
-  title: "demo-mcp is requesting input",
+  message: "Needs your answer: demo-mcp is requesting input",
 }
 
 const permissionNotification: AttentionNotifyOptions = {
-  title: "Demo session",
-  message: "Permission needs input",
+  message: "Needs permission — Demo session",
   notification: { when: "blurred" },
   sound: { name: "permission", when: "always" },
 }
@@ -269,21 +267,19 @@ describe("internal notifications TUI plugin", () => {
 
     expect(harness.notifications).toEqual([
       {
-        title: "Demo session",
-        message: "Session done",
+        message: "Finished — Demo session",
         notification: { when: "blurred" },
         sound: { name: "done", when: "always" },
       },
       {
-        title: "Demo session",
-        message: "Session done",
+        message: "Finished — Demo session",
         notification: { when: "blurred" },
         sound: { name: "done", when: "always" },
       },
     ])
   })
 
-  test("uses sound-only notifications and subagent_done sound for subagent sessions", async () => {
+  test("notifies for a subagent's question but keeps its done sound-only", async () => {
     const harness = await setup()
 
     harness.emit({
@@ -297,14 +293,12 @@ describe("internal notifications TUI plugin", () => {
 
     expect(harness.notifications).toEqual([
       {
-        title: "Questions",
-        message: "Input needs response",
-        notification: false,
+        message: "Needs your answer — Subagent session: Questions",
+        notification: { when: "blurred" },
         sound: { name: "question", when: "always" },
       },
       {
-        title: "Subagent session",
-        message: "Session done",
+        message: "Finished — Subagent session",
         notification: false,
         sound: { name: "subagent_done", when: "always" },
       },
@@ -329,8 +323,7 @@ describe("internal notifications TUI plugin", () => {
     harness.emit(executionSucceeded("event-6"))
     expect(harness.notifications).toEqual([
       {
-        title: "Demo session",
-        message: "Session done",
+        message: "Finished — Demo session",
         notification: { when: "blurred" },
         sound: { name: "done", when: "always" },
       },
@@ -346,10 +339,58 @@ describe("internal notifications TUI plugin", () => {
 
     expect(harness.notifications).toEqual([
       {
-        title: "Demo session",
-        message: "boom",
+        message: "Failed — Demo session: boom",
         notification: { when: "blurred" },
         sound: { name: "error", when: "always" },
+      },
+    ])
+  })
+
+  test("notifies even with focus when the run took 30 seconds or more", async () => {
+    const harness = await setup()
+
+    harness.emit(executionStarted("short-start", "session", 1_000))
+    harness.emit(executionSucceeded("short-end", "session", 30_999))
+    harness.emit(executionStarted("long-start", "session", 100_000))
+    harness.emit(executionStarted("wake", "session", 120_000))
+    harness.emit(executionSucceeded("long-end", "session", 130_000))
+
+    expect(harness.notifications.map((item) => item.notification)).toEqual([{ when: "blurred" }, { when: "always" }])
+  })
+
+  test("times a subagent's permission request from the start of the top-level run", async () => {
+    const harness = await setup()
+
+    harness.emit(executionStarted("root-start", "session", 1_000))
+    harness.emit(executionStarted("child-start", "subagent", 50_000))
+    harness.emit({ id: "ask", created: 51_000, type: "permission.asked", data: permission("permission-1", "subagent") })
+
+    expect(harness.notifications).toEqual([
+      {
+        message: "Needs permission — Subagent session",
+        notification: { when: "always" },
+        sound: { name: "permission", when: "always" },
+      },
+    ])
+  })
+
+  test("keeps the blurred rule when the user interrupts a long run", async () => {
+    const harness = await setup()
+
+    harness.emit(executionStarted("start", "session", 1_000))
+    harness.emit({
+      id: "stop",
+      created: 90_000,
+      type: "session.execution.interrupted",
+      durable: durable("session"),
+      data: { sessionID: "session", reason: "user" },
+    })
+
+    expect(harness.notifications).toEqual([
+      {
+        message: "Stopped — Demo session",
+        notification: { when: "blurred" },
+        sound: { name: "done", when: "always" },
       },
     ])
   })

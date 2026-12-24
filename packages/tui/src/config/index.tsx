@@ -99,7 +99,9 @@ export const Info = Schema.Struct({
   ).annotate({ description: "Scrolling behavior" }),
   attention: Schema.optional(
     Schema.Struct({
-      notifications: Schema.optional(Schema.Boolean).annotate({ description: "Show system notifications" }),
+      notifications: Schema.optional(Schema.Boolean).annotate({
+        description: "Show terminal notifications when a session finishes, fails or needs input (default true)",
+      }),
       sound: Schema.optional(Schema.Boolean).annotate({ description: "Play attention sounds" }),
       volume: Schema.optional(
         Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1)),
@@ -311,7 +313,7 @@ export function resolve(
     ...input,
     session_layout: input.session_layout ?? "classic",
     attention: {
-      notifications: input.attention?.notifications ?? false,
+      notifications: input.attention?.notifications ?? true,
       sound: input.attention?.sound ?? false,
       volume: input.attention?.volume ?? 0.4,
       sound_pack: input.attention?.sound_pack ?? "opencode.default",
