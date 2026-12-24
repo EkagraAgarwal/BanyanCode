@@ -9,6 +9,7 @@ import { AppProcess } from "@opencode/util/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
+import { HeadTail } from "@opencode/util/head-tail"
 import { Bus } from "./bus.js"
 import { Environment } from "./environment/index.js"
 import { FileRetention } from "./file-retention.js"
@@ -246,17 +247,21 @@ const layer = () =>
           const maxLines = limits?.max_lines ?? ToolOutput.MAX_LINES
           const maxBytes = limits?.max_bytes ?? ToolOutput.MAX_BYTES
           const latest = yield* output(info.id, { cursor: Number.MAX_SAFE_INTEGER })
-          const page = yield* output(info.id, { cursor: Math.max(0, latest.size - maxBytes), limit: maxBytes })
-          const lines = page.output.split("\n")
-          if (page.output.endsWith("\n")) lines.pop()
-          const truncated = latest.size > maxBytes || lines.length > maxLines
-          const text = lines.length > maxLines ? lines.slice(-maxLines).join("\n") : page.output
-          const total = (yield* require(info.id)).newlines + (page.output.endsWith("\n") ? 0 : 1)
-          const shown = Math.min(lines.length, maxLines)
-          const notice = truncated
-            ? `\n\n[showing lines ${total - shown + 1}-${total} of ${total}; full output saved to ${info.file}]`
-            : ""
-          return { output: `${text || "(no output)"}${notice}`, truncated }
+          // Past two pages only the first and last page are read; the middle is omitted anyway.
+          const whole = latest.size <= maxBytes * 2
+          const head = yield* output(info.id, { cursor: 0, limit: whole ? latest.size : maxBytes })
+          const tail = whole ? "" : (yield* output(info.id, { cursor: latest.size - maxBytes, limit: maxBytes })).output
+          const sample = head.output + tail
+          const clipped = HeadTail.clip(sample, {
+            maxLines,
+            maxBytes,
+            note: `full output saved to ${info.file}`,
+            total: {
+              lines: (yield* require(info.id)).newlines + (sample.endsWith("\n") ? 0 : 1),
+              bytes: latest.size,
+            },
+          })
+          return { output: clipped.text || "(no output)", truncated: clipped.truncated }
         }).pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.succeed(undefined)))
         return { info, capture }
       })

@@ -5332,7 +5332,13 @@ describe("SessionRunnerLLM", () => {
       Expected.assistant({}, [
         Expected.failedTool(
           { id: "call-failing" },
-          { error: { message: expect.stringContaining("\nline 2000\n[showing lines 1-2000 of 2400;") } },
+          {
+            error: {
+              message: expect.stringMatching(
+                /^line 1\n[\s\S]*\nline 799\n\[\.\.\. 401 lines \(\d+ bytes\) omitted; full output saved to .+\]\nline 1201\n[\s\S]*\nline 2400/,
+              ),
+            },
+          },
         ),
       ]),
       { type: "assistant", finish: "stop" },

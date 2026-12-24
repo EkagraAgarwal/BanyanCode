@@ -1,6 +1,7 @@
 import { Checkout } from "../checkout.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Tool } from "@opencode/schema/tool"
+import { HeadTail } from "@opencode/util/head-tail"
 import { Effect } from "effect"
 import path from "node:path"
 import { withinProject, type Interface as VerifierInterface } from "./service.js"
@@ -35,8 +36,8 @@ const projectRootOf = (ctx: Context): string => Checkout.root(ctx.location)
 const clampOutput = (raw: string | undefined, limit: number | undefined): string | undefined => {
   const cap = limit ?? DEFAULT_OUTPUT_LIMIT
   if (cap === 0) return undefined
-  const value = raw ?? ""
-  return value.length <= cap ? value : value.slice(0, cap)
+  // The start holds the first error and the end the run's summary, so keep both.
+  return HeadTail.clip(raw ?? "", { maxLines: Number.POSITIVE_INFINITY, maxBytes: cap }).text
 }
 
 const resultFields = (result: VerifierResult, limit: number | undefined) => {

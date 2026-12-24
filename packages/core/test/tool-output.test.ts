@@ -44,32 +44,33 @@ describe("ToolOutput", () => {
           if (typeof outputPath !== "string") return
           expect(yield* fs.readFileString(outputPath)).toBe("one\ntwo\nthree")
           expect(result.content).toEqual([
-            { type: "text", text: "one\ntwo" },
-            { type: "text", text: `[showing lines 1-2 of 3; full output saved to ${outputPath}]` },
+            { type: "text", text: `[... 2 lines (8 bytes) omitted; full output saved to ${outputPath} ...]\nthree` },
           ])
         }),
       { maxLines: 2, maxBytes: 1_000 },
     ),
   )
 
-  it.live("reports lines shown under the byte limit", () =>
-    withStore(
-      (output) =>
-        Effect.gen(function* () {
-          const result = yield* output.truncate({ content: [{ type: "text", text: "one\ntwo" }] })
-          expect(result.content).toEqual([
-            { type: "text", text: "one" },
-            {
-              type: "text",
-              text: expect.stringMatching(/^\[showing lines 1-1 of 2; full output saved to .+\]$/),
-            },
-          ])
-        }),
-      { maxLines: 100, maxBytes: 5 },
+  it.live("keeps the first and last lines of long output within the default limits", () =>
+    withStore((output) =>
+      Effect.gen(function* () {
+        const lines = Array.from({ length: 5_000 }, (_, index) => `line ${index + 1}`)
+        lines[0] = "error: first failure"
+        lines[4_999] = "summary: 1 failed"
+        const result = yield* output.truncate({ content: [{ type: "text", text: lines.join("\n") }] })
+        const text = result.content[0]?.type === "text" ? result.content[0].text : ""
+        expect(result.content).toHaveLength(1)
+        expect(text).toStartWith("error: first failure\nline 2\n")
+        expect(text).toEndWith("\nline 4999\nsummary: 1 failed")
+        expect(text).toContain(` lines (`)
+        expect(text).toContain(`omitted; full output saved to ${result.metadata?.outputPath} ...]\n`)
+        expect(text.split("\n").length).toBeLessThanOrEqual(ToolOutput.MAX_LINES)
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(ToolOutput.MAX_BYTES)
+      }),
     ),
   )
 
-  it.live("preserves mixed content ordering", () =>
+  it.live("keeps file items in place and the clipped text first", () =>
     withStore(
       (output) =>
         Effect.gen(function* () {
@@ -78,10 +79,13 @@ describe("ToolOutput", () => {
             content: [{ type: "text", text: "before" }, file, { type: "text", text: "after\nomitted" }],
           })
           expect(result.content).toEqual([
-            { type: "text", text: "before" },
+            {
+              type: "text",
+              text: expect.stringMatching(
+                /^\[\.\.\. 2 lines \(\d+ bytes\) omitted; full output saved to .+\]\nomitted$/,
+              ),
+            },
             file,
-            { type: "text", text: "after" },
-            { type: "text", text: expect.stringMatching(/^\[showing lines 1-2 of 3; full output saved to /) },
           ])
         }),
       { maxLines: 2, maxBytes: 1_000 },
@@ -119,20 +123,6 @@ describe("ToolOutput", () => {
           })
         }),
       { maxLines: 2, maxBytes: 1_000 },
-    ),
-  )
-
-  it.live("reports a trailing newline omitted by the byte limit", () =>
-    withStore(
-      (output) =>
-        Effect.gen(function* () {
-          const result = yield* output.truncate({ content: [{ type: "text", text: "one\n" }] })
-          expect(result.content).toEqual([
-            { type: "text", text: "one" },
-            { type: "text", text: expect.stringMatching(/^\[showing lines 1-1 of 1; full output saved to /) },
-          ])
-        }),
-      { maxLines: 2, maxBytes: 3 },
     ),
   )
 

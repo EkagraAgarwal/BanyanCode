@@ -3,10 +3,12 @@ import { createRequire } from "node:module"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { BanyanConfig } from "../../src/config/index.js"
 import { Storage } from "../../src/storage/index.js"
 import { handlers } from "../../src/verify/rpc.js"
+import { makeLintTool } from "../../src/verify/tools.js"
 import { make, withinProject } from "../../src/verify/service.js"
 
 /**
@@ -240,6 +242,40 @@ describe("verify service", () => {
       expect(outcome.result.rawOutput).toContain("lint-ok")
       expect(outcome.rows[0]?.kind).toBe("lint")
       expect(outcome.rows[0]?.status).toBe("passed")
+    })
+  })
+
+  test("a long lint run keeps its first error and final summary in rawOutput", async () => {
+    await withProject(async (root) => {
+      await writeFile(
+        join(root, "lint.js"),
+        [
+          'const filler = "x".repeat(12)',
+          'console.log("src/a.ts:1:1 error first-problem")',
+          "for (let line = 2; line < 5000; line++) console.log(`src/a.ts:${line}:1 warning ${filler}`)",
+          'console.log("summary: 1 error, 4998 warnings")',
+        ].join("\n"),
+        "utf8",
+      )
+      const ctx = { permission: { assert: () => Effect.void } } as unknown as Context
+      const outputs = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const lint = makeLintTool(ctx, (yield* openDeps(root)).verifier)
+            const full = yield* lint.execute({ projectRoot: root }, {} as never)
+            const limited = yield* lint.execute({ projectRoot: root, limit: 4_096 }, {} as never)
+            return [full.output?.rawOutput ?? "", limited.output?.rawOutput ?? ""]
+          }),
+        ),
+      )
+
+      expect(outputs.map((output) => Buffer.byteLength(output) <= 4_096)).toEqual([false, true])
+      outputs.forEach((output) => {
+        expect(Buffer.byteLength(output)).toBeLessThanOrEqual(65_536)
+        expect(output).toStartWith("src/a.ts:1:1 error first-problem\n")
+        expect(output.trimEnd()).toEndWith("\nsummary: 1 error, 4998 warnings")
+        expect(output).toMatch(/\n\[\.\.\. \d+ lines \(\d+ bytes\) omitted \.\.\.\]\n/)
+      })
     })
   })
 
