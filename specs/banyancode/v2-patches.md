@@ -58,7 +58,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/src/commands/handlers/run.ts` | hook | prints BanyanCode config warnings before a run; passes `--max-cost` | — |
 | `packages/cli/src/commands/handlers/session/import.ts` | fix | one-line message for a bad import file | — |
 | `packages/cli/src/framework/error.ts` | fix | one-line errors; stacks behind a debug flag | — |
-| `packages/cli/src/framework/runtime.ts` | hook | v1's `completion` command | — |
+| `packages/cli/src/framework/runtime.ts` | hook | v1's `completion` command; parse errors print the error and a `--help` pointer instead of the whole help page, and an unknown flag a subcommand accepts suggests that subcommand | — |
+| `packages/cli/src/framework/spec.ts` | hook | keeps each command's params so an unknown flag can be matched to the subcommand that owns it | — |
 | `packages/cli/test/fixture/standalone-owner.ts` | branding | maps the environment as the CLI entry does | — |
 | `packages/cli/test/standalone.test.ts` | branding | BANYANCODE_ variable name | — |
 | `packages/cli/test/uninstall.test.ts` | hook | covers restored uninstall flags | — |
