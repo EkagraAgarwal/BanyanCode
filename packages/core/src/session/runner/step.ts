@@ -27,6 +27,7 @@ import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
 import { createLLMEventPublisher } from "./publish-llm-event.js"
+import { SessionRunnerRepeat } from "./repeat.js"
 import { SessionRunnerRetry } from "./retry.js"
 
 export type Outcome = Data.TaggedEnum<{
@@ -58,6 +59,8 @@ interface Input {
   readonly recoverContinuation: boolean
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
+  /** The identical calls ending the history, so an unchanged repeat can tell the model so. */
+  readonly repeat?: SessionRunnerRepeat.Streak
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -126,19 +129,25 @@ export const make = Effect.gen(function* () {
             fiber: yield* Effect.uninterruptibleMask((restore) =>
               restore(executeTool(event)).pipe(
                 Effect.flatMap(toolOutput.truncate),
-                Effect.flatMap((outcome) => publisher.toolExecution(event.id, event.name, outcome)),
+                Effect.flatMap((outcome) =>
+                  publisher.toolExecution(
+                    event.id,
+                    event.name,
+                    SessionRunnerRepeat.completed(input.repeat, event, outcome),
+                  ),
+                ),
                 // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
                   toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
                     Effect.flatMap((bounded) =>
                       publisher.failTool(
                         event.id,
-                        {
+                        SessionRunnerRepeat.failed(input.repeat, event, {
                           ...toSessionError(error),
                           message: bounded.content
                             .flatMap((item) => (item.type === "text" ? [item.text] : []))
                             .join("\n"),
-                        },
+                        }),
                         error.metadata,
                       ),
                     ),

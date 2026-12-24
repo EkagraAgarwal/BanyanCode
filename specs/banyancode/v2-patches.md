@@ -421,3 +421,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/src/session/runner/step.ts` | fix | backport: `Completed` carries `emptyStop` | [#73539](https://github.com/anomalyco/opencode/pull/73539) |
 | `packages/core/test/session-runner.test.ts` | fix | backport: empty stop nudge, cap and reset; fixtures that ended with an empty stop now end with text | [#73539](https://github.com/anomalyco/opencode/pull/73539) |
 | `packages/core/test/session-step.test.ts` | fix | backport: `Completed` carries `emptyStop` | [#73539](https://github.com/anomalyco/opencode/pull/73539) |
+| `packages/core/src/session/runner/repeat.ts` | fix | a tool call identical to the previous ones (name and sorted-key input) whose result is also unchanged gets a short note from the 3rd call on; the streak is read from durable history, so user input or any different call resets it | — |
+| `packages/core/src/session/runner/llm.ts` | hook | passes the repeated-call streak from the loaded history to the step | — |
+| `packages/core/src/session/runner/step.ts` | hook | appends the repeated-call note to a local tool's result or error after truncation | — |
+| `packages/core/test/session-runner-repeat.test.ts` | fix | repeated-call note: third repeat, changed result, interleaved call, user input, gateway raw-text repeat, failing call | — |
+| `packages/core/test/session-runner.test.ts` | fix | the third identical echo call carries the note in storage and in the next request | — |
