@@ -232,6 +232,7 @@ async function run(input: {
   renderTool?: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError?: (part: SessionMessageAssistantTool) => Promise<void>
   messages?: (inboxID: string) => SessionMessageInfo[]
+  subagents?: { id: string; parentID: string; updated: number; messages: SessionMessageInfo[] }[]
   wait?: () => Promise<void>
   terminalDelay?: number
 }) {
@@ -270,11 +271,27 @@ async function run(input: {
   spyOn(sdk.session.form, "cancel").mockImplementation((request) => (input.cancel?.(request) ?? ok(undefined)) as never)
   let promptID = "msg_prompt"
   spyOn(sdk.experimental.session, "wait").mockImplementation(() => input.wait?.() ?? wait.promise)
-  spyOn(sdk.message, "list").mockImplementation(() =>
+  spyOn(sdk.message, "list").mockImplementation((request) =>
     ok({
-      data: input.messages?.(promptID) ?? [{ id: promptID, type: "user", text: "hello", time: { created: 1 } }],
+      data:
+        request.sessionID === "ses_1"
+          ? (input.messages?.(promptID) ?? [{ id: promptID, type: "user", text: "hello", time: { created: 1 } }])
+          : (input.subagents?.find((session) => session.id === request.sessionID)?.messages ?? []),
       cursor: {},
     }),
+  )
+  spyOn(sdk.session, "list").mockImplementation(
+    (request) =>
+      ok({
+        data: (input.subagents ?? [])
+          .filter((session) => session.parentID === request?.parentID)
+          .map((session) => ({
+            id: session.id,
+            parentID: session.parentID,
+            time: { created: 0, updated: session.updated },
+          })),
+        cursor: {},
+      }) as never,
   )
   spyOn(sdk.session, "prompt").mockImplementation((request) => {
     const messageID = request.id ?? "msg_prompt"
@@ -476,6 +493,49 @@ describe("runNonInteractivePrompt", () => {
     expect(paid.stdout).not.toContain("Usage")
     expect((await output("default", 0)).stderr).toContain("(88% hit) · $0.00\u001b")
     expect((await output("json", 0.0025)).stderr).not.toContain("Usage")
+  })
+
+  test("adds this run's subagent sessions, children of children too, to the usage summary", async () => {
+    const step = (id: string, created: number, cost: number, input: number, read: number) =>
+      ({
+        id,
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "test-model" },
+        content: [{ type: "text", text: id }],
+        finish: "stop",
+        cost,
+        tokens: { input, output: 10, reasoning: 0, cache: { read, write: 0 } },
+        time: { created, completed: created },
+      }) satisfies SessionMessageInfo
+    const output = (format: "default" | "json") =>
+      capture({
+        format,
+        turn: (messageID) => [prompted(messageID)],
+        wait: () => Promise.resolve(),
+        messages: (messageID) => [
+          step("msg_parent", 2, 0.001, 100, 900),
+          { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+        ],
+        // Newest first. The resumed subagent's step from an earlier run and the untouched old subagent are not counted.
+        subagents: [
+          {
+            id: "ses_child",
+            parentID: "ses_1",
+            updated: 5,
+            messages: [step("msg_c2", 4, 0.002, 200, 0), step("msg_c1", 0, 9, 9_000, 0)],
+          },
+          { id: "ses_grandchild", parentID: "ses_child", updated: 4, messages: [step("msg_g1", 3, 0.0005, 700, 0)] },
+          { id: "ses_old", parentID: "ses_1", updated: 0, messages: [step("msg_o1", 0, 9, 9_000, 0)] },
+        ],
+      })
+
+    const result = await output("default")
+    expect(result.stderr).toContain(
+      "Usage: 1,900 in, 30 out · cache 900 read, 0 write (47% hit) · $0.0035 (incl. 2 subagents)\u001b",
+    )
+    expect(result.stdout).not.toContain("Usage")
+    expect((await output("json")).stderr).not.toContain("Usage")
   })
 
   test("prints no usage summary when the run used no tokens", async () => {

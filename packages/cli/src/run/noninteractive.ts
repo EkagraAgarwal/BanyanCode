@@ -582,7 +582,8 @@ export async function runNonInteractivePrompt(input: Input) {
           : { sessionID: input.sessionID, limit: 200, order: "desc" },
       )
       for (const message of page.data) {
-        if (message.id === messageID) return { found: true, messages: messages.toReversed() }
+        if (message.id === messageID)
+          return { found: true, messages: messages.toReversed(), started: message.time.created }
         messages.push(message)
       }
       cursor = page.cursor.next ?? undefined
@@ -725,7 +726,8 @@ export async function runNonInteractivePrompt(input: Input) {
     return {
       found: projected.found,
       responded: projected.messages.some((message) => message.type === "assistant"),
-      usage: usageSummary(projected.messages),
+      messages: projected.messages,
+      started: projected.started,
     }
   }
 
@@ -834,9 +836,14 @@ export async function runNonInteractivePrompt(input: Input) {
       if (!emit("error", Date.now(), { error })) UI.error(error.message)
     }
     // JSON output already carries tokens and cost in its step_finish events.
-    if (input.format !== "json" && projected.usage) {
+    const subagents =
+      input.format === "json" || projected.started === undefined
+        ? undefined
+        : (await subagentMessages(input.client, input.sessionID, projected.started)).filter((list) => list.length > 0)
+    const usage = subagents && usageSummary([...projected.messages, ...subagents.flat()], subagents.length)
+    if (usage) {
       UI.empty()
-      UI.println(UI.Style.TEXT_DIM + projected.usage + UI.Style.TEXT_NORMAL)
+      UI.println(UI.Style.TEXT_DIM + usage + UI.Style.TEXT_NORMAL)
     }
   } finally {
     process.off("SIGINT", interrupt)
@@ -847,7 +854,7 @@ export async function runNonInteractivePrompt(input: Input) {
 }
 
 /** One line of what this run's steps and compactions used and cost; undefined when they used nothing. */
-function usageSummary(messages: ReadonlyArray<SessionMessageInfo>) {
+function usageSummary(messages: ReadonlyArray<SessionMessageInfo>, subagents: number) {
   const total = messages.reduce(
     (sum, message) => {
       // Assistant steps and finished compactions carry usage; other messages have no `tokens` field.
@@ -871,7 +878,47 @@ function usageSummary(messages: ReadonlyArray<SessionMessageInfo>) {
     currency: "USD",
     maximumFractionDigits: total.cost > 0 && total.cost < 0.01 ? 4 : 2,
   })
-  return `Usage: ${count(total.input)} in, ${count(total.output)} out · cache ${count(total.read)} read, ${count(total.write)} write${hit} · ${cost}`
+  const included = subagents > 0 ? ` (incl. ${subagents} subagent${subagents === 1 ? "" : "s"})` : ""
+  return `Usage: ${count(total.input)} in, ${count(total.output)} out · cache ${count(total.read)} read, ${count(total.write)} write${hit} · ${cost}${included}`
+}
+
+/**
+ * This run's messages in every subagent session below `parentID`, children of children too, one list per
+ * session. A subagent resumed from an earlier run counts only messages created since this run's prompt, so a
+ * continued session never counts earlier runs again.
+ */
+async function subagentMessages(
+  client: OpenCodeClient,
+  parentID: string,
+  since: number,
+  cursor?: string,
+): Promise<SessionMessageInfo[][]> {
+  const page = await client.session.list(cursor ? { cursor, limit: 100 } : { parentID, limit: 100 })
+  // Every new message touches its session, so a session untouched since the prompt has nothing new below it either.
+  const touched = await Promise.all(
+    page.data
+      .filter((child) => child.time.updated >= since)
+      .map(async (child) => [
+        await messagesSince(client, child.id, since),
+        ...(await subagentMessages(client, child.id, since)),
+      ]),
+  )
+  const rest = page.cursor.next ? await subagentMessages(client, parentID, since, page.cursor.next) : []
+  return [...touched.flat(), ...rest]
+}
+
+async function messagesSince(
+  client: OpenCodeClient,
+  sessionID: string,
+  since: number,
+  cursor?: string,
+): Promise<SessionMessageInfo[]> {
+  const page = await client.message.list(
+    cursor ? { sessionID, limit: 200, cursor } : { sessionID, limit: 200, order: "desc" },
+  )
+  const recent = page.data.filter((message) => message.time.created >= since)
+  if (recent.length < page.data.length || !page.cursor.next) return recent
+  return [...recent, ...(await messagesSince(client, sessionID, since, page.cursor.next))]
 }
 
 function sameLocation(left: LocationRef | undefined, right: LocationRef) {

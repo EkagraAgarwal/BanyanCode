@@ -403,7 +403,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/routes/session/dialog-execute.tsx` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.test.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
-| `packages/cli/src/run/noninteractive.ts` | fix | `run` prints "Retrying in Ns (attempt k)" and a `retry` JSON event; a retried step failure no longer decides the error or exit code, the last attempt does; non-JSON `run` ends with one stderr line of the run's tokens, cache hits and cost | — |
+| `packages/cli/src/run/noninteractive.ts` | fix | `run` prints "Retrying in Ns (attempt k)" and a `retry` JSON event; a retried step failure no longer decides the error or exit code, the last attempt does; non-JSON `run` ends with one stderr line of the run's tokens, cache hits and cost, including subagent sessions (children of children too) | — |
 | `packages/cli/test/run/noninteractive.test.ts` | fix | covers a retried step failure and the error after the last retry, and the usage line | — |
 | `packages/core/src/session/projector.ts` | fix | the message adapter returns the latest assistant, completed or not, so a failed step's retry can be cleared | — |
 | `packages/core/test/session-projector.test.ts` | fix | covers clearing a failed step's retry at the continuation step and at interruption | — |
