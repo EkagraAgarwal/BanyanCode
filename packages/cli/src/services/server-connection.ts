@@ -7,11 +7,14 @@ import { Env } from "../env"
 import { ServiceConfig } from "./service-config"
 import { Standalone } from "./standalone"
 import { errorMessage } from "../util/error"
+import { cliName, displayName } from "../brand"
+import { EOL } from "node:os"
 
 export type Args = {
   readonly server?: string
   readonly standalone?: boolean
-  readonly mismatch?: "replace" | "ignore" | "error"
+  // "replace-idle" replaces a stale service only when it has no session running; otherwise it keeps using it and warns.
+  readonly mismatch?: "replace" | "replace-idle" | "error"
   readonly onStart?: EnsureOptions["onStart"]
 }
 
@@ -48,10 +51,9 @@ export const resolve = Effect.fn("cli.server-connection.resolve")(function* (arg
     return { endpoint: yield* Standalone.start() } satisfies Resolved
   }
 
-  const mismatch = args.mismatch ?? "ignore"
-  const options = yield* ServiceConfig.options({ checkVersion: mismatch !== "ignore" })
+  const options = yield* ServiceConfig.options({ checkVersion: true })
   return {
-    endpoint: yield* resolveManaged({ ...options, onStart: args.onStart }, mismatch),
+    endpoint: yield* resolveManaged({ ...options, onStart: args.onStart }, args.mismatch ?? "replace-idle"),
     service: managedService(options),
   } satisfies Resolved
 })
@@ -79,14 +81,48 @@ export const shutdownPersistentPty = Effect.fn("cli.server-connection.shutdown-p
 
 const resolveManaged = Effect.fnUntraced(function* (options: EnsureOptions, mismatch: NonNullable<Args["mismatch"]>) {
   if (mismatch === "replace") return yield* Service.ensure(options)
-  if (mismatch === "ignore") return yield* Service.ensure({ ...options, version: undefined })
 
   const compatible = yield* Service.discover(options)
   if (compatible !== undefined) return compatible
   const existing = yield* Service.discover({ ...options, version: undefined })
-  if (existing !== undefined)
-    return yield* Effect.fail(new Error("Background server version does not match this client"))
-  return yield* Service.ensure(options)
+  if (existing === undefined) return yield* Service.ensure(options)
+  if (mismatch === "error") return yield* Effect.fail(new Error("Background server version does not match this client"))
+
+  const stale = yield* inspect(existing)
+  if (stale.active !== 0) {
+    process.stderr.write(
+      `Warning: the background service is ${displayName} ${stale.version ?? "(unknown version)"}, not ${OPENCODE_VERSION}. ${stale.active === undefined ? "It did not report its sessions" : "It has a session running"}, so this command uses it as it is. Run \`${cliName} service restart\` when it is idle.${EOL}`,
+    )
+    return existing
+  }
+  return yield* Service.ensure({
+    ...options,
+    onStart:
+      options.onStart ??
+      ((reason, previousVersion) => {
+        if (reason === "version-mismatch")
+          process.stderr.write(
+            `Restarting the background service (${previousVersion ?? "unknown version"} -> ${OPENCODE_VERSION})...${EOL}`,
+          )
+      }),
+  })
+})
+
+// Undefined `active` means the service could not say whether a session is running; the caller must not replace it.
+const inspect = Effect.fnUntraced(function* (endpoint: Endpoint) {
+  const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+  const request = { signal: AbortSignal.timeout(5_000) }
+  const [info, active] = yield* Effect.all(
+    [
+      Effect.tryPromise(() => client.server.info(request)).pipe(Effect.option),
+      Effect.tryPromise(() => client.session.active(request)).pipe(Effect.option),
+    ],
+    { concurrency: "unbounded" },
+  )
+  return {
+    version: Option.getOrUndefined(info)?.version,
+    active: Option.map(active, (value) => Object.keys(value).length).pipe(Option.getOrUndefined),
+  }
 })
 
 function connectError(endpoint: Endpoint, cause: unknown) {

@@ -18,9 +18,7 @@ type OpenApi = {
 export default Runtime.handler(
   Commands.commands.api,
   Effect.fn("cli.api")(function* (input) {
-    const server = yield* ServerConnection.resolve({
-      mismatch: "ignore",
-    })
+    const server = yield* ServerConnection.resolve()
     const endpoint = server.endpoint
     const params = Option.getOrElse(input.param, () => ({}))
     const request = yield* resolveRequest(endpoint, input.request, params)

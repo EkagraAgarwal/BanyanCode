@@ -60,6 +60,49 @@ test("resolution groups Effect-native lifecycle operations only for the managed 
   }
 })
 
+for (const [name, active] of [
+  ["has a session running", () => Response.json({ data: { ses_running: { type: "running" } } })],
+  ["cannot report its sessions", () => new Response("Not Found", { status: 404 })],
+] as const) {
+  test(`a stale background service is kept when it ${name}`, async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-stale-service-"))
+    // Stands in for the registered service process, which a replacement would terminate.
+    const owner = Bun.spawn(["sleep", "60"])
+    const health = { version: `${OPENCODE_VERSION}-stale`, pid: owner.pid, urls: [] }
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        if (new URL(request.url).pathname === "/api/session/active") return active()
+        return Response.json(health)
+      },
+    })
+    const registration = path.join(root, "state", ServiceConfig.filename())
+    const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
+
+    try {
+      await fs.mkdir(path.dirname(registration), { recursive: true })
+      const text = JSON.stringify({
+        id: "stale-service-test",
+        version: health.version,
+        url: server.url.toString(),
+        pid: owner.pid,
+      })
+      await fs.writeFile(registration, text)
+      const resolved = await Effect.runPromise(
+        ServerConnection.resolve().pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer), Effect.scoped),
+      )
+
+      expect(resolved.endpoint.url).toBe(server.url.toString())
+      expect(await fs.readFile(registration, "utf8")).toBe(text)
+      expect(owner.exitCode).toBeNull()
+    } finally {
+      owner.kill()
+      await server.stop(true)
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+}
+
 test("service options only require a matching version when requested", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-options-"))
   const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
