@@ -5,7 +5,14 @@ import { register as registerAgents } from "./agents/index.js"
 import { register as registerDelegateLocal } from "./agents/delegate-local.js"
 import { register as registerCache } from "./cache/index.js"
 import { makeServices as makeCodegraphServices, register as registerCodegraph } from "./codegraph/index.js"
-import { BanyanConfig, setConfigUpdatedListener, summarize, updateConfig, type Loaded } from "./config/index.js"
+import {
+  BanyanConfig,
+  modelNotices,
+  setConfigUpdatedListener,
+  summarize,
+  updateConfig,
+  type Loaded,
+} from "./config/index.js"
 import { register as registerContext } from "./context/index.js"
 import { register as registerDebug } from "./debug/index.js"
 import { register as registerGateway } from "./gateway/index.js"
@@ -109,21 +116,38 @@ export default Plugin.define({
       } satisfies Status
     })
 
-    const describeConfig = (loaded: Loaded) => ({
-      config: loaded.config,
-      sources: loaded.sources.map((source) => source.file),
-      unknownKeys: loaded.unknownKeys.map((entry) => ({ file: entry.file, keys: [...entry.keys] })),
-      notices: [...loaded.notices],
-      errors: loaded.errors.map((entry) => ({ file: entry.file, message: entry.message })),
+    // Configured models are checked against the catalog when the config is read, so `run` and the TUI say once
+    // that a model is missing instead of the host falling back to its default without a word.
+    const unavailableModels = Effect.fn("banyancode.unavailableModels")(function* (loaded: Loaded) {
+      if (!loaded.models?.length) return []
+      const available = yield* ctx.model.list()
+      const fallback = yield* ctx.model.default()
+      return modelNotices(
+        loaded.models,
+        available.data.map((model) => `${model.providerID}/${model.id}`),
+        fallback.data && `${fallback.data.providerID}/${fallback.data.id}`,
+      )
+    })
+
+    const describeConfig = Effect.fn("banyancode.describeConfig")(function* (loaded: Loaded) {
+      // A catalog that cannot be read says nothing about the configured models.
+      const models = yield* unavailableModels(loaded).pipe(Effect.orElseSucceed(() => []))
+      return {
+        config: loaded.config,
+        sources: loaded.sources.map((source) => source.file),
+        unknownKeys: loaded.unknownKeys.map((entry) => ({ file: entry.file, keys: [...entry.keys] })),
+        notices: [...loaded.notices, ...models],
+        errors: loaded.errors.map((entry) => ({ file: entry.file, message: entry.message })),
+      }
     })
 
     const rpc = yield* ctx.rpc
       .register(Definition, {
         status: () => status,
-        "config.get": () => config.get().pipe(Effect.map(describeConfig)),
+        "config.get": () => config.get().pipe(Effect.flatMap(describeConfig)),
         "config.update": (input) =>
           handleConfigUpdate(config, { directory: ctx.location.directory, projectRoot }, input).pipe(
-            Effect.map(describeConfig),
+            Effect.flatMap(describeConfig),
           ),
       })
       // ctx.rpc.register has an `unknown` error channel (spike finding).

@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { Result, Schema } from "effect"
 import { parseJsonc } from "./jsonc.js"
-import { unusedSettings, type ConfigNotice } from "./notices.js"
+import { modelSettings, unusedSettings, type ConfigNotice, type ModelSetting } from "./notices.js"
 import {
   AgentKeys,
   DEFAULT_MAX_SUBAGENTS,
@@ -38,6 +38,8 @@ export interface Loaded {
   /** One line per unused setting, saying what to do instead. */
   readonly notices: readonly ConfigNotice[]
   readonly errors: readonly ConfigError[]
+  /** Models the files select, the highest-priority file per setting. Absent from hand-built values. */
+  readonly models?: readonly ModelSetting[]
   /** The file that decided `banyancode_telemetry`; absent when no file sets it. */
   readonly telemetrySource?: string
 }
@@ -169,6 +171,7 @@ export const load = async (input: LoadInput): Promise<Loaded> => {
   const sources: ConfigSource[] = []
   const unknownKeys: UnknownKeys[] = []
   const notices: ConfigNotice[] = []
+  const models: ModelSetting[] = []
   const errors: ConfigError[] = []
 
   // An unreadable file may hold an opt-out, so it counts as one until it can be read.
@@ -199,6 +202,7 @@ export const load = async (input: LoadInput): Promise<Loaded> => {
     const unused = unusedSettings(file, parsed)
     if (unused.length > 0) unknownKeys.push({ file, keys: unused.map((notice) => notice.key) })
     notices.push(...unused)
+    models.push(...modelSettings(file, parsed))
     entries.push({ file, scope, raw: sanitizeEntry(file, parsed, errors) })
     sources.push({ file, scope })
   }
@@ -234,6 +238,8 @@ export const load = async (input: LoadInput): Promise<Loaded> => {
     sources,
     unknownKeys,
     notices,
+    // Later files win, as in the host.
+    models: [...new Map(models.map((setting) => [setting.key, setting])).values()],
     errors,
     ...(telemetry ? { telemetrySource: telemetry.file } : {}),
   }

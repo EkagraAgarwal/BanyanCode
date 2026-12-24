@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { globalConfigDir, load } from "../src/config/loader.js"
+import { modelNotices } from "../src/config/notices.js"
 import { update } from "../src/config/writer.js"
 import { parseJsonc, stripJsonc } from "../src/config/jsonc.js"
 
@@ -158,6 +159,62 @@ describe("banyancode config", () => {
       ])
       expect(loaded.unknownKeys).toEqual([{ file, keys: loaded.notices.map((notice) => notice.key) }])
     })
+  })
+
+  test("configured models are collected per setting, the nearest file winning", async () => {
+    await withTemp(async (directory) => {
+      const globalDir = join(directory, "global")
+      const project = join(directory, "project")
+      await mkdir(globalDir, { recursive: true })
+      await mkdir(project, { recursive: true })
+      const globalFile = join(globalDir, "banyancode.json")
+      const projectFile = join(project, "banyancode.json")
+      await writeFile(
+        globalFile,
+        JSON.stringify({ model: "opencode/global", agent: { plan: { model: "opencode/plan-model#high" } } }),
+      )
+      await writeFile(
+        projectFile,
+        JSON.stringify({
+          model: { providerID: "azure-cognitive-services", model: "gpt-x" },
+          agents: { review: { model: "opencode/review-model" }, other: { steps: 3 } },
+          agent: { build: { model: "not a model ref" } },
+        }),
+      )
+
+      const loaded = await load({ directory: project, projectRoot: project, globalDir })
+      expect(loaded.models).toEqual([
+        { file: projectFile, key: "model", model: "azure/gpt-x" },
+        { file: globalFile, key: "agent.plan.model", model: "opencode/plan-model" },
+        { file: projectFile, key: "agents.review.model", model: "opencode/review-model" },
+      ])
+    })
+  })
+
+  test("only unavailable models are reported, with the model used instead", () => {
+    const settings = [
+      { file: "/p/banyancode.json", key: "model", model: "opencode/deepseek-v4.1-flash-fre" },
+      { file: "/p/banyancode.json", key: "agent.build.model", model: "acme/nothing-like-it" },
+      { file: "/p/banyancode.json", key: "agent.plan.model", model: "opencode/big-pickle" },
+    ]
+    const available = ["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free"]
+
+    expect(modelNotices(settings, available, "opencode/big-pickle")).toEqual([
+      {
+        file: "/p/banyancode.json",
+        key: "model",
+        message:
+          'is "opencode/deepseek-v4.1-flash-fre", which is not available (unknown model, or its provider is not connected). BanyanCode uses opencode/big-pickle instead. Did you mean "opencode/deepseek-v4.1-flash-free"?',
+      },
+      {
+        file: "/p/banyancode.json",
+        key: "agent.build.model",
+        message:
+          'is "acme/nothing-like-it", which is not available (unknown model, or its provider is not connected). BanyanCode uses opencode/big-pickle instead. Run `banyancode models` to list the available models.',
+      },
+    ])
+    expect(modelNotices(settings.slice(2), available, "opencode/big-pickle")).toEqual([])
+    expect(modelNotices(settings.slice(1, 2), [], undefined)[0]?.message).toContain("No other model is available.")
   })
 
   test("telemetry off in any file wins, and a value that cannot be read counts as off", async () => {
