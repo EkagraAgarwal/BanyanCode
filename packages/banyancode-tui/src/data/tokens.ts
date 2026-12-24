@@ -134,6 +134,16 @@ export function categorizeTokens(messages: ReadonlyArray<SessionMessageInfo>): T
   }
 }
 
+/** Share of prompt tokens the provider served from its cache; undefined before any prompt. */
+export function cacheHitPercent(tokens: {
+  readonly input: number
+  readonly cache: { readonly read: number; readonly write: number }
+}) {
+  const prompt = tokens.input + tokens.cache.read + tokens.cache.write
+  if (prompt === 0) return
+  return Math.round((tokens.cache.read / prompt) * 100)
+}
+
 /** Largest-remainder allocation so the bar spends exactly the used column count. */
 export function allocateBarWidths(
   segments: ReadonlyArray<{ readonly tokens: number }>,

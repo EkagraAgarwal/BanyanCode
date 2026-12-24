@@ -117,6 +117,37 @@ test("context breakdown renders the v1 legend with tokens and percent", async ()
   }
 })
 
+test("context breakdown shows sub-cent spend and the session's cache hit share", async () => {
+  const frame = async (cost: number) => {
+    const root = session({
+      id: "ses_tokens",
+      cost,
+      tokens: { input: 12_500, output: 65, reasoning: 0, cache: { read: 11_900, write: 0 } },
+    })
+    const app = await mount(
+      () => (
+        <box width={40}>
+          <ContextBreakdownPanel
+            context={context({ sessions: [root], messages: { ses_tokens: messages }, models: [model] })}
+            sessionID="ses_tokens"
+          />
+        </box>
+      ),
+      { width: 40, height: 20 },
+    )
+    try {
+      return app.captureCharFrame()
+    } finally {
+      app.renderer.destroy()
+    }
+  }
+
+  expect(await frame(0.003828)).toContain("$0.0038 spent · 49% cache hit")
+  const free = await frame(0)
+  expect(free).toContain("49% cache hit")
+  expect(free).not.toContain("spent")
+})
+
 test("context breakdown stays hidden until a turn has token data", async () => {
   const root = session({ id: "ses_empty", title: "empty" })
   const app = await mount(
@@ -219,10 +250,7 @@ function systemPanel(width: number) {
   return mount(
     () => (
       <box width={width}>
-        <SystemPanel
-          context={{ ...context(), theme: barTheme }}
-          system={systemLive({ status: systemStatus })}
-        />
+        <SystemPanel context={{ ...context(), theme: barTheme }} system={systemLive({ status: systemStatus })} />
       </box>
     ),
     { width, height: 20 },
