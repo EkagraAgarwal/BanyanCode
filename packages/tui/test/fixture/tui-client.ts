@@ -177,7 +177,8 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     // The BanyanCode modified-files panel reads the session diff.
     if (/^\/api\/session\/[^/]+\/diff$/.test(url.pathname)) return json([])
     // The BanyanCode TUI plugin treats an unknown RPC as a feature that isn't available.
-    if (url.pathname.startsWith("/api/rpc/banyancode.")) {
+    // That covers its config read at startup (`banyancode/config.get`).
+    if (url.pathname.startsWith("/api/rpc/banyancode.") || url.pathname.startsWith("/api/rpc/banyancode/")) {
       return json({ _tag: "RpcNotFoundError", type: "rpc.method_not_found", message: "not available" }, { status: 404 })
     }
     throw new Error(`unexpected request: ${url.pathname}`)
