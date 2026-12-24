@@ -580,6 +580,60 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("clears the retry of a failed step when the continuation step starts or the execution ends", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const failed = (assistantMessageID: SessionMessage.ID, attempt: number) =>
+        Effect.gen(function* () {
+          yield* bus.publish(SessionEvent.Step.Started, {
+            sessionID,
+            assistantMessageID,
+            agent: build,
+            model,
+            started: 0,
+          })
+          yield* bus.publish(SessionEvent.Step.Failed, {
+            sessionID,
+            assistantMessageID,
+            error: { type: "provider.transport", message: "Connection lost" },
+          })
+          yield* bus.publish(SessionEvent.RetryScheduled, {
+            sessionID,
+            assistantMessageID,
+            attempt,
+            at: 2_000,
+            error: { type: "provider.transport", message: "Connection lost" },
+          })
+        })
+      const retries = () =>
+        db
+          .select()
+          .from(SessionMessageTable)
+          .where(eq(SessionMessageTable.session_id, sessionID))
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(
+            Effect.orDie,
+            Effect.map((rows) =>
+              rows.map((row) => {
+                const message = Schema.decodeUnknownSync(SessionMessage.Info)({ ...row.data, id: row.id, type: row.type })
+                return message.type === "assistant" ? message.retry?.attempt : undefined
+              }),
+            ),
+          )
+
+      yield* failed(SessionMessage.ID.make("msg_partial_first"), 2)
+      expect(yield* retries()).toEqual([2])
+
+      yield* failed(SessionMessage.ID.make("msg_partial_second"), 3)
+      expect(yield* retries()).toEqual([undefined, 3])
+
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+      expect(yield* retries()).toEqual([undefined, undefined])
+    }),
+  )
+
   it.effect("does not infer restart continuation from lifecycle history", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()

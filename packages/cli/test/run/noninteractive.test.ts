@@ -86,6 +86,22 @@ function stepFailed(message: string): V2Event {
   }
 }
 
+function retryScheduled(error: string): V2Event {
+  return {
+    id: "evt_retry_scheduled",
+    created: 2,
+    type: "session.retry.scheduled",
+    durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+    data: {
+      sessionID: "ses_1",
+      assistantMessageID: "msg_assistant",
+      attempt: 2,
+      at: 2_002,
+      error: { type: "provider.transport", message: error },
+    },
+  }
+}
+
 function executionFailed(message: string): V2Event {
   return {
     id: "evt_execution_failed",
@@ -495,6 +511,64 @@ describe("runNonInteractivePrompt", () => {
       expect.anything(),
     )
     expect(process.exitCode).toBe(1)
+  })
+
+  test("a step failure that is retried does not decide the outcome", async () => {
+    const output = await capture({
+      turn: (messageID) => [
+        prompted(messageID),
+        stepStarted(),
+        stepFailed("Connection lost"),
+        retryScheduled("Connection lost"),
+        settled(),
+      ],
+      messages: (messageID) => [
+        {
+          id: "msg_assistant",
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "test-model" },
+          content: [{ type: "text", text: "partial" }],
+          error: { type: "provider.transport", message: "Connection lost" },
+          time: { created: 2, completed: 3 },
+        },
+        { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+      ],
+    })
+
+    expect(output.stderr).toContain("Error: \u001b[0mConnection lost")
+    expect(output.stderr).toContain("Retrying\u001b[0m in 2s (attempt 2)\n")
+    expect(output.stderr.match(/Connection lost/g)).toHaveLength(1)
+    expect(output.exitCode).toBe(0)
+  })
+
+  test("reports the failure after the last retry", async () => {
+    const output = await capture({
+      format: "json",
+      turn: (messageID) => [
+        prompted(messageID),
+        stepStarted(),
+        retryScheduled("Timed out waiting for response headers"),
+        executionFailed("Connection lost"),
+      ],
+    })
+
+    expect(
+      output.stdout
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((line) => line.type !== "step_start"),
+    ).toEqual([
+      expect.objectContaining({
+        type: "retry",
+        attempt: 2,
+        at: 2_002,
+        error: { type: "provider.transport", message: "Timed out waiting for response headers" },
+      }),
+      expect.objectContaining({ type: "error", error: { type: "provider.transport", message: "Connection lost" } }),
+    ])
+    expect(output.exitCode).toBe(1)
   })
 
   test("V1 JSON output flushes step_start before an unrelated step failure", async () => {

@@ -99,6 +99,9 @@ export async function runNonInteractivePrompt(input: Input) {
   let finalizing = false
   let admission: AbortController | undefined
   let pendingStep: { timestamp: number; part: Record<string, unknown>; label: string } | undefined
+  // A step failure followed by a retry is not the run's outcome: the last attempt decides the error and exit code.
+  let failedStep: string | undefined
+  const retried = new Set<string>()
 
   const emit = (type: string, timestamp: number, data: Record<string, unknown>) => {
     if (input.format !== "json") return false
@@ -520,8 +523,27 @@ export async function runNonInteractivePrompt(input: Input) {
         if (interrupted || permissionRejected || formCancelled) continue
         flushStep()
         emittedError = true
+        failedStep = event.data.assistantMessageID
         process.exitCode = 1
         if (!emit("error", time, { error: event.data.error })) UI.error(event.data.error.message)
+        continue
+      }
+      if (event.type === "session.retry.scheduled") {
+        const reported = failedStep === event.data.assistantMessageID
+        retried.add(event.data.assistantMessageID)
+        failedStep = undefined
+        if (reported) {
+          emittedError = false
+          process.exitCode = 0
+        }
+        const retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
+        if (input.compatibility !== "v1" && emit("retry", time, retry)) continue
+        if (input.format === "json") continue
+        const seconds = Math.max(0, Math.ceil((event.data.at - time) / 1_000))
+        UI.println(
+          UI.Style.TEXT_WARNING_BOLD + "Retrying" + UI.Style.TEXT_NORMAL,
+          `in ${seconds}s (attempt ${event.data.attempt})${reported ? "" : `: ${event.data.error.message}`}`,
+        )
         continue
       }
       if (event.type === "session.execution.failed") {
@@ -694,7 +716,7 @@ export async function runNonInteractivePrompt(input: Input) {
 
       // A declined tool call ends its step with an interrupted-step error that is
       // only a consequence of our own rejection; it was already reported above.
-      if (message.error && !emittedError && !permissionRejected && !formCancelled) {
+      if (message.error && !retried.has(message.id) && !emittedError && !permissionRejected && !formCancelled) {
         emittedError = true
         process.exitCode = 1
         if (!emit("error", timestamp, { error: message.error })) UI.error(message.error.message)
