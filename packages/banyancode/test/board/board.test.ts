@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import path from "node:path"
 import { Board } from "../../src/board/board.js"
@@ -169,5 +169,15 @@ describe("notes", () => {
     expect(read).toHaveLength(12)
     expect(read[0]?.text).toBe("note 3 second line")
     expect(read.at(-1)?.text).toBe("note 14 second line")
+  })
+
+  test("the notes file is cut back to the newest lines once it grows large", () => {
+    const dir = path.join(temp, "notes-cap")
+    // 800 notes of about 450 bytes each pass the 256 KiB cap more than once.
+    Array.from({ length: 800 }, (_, index) => Board.post(dir, { at: index, by: "a", text: `${index} ${"x".repeat(380)}` }))
+    const file = path.join(dir, "notes.jsonl")
+    expect(statSync(file).size).toBeLessThanOrEqual(256 * 1024)
+    expect(Board.notes(dir).at(-1)?.text.startsWith("799 ")).toBe(true)
+    expect(readdirSync(dir)).toEqual(["notes.jsonl"])
   })
 })

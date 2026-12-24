@@ -23,6 +23,9 @@ export const TTL_MS = 3 * 60_000
 /** MCP clients edit through their own tools; only their board calls refresh them. */
 export const MCP_TTL_MS = 30 * 60_000
 const NOTE_LIMIT = 12
+/** notes.jsonl is cut back to the newest NOTES_KEPT lines once it grows past this. */
+const NOTES_MAX_BYTES = 256 * 1024
+const NOTES_KEPT = 200
 const MAX_CLAIMS = 200
 
 export interface Claim {
@@ -122,8 +125,14 @@ export function notes(dir: string, limit = NOTE_LIMIT): Note[] {
 
 export function post(dir: string, note: Note) {
   mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, "notes.jsonl")
   // One short line per append: O_APPEND keeps concurrent writers from interleaving.
-  appendFileSync(path.join(dir, "notes.jsonl"), JSON.stringify(clean(note)) + "\n")
+  appendFileSync(file, JSON.stringify(clean(note)) + "\n")
+  if (statSync(file).size <= NOTES_MAX_BYTES) return
+  // Keep the newest notes. A note appended by another agent during this rewrite can be lost; the board is advisory.
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, (readText(file) ?? "").split("\n").slice(-NOTES_KEPT).join("\n") + "\n")
+  renameSync(temp, file)
 }
 
 /** Builds or refreshes an agent's entry, adding `paths` (worktree-relative) to its claims. */

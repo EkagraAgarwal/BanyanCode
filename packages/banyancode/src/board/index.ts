@@ -116,9 +116,11 @@ export const register = (ctx: Context, deps: { readonly config: { readonly get: 
     // Board text costs tokens on every call, so the prompt says nothing while this agent is alone.
     yield* ctx.session
       .hook("context", (event) =>
-        Effect.sync(() => {
-          const self = roots.get(event.sessionID)
-          const others = Board.read(where.dir).filter((entry) => self === undefined || entry.id !== id(self.id))
+        Effect.gen(function* () {
+          // A subagent's first request comes before its first tool call, so resolve its root here
+          // instead of relying on the cache, or its own session tree would count as another agent.
+          const self = yield* rootOf(event.sessionID)
+          const others = Board.read(where.dir).filter((entry) => entry.id !== id(self.id))
           if (others.length === 0) return
           event.system.push({
             type: "text",

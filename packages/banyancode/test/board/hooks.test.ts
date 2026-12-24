@@ -132,6 +132,10 @@ describe("board hooks", () => {
     await host.edit("ses_root", "src/a.ts")
     await Effect.runPromise(host.hooks.context!(alone))
     expect(alone.system).toEqual([])
+    // A subagent's first request comes before any call of its own: its parent's entry is not another agent.
+    const child: ContextEvent = { sessionID: "ses_child", system: [] }
+    await Effect.runPromise(host.hooks.context!(child))
+    expect(child.system).toEqual([])
     otherAgent(host.dir, [])
     const shared: ContextEvent = { sessionID: "ses_root", system: [] }
     await Effect.runPromise(host.hooks.context!(shared))
