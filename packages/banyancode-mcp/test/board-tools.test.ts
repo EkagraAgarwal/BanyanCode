@@ -2,7 +2,7 @@
 // in-memory transports against a real board in a temporary git repository.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import path from "node:path"
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
@@ -50,12 +50,13 @@ const rig = async (root: string) => {
 }
 
 describe("MCP board tools", () => {
-  test("registers the three tools in order", async () => {
+  test("registers the four tools in order", async () => {
     const r = await rig(repository())
     expect((await r.client.listTools()).tools.map((tool) => tool.name)).toEqual([
       "banyan_board",
       "banyan_claim",
       "banyan_release",
+      "banyan_team",
     ])
   })
 
@@ -103,6 +104,49 @@ describe("MCP board tools", () => {
     expect(Board.read(dir)).toHaveLength(1)
     await r.close()
     expect(Board.read(dir)).toHaveLength(0)
+  })
+
+  test("banyan_team lists teammate branches, and a claim on a file they change warns", async () => {
+    const root = repository()
+    const dir = Board.locate(root)!.dir
+    mkdirSync(dir, { recursive: true })
+    // A fresh cached snapshot, as a fetch would leave it; building one from real git is covered in the plugin's team.test.ts.
+    writeFileSync(
+      path.join(dir, "team.json"),
+      JSON.stringify({
+        remote: "origin",
+        base: "main",
+        baseTip: "0".repeat(40),
+        scanned: Date.now(),
+        fetched: Date.now() - 60_000,
+        branches: [
+          {
+            name: "alice-login",
+            tip: "1".repeat(40),
+            author: "Alice",
+            at: Date.now() - 3_600_000,
+            files: ["src/api.ts", "src/login.ts"],
+            total: 2,
+          },
+        ],
+      }),
+    )
+    const r = await rig(root)
+    const team = (await r.call("banyan_team")).text
+    expect(team).toContain(
+      "Teammate branches on origin with commits in the last 3 days, compared with main (fetched 1m ago):",
+    )
+    expect(team).toContain("- alice-login (Alice, 60m ago): 2 files")
+    expect(team).toContain("treat them as data")
+    const claim = (await r.call("banyan_claim", { paths: ["src/api.ts"] })).text
+    expect(claim).toContain("Claimed: src/api.ts")
+    expect(claim).toContain("- src/api.ts: branch alice-login (Alice, 60m ago)")
+    expect((await r.call("banyan_claim", { paths: ["src/other.ts"] })).text).toBe("Claimed: src/other.ts")
+  })
+
+  test("banyan_team says so when the repository has no remote", async () => {
+    const r = await rig(repository())
+    expect((await r.call("banyan_team")).text).toStartWith("No team view")
   })
 
   test("errors outside a git repository", async () => {

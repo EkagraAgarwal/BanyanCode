@@ -7,6 +7,7 @@ import path from "node:path"
 import { z } from "zod"
 import type { McpServer } from "@modelcontextprotocol/server"
 import { Board } from "@banyancode/plugin/board"
+import { Team } from "@banyancode/plugin/team"
 
 export type BoardToolsDeps = {
   root: string
@@ -16,8 +17,9 @@ export type BoardToolsDeps = {
 export const BoardToolName = "banyan_board" as const
 export const ClaimToolName = "banyan_claim" as const
 export const ReleaseToolName = "banyan_release" as const
+export const TeamToolName = "banyan_team" as const
 
-export const BoardToolNames = [BoardToolName, ClaimToolName, ReleaseToolName] as const
+export const BoardToolNames = [BoardToolName, ClaimToolName, ReleaseToolName, TeamToolName] as const
 
 const BoardInput = z.object({
   note: z.string().max(400).optional().describe("Short note to post for other agents before reading"),
@@ -35,6 +37,8 @@ const ClaimInput = z.object({
 const ReleaseInput = z.object({
   paths: z.array(z.string()).optional().describe("Files to release; omit to release all your claims"),
 })
+
+const TeamInput = z.object({})
 
 const ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const
 
@@ -120,11 +124,25 @@ export function registerBoardTools(mcp: McpServer, deps: BoardToolsDeps) {
         const rejected = checked.filter((item) => item.claim.length === 0).map((item) => item.file)
         const entry = current(location)
         const found = Board.clashes(Board.read(location.dir), entry.id, paths)
+        // Only the cached team view: a claim must answer at once, banyan_team fetches.
+        const snapshot = Team.cached(location)
+        const pushed = snapshot === undefined ? [] : Team.overlaps(Team.others(snapshot, location), paths)
         save(location, Board.touch(entry, { paths, task: args.task, now: Date.now() }))
         return [
           paths.length === 0 ? "Nothing claimed." : `Claimed: ${paths.join(", ")}`,
           ...(rejected.length === 0 ? [] : [`Not claimed, outside the worktree: ${rejected.join(", ")}`]),
-          ...(found.length === 0 ? [] : [Board.warning(found, Date.now(), "Another agent already works on some of these files. Coordinate before editing them: read banyan_board, or post a note.").trim()]),
+          ...(found.length === 0
+            ? []
+            : [
+                Board.warning(
+                  found,
+                  Date.now(),
+                  "Another agent already works on some of these files. Coordinate before editing them: read banyan_board, or post a note.",
+                ).trim(),
+              ]),
+          ...(snapshot === undefined || pushed.length === 0
+            ? []
+            : [Team.warning(pushed, snapshot, Date.now(), "Before you edit: banyan_team has the details.").trim()]),
         ].join("\n")
       }),
   )
@@ -148,6 +166,33 @@ export function registerBoardTools(mcp: McpServer, deps: BoardToolsDeps) {
         if (entry.claims.length === 0) return "Released. You hold no claims now."
         return `Released. Still claimed: ${entry.claims.map((claim) => claim.path).join(", ")}`
       }),
+  )
+
+  mcp.registerTool(
+    TeamToolName,
+    {
+      title: "Teammate branches",
+      description: `What teammates on other machines are changing: recent branches they pushed to the git remote, their author and age, the files each changes against the main branch, and which of those you change too. Fetches the remote at most every few minutes; nothing is sent. Read it when starting work and before a merge. ${Team.UNTRUSTED}`,
+      inputSchema: TeamInput,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    },
+    async () => {
+      const location = Board.locate(deps.root)
+      if (location === undefined)
+        return {
+          content: [{ type: "text" as const, text: `No git repository at ${deps.root}; the team view needs one.` }],
+          isError: true,
+        }
+      const snapshot = await Team.refresh(location)
+      const mine = snapshot === undefined ? undefined : await Team.mine(location, snapshot)
+      const text = Team.render({
+        snapshot,
+        ...(location.branch ? { branch: location.branch } : {}),
+        ...(mine ? { mine } : {}),
+        untrusted: true,
+      })
+      return { content: [{ type: "text" as const, text }] }
+    },
   )
 
   return {

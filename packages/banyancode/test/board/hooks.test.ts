@@ -33,7 +33,10 @@ async function start(name: string, config: Record<string, unknown> = {}) {
   const repo = path.join(temp, name)
   mkdirSync(path.join(repo, ".git"), { recursive: true })
   writeFileSync(path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
-  const hooks: { after?: (event: AfterEvent) => Effect.Effect<void>; context?: (event: ContextEvent) => Effect.Effect<void> } = {}
+  const hooks: {
+    after?: (event: AfterEvent) => Effect.Effect<void>
+    context?: (event: ContextEvent) => Effect.Effect<void>
+  } = {}
   const tools: Tool.Info[] = []
   const info = (id: string) => ({ ...sessions[id], cost: 0, tokens: {}, time: { created: 0, updated: 0 } })
   const ctx = {
@@ -126,6 +129,47 @@ describe("board hooks", () => {
     await host.stop()
   })
 
+  test("editing a file a teammate's pushed branch changes warns once, and only while that is on", async () => {
+    const teammate = (dir: string) => {
+      mkdirSync(dir, { recursive: true })
+      // The cached snapshot is what an edit reads; producing it from real git is covered in team.test.ts.
+      writeFileSync(
+        path.join(dir, "team.json"),
+        JSON.stringify({
+          remote: "origin",
+          base: "main",
+          baseTip: "0".repeat(40),
+          scanned: Date.now(),
+          branches: [
+            {
+              name: "alice-login",
+              tip: "1".repeat(40),
+              author: "Alice",
+              at: Date.now() - 20 * 60_000,
+              files: ["src/api.ts"],
+              total: 1,
+            },
+            // This worktree's own branch is never a teammate.
+            { name: "main", tip: "2".repeat(40), author: "Me", at: Date.now(), files: ["src/b.ts"], total: 1 },
+          ],
+        }),
+      )
+    }
+    const host = await start("team")
+    teammate(host.dir)
+    const first = await host.edit("ses_root", "src/api.ts")
+    expect(first.startsWith("Edited.")).toBe(true)
+    expect(first).toContain("<team-warning>")
+    expect(first).toContain("- src/api.ts: branch alice-login (Alice, 20m ago)")
+    expect(await host.edit("ses_root", "src/api.ts")).toBe("Edited.")
+    expect(await host.edit("ses_root", "src/b.ts")).toBe("Edited.")
+    await host.stop()
+    const off = await start("team-off", { banyancode_team: false })
+    teammate(off.dir)
+    expect(await off.edit("ses_root", "src/api.ts")).toBe("Edited.")
+    await off.stop()
+  })
+
   test("the prompt gains one line only while another agent is active", async () => {
     const host = await start("prompt")
     const alone: ContextEvent = { sessionID: "ses_root", system: [] }
@@ -149,7 +193,10 @@ describe("board hooks", () => {
     otherAgent(host.dir, ["api.ts"])
     const tool = host.tools.find((item) => item.name === "board")!
     const result = await Effect.runPromise(
-      tool.execute({ note: "decided: API returns {user, token}" }, { sessionID: "ses_root", agent: "build" } as never) as Effect.Effect<Tool.Result>,
+      tool.execute({ note: "decided: API returns {user, token}" }, {
+        sessionID: "ses_root",
+        agent: "build",
+      } as never) as Effect.Effect<Tool.Result>,
     )
     expect(String(result.content)).toContain("claude-code via MCP")
     expect(String(result.content)).toContain("BanyanCode build (session s_root): decided: API returns {user, token}")

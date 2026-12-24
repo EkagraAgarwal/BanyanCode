@@ -14,6 +14,7 @@ describe("banyancode CLI subcommands (v1 parity section 8a)", () => {
       "tools",
       "telemetry",
       "db",
+      "team",
     ]) {
       expect(result.stdout).toContain(command)
     }

@@ -225,9 +225,11 @@ function claimed(entry: Entry) {
   return `editing ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`
 }
 
-function ago(ms: number) {
+export function ago(ms: number) {
   if (ms < 60_000) return `${Math.max(0, Math.round(ms / 1000))}s ago`
-  return `${Math.round(ms / 60_000)}m ago`
+  if (ms < 2 * 3_600_000) return `${Math.round(ms / 60_000)}m ago`
+  if (ms < 2 * 86_400_000) return `${Math.round(ms / 3_600_000)}h ago`
+  return `${Math.round(ms / 86_400_000)}d ago`
 }
 
 function clock(at: number) {
@@ -288,7 +290,7 @@ function clean(note: Note): Note {
 }
 
 /** Collapses control characters and newlines so board text cannot fake structure in a prompt. */
-function line(value: unknown, max: number) {
+export function line(value: unknown, max: number) {
   if (typeof value !== "string") return ""
   // eslint-disable-next-line no-control-regex
   const flat = value.replace(/[\u0000-\u001f\u007f<>]+/g, " ").replace(/\s+/g, " ").trim()

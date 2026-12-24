@@ -41,7 +41,7 @@ export const SERVER_INSTRUCTIONS = [
   "A worker's \"done\" is a claim. banyan_task_result returns a short receipt: summary, changed files, worktree. Run the check (banyan_verify, with directory set to that worktree), and open detail=report, diff or transcript only for risky changes or when something does not add up. done_with_failures true means a tool failure was never resolved or an approval was refused.",
   "For a question about the code, use a code tool instead of a task: banyan_code_find for definitions and callers, banyan_repo for how parts connect, tests and excerpts, banyan_change_check for what an edit affects. They read an index: an empty caller list is a hint, not proof, so grep before deleting.",
   "banyan_task_cancel stops one task, banyan_kill stops all.",
-  "When several agents share the repo, read banyan_board at the start, banyan_claim files before editing them, and post decisions with its note.",
+  "When several agents share the repo, read banyan_board at the start, banyan_claim files before editing them, and post decisions with its note. banyan_team shows what teammates on other machines change on their pushed branches.",
 ].join("\n")
 
 export type BootstrapDeps = {

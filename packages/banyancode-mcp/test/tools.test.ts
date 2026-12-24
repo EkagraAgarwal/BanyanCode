@@ -87,6 +87,7 @@ describe("MCP task tools", () => {
         "banyan_models",
         "banyan_release",
         "banyan_repo",
+        "banyan_team",
         "banyan_verify",
         "banyan_task_cancel",
         "banyan_task_list",
