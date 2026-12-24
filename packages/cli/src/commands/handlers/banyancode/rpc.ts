@@ -272,10 +272,22 @@ export const ConfigGetOutput = Schema.Struct({
 
 export type ConfigGetOutput = typeof ConfigGetOutput.Type
 
-export const ConfigRpc = Rpc.define({
+export const ToolList = Schema.Struct({
+  tools: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      description: Schema.String,
+      namespace: optionalString,
+      source: Schema.optional(Schema.Literal("mcp")),
+    }),
+  ),
+})
+
+export const BanyanRpc = Rpc.define({
   id: "banyancode",
   methods: {
     "config.get": { input: std(Schema.Struct({})), output: std(ConfigGetOutput) },
+    tools: { input: std(Schema.Struct({})), output: std(ToolList) },
   },
   events: {},
 })

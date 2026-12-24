@@ -14,7 +14,7 @@ import { cliName } from "../../../brand"
 import { ServerConnection } from "../../../services/server-connection"
 import { ServiceConfig } from "../../../services/service-config"
 import { Server } from "../../commands"
-import { ConfigRpc } from "./rpc"
+import { BanyanRpc } from "./rpc"
 
 export type Connection = {
   readonly client: ReturnType<typeof OpenCode.make>
@@ -59,7 +59,7 @@ export const here = () => ({ location: { directory: process.cwd() } })
 export const warnConfig = (client: Connection["client"]) =>
   Effect.gen(function* () {
     const loaded = yield* Effect.tryPromise({
-      try: () => client.rpc(ConfigRpc)["config.get"]({}, here()),
+      try: () => client.rpc(BanyanRpc)["config.get"]({}, here()),
       catch: (cause) => cause,
     }).pipe(Effect.orElseSucceed(() => undefined))
     if (loaded === undefined) return
