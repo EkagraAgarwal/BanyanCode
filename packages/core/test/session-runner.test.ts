@@ -1220,6 +1220,35 @@ describe("SessionRunnerLLM", () => {
     expect(idles).toEqual([2])
   })
 
+  scenario("tells the model when it repeats an identical call with an unchanged result", function* (s) {
+    yield* s.llm.push(
+      TestLLM.toolCall("call-repeat-1", "echo", { text: "same" }),
+      TestLLM.toolCall("call-repeat-2", "echo", { text: "same" }),
+      TestLLM.toolCall("call-repeat-3", "echo", { text: "same" }),
+      TestLLM.text("Done", "text-after-repeats"),
+    )
+
+    yield* s.runPrompt("Echo")
+
+    const outputs = new Map(
+      (yield* s.messages).flatMap((message) =>
+        message.type === "assistant"
+          ? message.content.flatMap((item) =>
+              item.type === "tool" && item.state.status === "completed" ? [[item.id, item.state.content] as const] : [],
+            )
+          : [],
+      ),
+    )
+    expect(s.executions).toEqual(["same", "same", "same"])
+    expect(outputs.get("call-repeat-1")).toEqual([{ type: "text", text: "same" }])
+    expect(outputs.get("call-repeat-2")).toEqual([{ type: "text", text: "same" }])
+    expect(outputs.get("call-repeat-3")).toEqual([
+      { type: "text", text: expect.stringMatching(/^same\n\n\[Repeated call: .* 3 times in a row/) },
+    ])
+    // The model sees the note in the tool result it continues from.
+    expect(JSON.stringify(s.requests[3]?.messages.at(-1))).toContain("[Repeated call:")
+  })
+
   scenario("passes background work of the session and its descendants to the idle hook", function* (s) {
     const jobs = yield* Job.Service
     const hooks = yield* PluginHooks.Service
@@ -1623,7 +1652,10 @@ describe("SessionRunnerLLM", () => {
         }),
       )
       yield* s.admit("Echo before moving")
-      yield* s.llm.push(TestLLM.toolCall("call-move", "echo", { text: "moving" }), TestLLM.text("Done", "text-after-move"))
+      yield* s.llm.push(
+        TestLLM.toolCall("call-move", "echo", { text: "moving" }),
+        TestLLM.text("Done", "text-after-move"),
+      )
       const tools = yield* s.blockTools()
       const run = yield* s.resume.pipe(Effect.forkChild)
       yield* tools.started
@@ -6069,7 +6101,10 @@ describe("SessionRunnerLLM", () => {
     // the window instead of rejecting it.
     s.currentModel = recoveryModel
     yield* s.llm.push(
-      TestLLM.complete({ reason: { normalized: "length" }, usage: { inputTokens: 199_994, nonCachedInputTokens: 199_994, outputTokens: 0 } }),
+      TestLLM.complete({
+        reason: { normalized: "length" },
+        usage: { inputTokens: 199_994, nonCachedInputTokens: 199_994, outputTokens: 0 },
+      }),
       TestLLM.text("## Objective\n- summary", "summary"),
       TestLLM.text("Done", "done"),
     )

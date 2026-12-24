@@ -27,6 +27,7 @@ import { Snapshot } from "../../snapshot.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { llmClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
+import { SessionRunnerRepeat } from "./repeat.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -184,7 +185,9 @@ const layer = Layer.effect(
                 // The Session would go idle; a plugin may admit input to keep this execution working.
                 yield* restore(
                   SessionBackground.outstanding(jobs, store, sessionID).pipe(
-                    Effect.flatMap((background) => hooks.trigger("session", "experimental.idle", { sessionID, background })),
+                    Effect.flatMap((background) =>
+                      hooks.trigger("session", "experimental.idle", { sessionID, background }),
+                    ),
                   ),
                 )
                 if (!(yield* SessionInbox.has(db, sessionID, "input"))) return DrainResult.Complete()
@@ -308,7 +311,9 @@ const layer = Layer.effect(
                   ...transcript.messages,
                   Message.user(
                     [
-                      partial ? "The step limit has been reached. Report work completed and any remaining work." : undefined,
+                      partial
+                        ? "The step limit has been reached. Report work completed and any remaining work."
+                        : undefined,
                       feedback ? `The last structured result was invalid: ${feedback}. Correct it now.` : undefined,
                       `Return the final result with the ${structured.definition.name} tool. Do not call other tools.`,
                     ]
@@ -345,6 +350,7 @@ const layer = Layer.effect(
           assistantMessageID,
           agent: loaded.agent.id,
           model: loaded.model,
+          repeat: SessionRunnerRepeat.streak(loaded.messages),
           prepared: {
             ...prepared,
             // Like generateObject, the synthetic result tool is a normal tool: it is advertised from
@@ -447,11 +453,13 @@ const layer = Layer.effect(
             return "done" as const
           }),
           Retry: (outcome) =>
-            retry.wait({
-              decision: outcome.decision,
-              error: outcome.error,
-              assistantMessageID,
-            }).pipe(Effect.as("retry" as const)),
+            retry
+              .wait({
+                decision: outcome.decision,
+                error: outcome.error,
+                assistantMessageID,
+              })
+              .pipe(Effect.as("retry" as const)),
           Continue: Effect.fnUntraced(function* (outcome) {
             yield* retry.wait({
               decision: outcome.decision,
