@@ -1,4 +1,6 @@
 import { Config } from "@opencode/schema/config"
+import { ConfigModel } from "@opencode/schema/config/model"
+import { Option, Schema } from "effect"
 import { AgentKeys, InfoKeys } from "./schema.js"
 
 /** One setting in a config file that nothing reads, and what the user can do instead. */
@@ -80,6 +82,60 @@ export const unusedSettings = (file: string, raw: Record<string, unknown>) => {
   )
   return [...topLevel, ...agents, ...modelLists].map((entry): ConfigNotice => ({ file, ...entry }))
 }
+
+/** A model a config file selects, as `provider/model`. */
+export interface ModelSetting {
+  readonly file: string
+  readonly key: string
+  readonly model: string
+}
+
+// v1 provider names the host still reads and renames (`ConfigMigrateV1.providerID` in core); keep in step.
+const RENAMED_PROVIDERS: Readonly<Record<string, string>> = {
+  "azure-cognitive-services": "azure",
+  "google-vertex-anthropic": "google-vertex",
+}
+
+/** The default model and per-agent models one config file selects. Values the host cannot read are skipped. */
+export const modelSettings = (file: string, raw: Record<string, unknown>) =>
+  [
+    { key: "model", value: raw.model },
+    ...["agent", "agents"].flatMap((section) =>
+      Object.entries(isRecord(raw[section]) ? raw[section] : {}).map(([name, value]) => ({
+        key: `${section}.${name}.model`,
+        value: isRecord(value) ? value.model : undefined,
+      })),
+    ),
+  ].flatMap((entry): ModelSetting[] => {
+    const selection = Schema.decodeUnknownOption(ConfigModel.Selection)(entry.value)
+    if (Option.isNone(selection)) return []
+    const provider = RENAMED_PROVIDERS[selection.value.providerID] ?? selection.value.providerID
+    return [{ file, key: entry.key, model: `${provider}/${selection.value.model}` }]
+  })
+
+/**
+ * Configured models that are not available. The host then quietly runs its default model instead, which changes
+ * cost and where code is sent, so each one is named with the model used in its place.
+ */
+export const modelNotices = (
+  settings: readonly ModelSetting[],
+  available: readonly string[],
+  fallback: string | undefined,
+) =>
+  settings
+    .filter((setting) => !available.includes(setting.model))
+    .map((setting): ConfigNotice => {
+      const suggestion = closest(setting.model, available)
+      return {
+        file: setting.file,
+        key: setting.key,
+        message: [
+          `is "${setting.model}", which is not available (unknown model, or its provider is not connected).`,
+          fallback ? `BanyanCode uses ${fallback} instead.` : "No other model is available.",
+          suggestion ? `Did you mean "${suggestion}"?` : "Run `banyancode models` to list the available models.",
+        ].join(" "),
+      }
+    })
 
 const unknown = (key: string, known: readonly string[]) => {
   const suggestion = closest(key, known)
