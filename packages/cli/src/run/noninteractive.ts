@@ -36,6 +36,8 @@ type Input = {
   thinking: boolean
   format: "default" | "json"
   auto: boolean
+  /** Interrupt the run once this run's spend, subagents included, reaches this many dollars. */
+  maxCost?: number
   /** True when the client is attached to a shared server rather than an exclusive in-process one. */
   attached: boolean
   compatibility?: "v1"
@@ -94,6 +96,8 @@ export async function runNonInteractivePrompt(input: Input) {
   let permissionRejected = false
   let formCancelled = false
   let interrupted = false
+  let capped = false
+  let unpriced = false
   let v1InvalidOutput = false
   let prePromotionError: { message: string; [key: string]: unknown } | undefined
   let finalizing = false
@@ -238,6 +242,16 @@ export async function runNonInteractivePrompt(input: Input) {
       ) {
         await cancelForm(event.data.form)
         continue
+      }
+      if (
+        event.type === "session.step.ended" &&
+        input.maxCost !== undefined &&
+        promoted &&
+        !finalizing &&
+        !interrupted &&
+        (event.data.sessionID === input.sessionID || (await ownsSession(event.data.sessionID)))
+      ) {
+        await checkCap(input.maxCost, event.data)
       }
       if (!("sessionID" in event.data) || event.data.sessionID !== input.sessionID) continue
       const time = toMillis("created" in event ? event.created : undefined)
@@ -572,6 +586,40 @@ export async function runNonInteractivePrompt(input: Input) {
     }
   }
 
+  // Steps report their cost only when they end, so a run can overshoot the cap by the step that crosses it.
+  const checkCap = async (
+    cap: number,
+    step: {
+      sessionID: string
+      assistantMessageID: string
+      cost: number
+      tokens: { input: number; output: number }
+    },
+  ) => {
+    if (!unpriced && step.cost === 0 && step.tokens.input + step.tokens.output > 0) {
+      unpriced = true
+      UI.println(
+        UI.Style.TEXT_WARNING_BOLD + "!",
+        UI.Style.TEXT_NORMAL + "--max-cost cannot be enforced: the model reports no price",
+      )
+    }
+    const projected = await projectedMessages()
+    const usage = await runUsage(input.client, input.sessionID, projected)
+    if (!usage || usage.total.cost < cap) return
+    // The runner only continues after a step that called tools, so a main-session step without tool calls is the
+    // final answer. Interrupting after it would stop nothing; the end-of-run warning covers that case.
+    const ended = projected.messages.find((message) => message.id === step.assistantMessageID)
+    if (
+      step.sessionID === input.sessionID &&
+      ended?.type === "assistant" &&
+      ended.content.every((item) => item.type !== "tool")
+    )
+      return
+    capped = true
+    interrupted = true
+    await input.client.session.interrupt({ sessionID: input.sessionID }).catch(() => {})
+  }
+
   const projectedMessages = async () => {
     const messages: SessionMessageInfo[] = []
     let cursor: string | undefined
@@ -715,9 +763,16 @@ export async function runNonInteractivePrompt(input: Input) {
         })
       }
 
-      // A declined tool call ends its step with an interrupted-step error that is
-      // only a consequence of our own rejection; it was already reported above.
-      if (message.error && !retried.has(message.id) && !emittedError && !permissionRejected && !formCancelled) {
+      // A declined tool call or the spending cap ends its step with an interrupted-step error that is
+      // only a consequence of our own rejection or stop; it is reported elsewhere.
+      if (
+        message.error &&
+        !retried.has(message.id) &&
+        !emittedError &&
+        !permissionRejected &&
+        !formCancelled &&
+        !capped
+      ) {
         emittedError = true
         process.exitCode = 1
         if (!emit("error", timestamp, { error: message.error })) UI.error(message.error.message)
@@ -835,15 +890,39 @@ export async function runNonInteractivePrompt(input: Input) {
       process.exitCode = 1
       if (!emit("error", Date.now(), { error })) UI.error(error.message)
     }
-    // JSON output already carries tokens and cost in its step_finish events.
-    const subagents =
-      input.format === "json" || projected.started === undefined
+    const usage =
+      input.format === "json" && input.maxCost === undefined
         ? undefined
-        : (await subagentMessages(input.client, input.sessionID, projected.started)).filter((list) => list.length > 0)
-    const usage = subagents && usageSummary([...projected.messages, ...subagents.flat()], subagents.length)
-    if (usage) {
+        : await runUsage(input.client, input.sessionID, projected)
+    if (capped && usage && input.maxCost !== undefined) {
+      const message = `spending cap of ${formatCost(input.maxCost)} reached (${formatCost(usage.total.cost)} spent)`
+      process.exitCode = 1
+      if (!emit("error", Date.now(), { error: { type: "spending_cap", message: `Stopped: ${message}` } })) {
+        UI.empty()
+        UI.println(UI.Style.TEXT_WARNING_BOLD + "Stopped:", UI.Style.TEXT_NORMAL + message)
+      }
+    }
+    // The last step usually ends after the live stream stops. A run that finished on its own succeeded,
+    // so crossing the cap on that step is only worth a warning.
+    if (
+      !capped &&
+      input.format !== "json" &&
+      input.maxCost !== undefined &&
+      usage &&
+      usage.total.cost >= input.maxCost
+    ) {
       UI.empty()
-      UI.println(UI.Style.TEXT_DIM + usage + UI.Style.TEXT_NORMAL)
+      UI.println(
+        UI.Style.TEXT_WARNING_BOLD + "!",
+        UI.Style.TEXT_NORMAL +
+          `Spent ${formatCost(usage.total.cost)}, over the ${formatCost(input.maxCost)} spending cap`,
+      )
+    }
+    // JSON output already carries tokens and cost in its step_finish events.
+    const summary = input.format === "json" ? undefined : usage && usageSummary(usage.total, usage.subagents)
+    if (summary) {
+      UI.empty()
+      UI.println(UI.Style.TEXT_DIM + summary + UI.Style.TEXT_NORMAL)
     }
   } finally {
     process.off("SIGINT", interrupt)
@@ -853,9 +932,18 @@ export async function runNonInteractivePrompt(input: Input) {
   }
 }
 
-/** One line of what this run's steps and compactions used and cost; undefined when they used nothing. */
-function usageSummary(messages: ReadonlyArray<SessionMessageInfo>, subagents: number) {
-  const total = messages.reduce(
+/**
+ * What this run's steps and compactions used and cost in the session and every subagent below it;
+ * undefined until the run's prompt is found.
+ */
+async function runUsage(
+  client: OpenCodeClient,
+  sessionID: string,
+  projected: { messages: ReadonlyArray<SessionMessageInfo>; started?: number },
+) {
+  if (projected.started === undefined) return
+  const subagents = (await subagentMessages(client, sessionID, projected.started)).filter((list) => list.length > 0)
+  const total = [...projected.messages, ...subagents.flat()].reduce(
     (sum, message) => {
       // Assistant steps and finished compactions carry usage; other messages have no `tokens` field.
       if (!("tokens" in message) || !message.tokens) return sum
@@ -869,17 +957,28 @@ function usageSummary(messages: ReadonlyArray<SessionMessageInfo>, subagents: nu
     },
     { input: 0, output: 0, read: 0, write: 0, cost: 0 },
   )
+  return { total, subagents: subagents.length }
+}
+
+/** One line of what the run used and cost; undefined when it used nothing. */
+function usageSummary(
+  total: { input: number; output: number; read: number; write: number; cost: number },
+  subagents: number,
+) {
   if (total.input + total.output === 0 && total.cost === 0) return
   const count = (value: number) => value.toLocaleString("en-US")
   const hit = total.input > 0 ? ` (${Math.round((total.read / total.input) * 100)}% hit)` : ""
-  // Cheap models cost fractions of a cent per run, so keep up to four decimals below one cent.
-  const cost = total.cost.toLocaleString("en-US", {
+  const included = subagents > 0 ? ` (incl. ${subagents} subagent${subagents === 1 ? "" : "s"})` : ""
+  return `Usage: ${count(total.input)} in, ${count(total.output)} out · cache ${count(total.read)} read, ${count(total.write)} write${hit} · ${formatCost(total.cost)}${included}`
+}
+
+// Cheap models cost fractions of a cent per run, so keep up to four decimals below one cent.
+function formatCost(value: number) {
+  return value.toLocaleString("en-US", {
     style: "currency",
     currency: "USD",
-    maximumFractionDigits: total.cost > 0 && total.cost < 0.01 ? 4 : 2,
+    maximumFractionDigits: value > 0 && value < 0.01 ? 4 : 2,
   })
-  const included = subagents > 0 ? ` (incl. ${subagents} subagent${subagents === 1 ? "" : "s"})` : ""
-  return `Usage: ${count(total.input)} in, ${count(total.output)} out · cache ${count(total.read)} read, ${count(total.write)} write${hit} · ${cost}${included}`
 }
 
 /**

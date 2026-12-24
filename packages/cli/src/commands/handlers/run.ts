@@ -30,6 +30,7 @@ export default Runtime.handler(Commands.commands.run, (input) =>
         title: Option.getOrUndefined(input.title),
         thinking: input.thinking,
         auto: input.auto || input.yolo || input.dangerouslySkipPermissions,
+        maxCost: Option.getOrUndefined(input.maxCost),
       }),
     )
   }),
