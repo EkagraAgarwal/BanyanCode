@@ -80,7 +80,65 @@ export const unusedSettings = (file: string, raw: Record<string, unknown>) => {
         .map((key) => ({ key: `${section}.${id}.${key}`, message: modelList(id) })),
     ),
   )
-  return [...topLevel, ...agents, ...modelLists].map((entry): ConfigNotice => ({ file, ...entry }))
+  // The host drops unknown keys in a model's price without a word, so that part of the spend is not counted.
+  const costs = ["provider", "providers"].flatMap((section) =>
+    Object.entries(isRecord(raw[section]) ? raw[section] : {}).flatMap(([id, provider]) =>
+      Object.entries(isRecord(provider) && isRecord(provider.models) ? provider.models : {}).flatMap(([model, value]) =>
+        unknownCostKeys(
+          `${section}.${id}.models.${model}.cost`,
+          isRecord(value) ? value.cost : undefined,
+          section === "provider" ? V1_COST : COST,
+        ),
+      ),
+    ),
+  )
+  return [...topLevel, ...agents, ...modelLists, ...costs].map((entry): ConfigNotice => ({ file, ...entry }))
+}
+
+interface CostShape {
+  readonly keys: readonly string[]
+  readonly nested: Readonly<Record<string, CostShape>>
+  // Keys from the other config format, with the key this format uses instead.
+  readonly moved: Readonly<Record<string, readonly string[]>>
+}
+
+// `providers.*.models.*.cost` (`ConfigProvider` in schema); a list of these prices context tiers.
+const COST: CostShape = {
+  keys: ["tier", "input", "output", "cache"],
+  nested: {
+    tier: { keys: ["type", "size"], nested: {}, moved: {} },
+    cache: { keys: ["read", "write"], nested: {}, moved: {} },
+  },
+  moved: { cache_read: ["cache.read"], cache_write: ["cache.write"] },
+}
+
+// v1 `provider.*.models.*.cost` (`ConfigProviderV1` in core), which the host converts; keep in step.
+const V1_PRICE: CostShape = {
+  keys: ["input", "output", "cache_read", "cache_write"],
+  nested: {},
+  moved: { cache: ["cache_read", "cache_write"] },
+}
+const V1_COST: CostShape = {
+  ...V1_PRICE,
+  keys: [...V1_PRICE.keys, "context_over_200k"],
+  nested: { context_over_200k: V1_PRICE },
+}
+
+const unknownCostKeys = (path: string, cost: unknown, shape: CostShape): { key: string; message: string }[] => {
+  if (Array.isArray(cost)) return cost.flatMap((tier, index) => unknownCostKeys(`${path}[${index}]`, tier, shape))
+  return Object.entries(isRecord(cost) ? cost : {}).flatMap(([key, value]) => {
+    if (shape.nested[key]) return unknownCostKeys(`${path}.${key}`, value, shape.nested[key])
+    if (shape.keys.includes(key)) return []
+    const suggestion = (shape.moved[key] ?? [closest(key, shape.keys)].filter((entry) => entry !== undefined))
+      .map((entry) => `"${entry}"`)
+      .join(" and ")
+    return [
+      {
+        key: `${path}.${key}`,
+        message: `is not a known cost setting and is ignored, so spend is counted without it.${suggestion ? ` Did you mean ${suggestion}?` : ""}`,
+      },
+    ]
+  })
 }
 
 /** A model a config file selects, as `provider/model`. */
