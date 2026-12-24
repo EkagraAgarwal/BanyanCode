@@ -61,6 +61,8 @@ const INPUT_FAILURES = {
 export interface StepRecord {
   /** The model produced visible output this attempt, which bars transparent retries and overflow recovery. */
   readonly outputStarted: boolean
+  /** The model produced non-whitespace text or at least one tool call in this step; reasoning alone does not count. */
+  readonly visibleOutput: boolean
   readonly providerFailed: boolean
   /** The step's recorded assistant failure, if any. */
   readonly failure?: SessionError.Error
@@ -117,6 +119,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   let stepStarted = false
   let providerFailed = false
   let outputStarted = false
+  let visibleText = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -451,9 +454,11 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         })
         return
       case "text-delta":
+        if (event.text.trim() !== "") visibleText = true
         yield* text.append(event.id, event.text, native(event.providerMetadata))
         return
       case "text-end":
+        if (event.text !== undefined && event.text.trim() !== "") visibleText = true
         yield* text.end(event.id, native(event.providerMetadata), event.text)
         return
       case "reasoning-start":
@@ -664,6 +669,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     /** Immutable snapshot of everything recorded for this step so far. */
     record: (): StepRecord => ({
       outputStarted,
+      visibleOutput: visibleText || tools.size > 0,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,
