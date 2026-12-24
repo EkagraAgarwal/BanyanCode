@@ -14,6 +14,7 @@ const ESSENTIALS = [
   { command: "session.list", label: "Sessions" },
   { command: "tabs.next", label: "Next view: chat, sessions, agents, config" },
   { command: "input.newline", label: "New line in the prompt" },
+  { command: "prompt.history.search", label: "Search earlier prompts" },
   { command: "session.interrupt", label: "Stop the agent" },
 ]
 

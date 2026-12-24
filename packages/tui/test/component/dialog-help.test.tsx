@@ -19,6 +19,7 @@ function Commands() {
       { id: "model.list", title: "Switch model", run: () => {} },
       { id: "session.new", title: "New session", run: () => {} },
       { id: "input.newline", title: "New line", run: () => {} },
+      { id: "prompt.history.search", title: "Search prompt history", run: () => {} },
     ],
   }))
   return null
@@ -55,6 +56,7 @@ for (const width of [60, 120]) {
       expect(frame).toMatch(/f2\s+Switch model/)
       expect(frame).toMatch(/ctrl\+x n\s+New session/)
       expect(frame).toMatch(/shift\+enter\s+New line in the prompt/)
+      expect(frame).toMatch(/ctrl\+x h\s+Search earlier prompts/)
       // Not registered here, so there is no key to show.
       expect(frame).not.toContain("Next view")
       expect(frame).not.toContain("Stop the agent")
