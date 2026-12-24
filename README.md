@@ -271,7 +271,7 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 
 | Key | Default | Purpose |
 |---|---:|---|
-| `banyancode_lsp` | `false` | Enable built-in language servers. |
+| `banyancode_lsp` | on, no downloads | Report errors after each edit from language servers already installed (on PATH or in the project). `true` also lets built-ins download missing servers; `false` turns it off. |
 | `banyancode_max_subagents` | `5` | Cap concurrent subagents (1–20). |
 | `banyancode_yolo_mode` | `false` | Auto-approve all permissions (including dangerous). |
 | `banyancode_disable_websearch` | `false` | Turn off the free DuckDuckGo web search. |

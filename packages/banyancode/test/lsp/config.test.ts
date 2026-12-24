@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { Path } from "@opencode/util/global"
 import { resolveConfig, resolveFlags, readHostLsp, coerceSetting } from "../../src/lsp/config.js"
 import { stop } from "../../src/lsp/process.js"
 import { cleanup, fixtureCommand, tempDir, write } from "./harness.js"
@@ -22,7 +25,52 @@ describe("lsp config", () => {
     expect(builtinIds(config.servers)).not.toContain("pyright")
   })
 
+  test("unset everywhere enables the built-ins without downloads", () => {
+    const config = resolveConfig({})
+    expect(config.enabled).toBe(true)
+    expect(builtinIds(config.servers)).toContain("typescript")
+    expect(config.flags.disableLspDownload).toBe(true)
+    expect(resolveConfig({ banyan: true }).flags.disableLspDownload).toBe(false)
+    expect(resolveConfig({ host: {} }).flags.disableLspDownload).toBe(false)
+  })
+
+  test("by default typescript uses an installed language server and never installs one", async () => {
+    const directory = await tempDir("no-download")
+    const typescriptDir = join(directory, "node_modules", "typescript")
+    await mkdir(join(typescriptDir, "lib"), { recursive: true })
+    await write(join(typescriptDir, "package.json"), '{ "name": "typescript" }')
+    await write(join(typescriptDir, "lib", "tsserver.js"), "")
+    const config = resolveConfig({})
+    const saved = process.env.PATH
+    // An install attempt would also fail to find npm; the cache folder it creates first gives it away.
+    process.env.PATH = join(directory, "no-bin")
+    try {
+      const spawnIn = () => config.servers.typescript!.spawn(directory, { directory, worktree: directory }, config.flags)
+      expect(await spawnIn()).toBeUndefined()
+      expect(existsSync(join(Path.cache, "lsp", "lsp-packages", "typescript-language-server"))).toBe(false)
+
+      const local = join(directory, "node_modules", ".bin", "typescript-language-server")
+      await mkdir(join(directory, "node_modules", ".bin"))
+      await writeFile(local, "#!/bin/sh\nread line\n", { mode: 0o755 })
+      const handle = await spawnIn()
+      try {
+        expect(handle?.process.spawnargs).toContain(local)
+      } finally {
+        if (handle) await stop(handle.process)
+      }
+    } finally {
+      process.env.PATH = saved
+      await cleanup(directory)
+    }
+  })
+
+  test("host lsp=false disables the runtime when banyancode_lsp is unset", () => {
+    expect(resolveConfig({ host: false }).enabled).toBe(false)
+    expect(resolveConfig({ host: false, banyan: true }).enabled).toBe(true)
+  })
+
   test("banyancode_lsp=false disables the runtime", () => {
+    expect(resolveConfig({ banyan: false }).enabled).toBe(false)
     const config = resolveConfig({ host: true, banyan: false })
     expect(config.enabled).toBe(false)
     expect(config.servers).toEqual({})

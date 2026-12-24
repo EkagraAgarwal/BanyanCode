@@ -101,10 +101,14 @@ export const Typescript: Info = {
     ["deno.json", "deno.jsonc"],
   ),
   extensions: [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"],
-  async spawn(root, ctx) {
+  async spawn(root, ctx, flags) {
     const tsserver = moduleResolve("typescript/lib/tsserver.js", ctx.directory)
     if (!tsserver) return
-    const binary = await npmWhich("typescript-language-server")
+    const installed =
+      which("typescript-language-server", { PATH: path.join(root, "node_modules", ".bin") }) ??
+      which("typescript-language-server")
+    if (!installed && flags.disableLspDownload) return
+    const binary = installed ?? (await npmWhich("typescript-language-server"))
     if (!binary) return
     return {
       process: spawn([binary, "--stdio"], { cwd: root, env: process.env }),
@@ -242,14 +246,14 @@ export const Biome: Info = {
     ".gql",
     ".html",
   ],
-  async spawn(root) {
+  async spawn(root, _ctx, flags) {
     const localBin = path.join(root, "node_modules", ".bin", "biome")
     let binary: string | undefined
     if (await exists(localBin)) binary = localBin
     if (!binary) binary = which("biome")
     if (!binary) {
       const resolved = moduleResolve("biome", root)
-      if (!resolved) return
+      if (!resolved || flags.disableLspDownload) return
       binary = await npmWhich("biome")
       if (!binary) return
     }
