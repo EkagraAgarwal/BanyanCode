@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Cause, Effect, Schema, type Scope } from "effect"
 import { register as registerAgents } from "./agents/index.js"
+import { register as registerBoard } from "./board/index.js"
 import { register as registerDelegateLocal } from "./agents/delegate-local.js"
 import { register as registerCache } from "./cache/index.js"
 import { makeServices as makeCodegraphServices, register as registerCodegraph } from "./codegraph/index.js"
@@ -237,6 +238,7 @@ export default Plugin.define({
     yield* isolated("verify", registerVerify(ctx, { ...deps, codegraph: port }))
     yield* isolated("debug", registerDebug(ctx))
     yield* isolated("look", registerLook(ctx))
+    yield* isolated("board", registerBoard(ctx, { config }))
     yield* isolated("agents", registerAgents(ctx, { config }))
     // Observation masking runs on the `context` draft only; stored history keeps
     // every tool result. Independent of the system-prompt hooks, so order is free.

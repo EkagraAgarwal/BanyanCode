@@ -123,7 +123,7 @@ Options:
   --allow-yolo         permit the yolo autonomy profile (stored config cannot)
   --permission <p>     reject | edits | yolo (overrides stored permission)
   --max-tasks <n>      max concurrent delegated tasks (default 4; a number or "unlimited")
-  --tools <groups>     comma-separated tool groups (default: all; "task", "code")
+  --tools <groups>     comma-separated tool groups (default: all; "task", "code", "board")
   --http               Streamable HTTP instead of stdio
   --port <n>           HTTP port (default: ephemeral)
   --hostname <host>    HTTP bind (default 127.0.0.1; non-loopback needs --token)

@@ -8,6 +8,7 @@ import type { PendingAsk, TaskEngine } from "./engine"
 import { registerTaskTools, TaskToolNames } from "./tools-task"
 import { registerCodeTools } from "./tools-code"
 import { registerVerifyTool } from "./tools-verify"
+import { registerBoardTools } from "./tools-board"
 import type { RpcCaller } from "./rpc"
 import { registerResources } from "./resources"
 
@@ -40,6 +41,7 @@ export const SERVER_INSTRUCTIONS = [
   "A worker's \"done\" is a claim. banyan_task_result returns a short receipt: summary, changed files, worktree. Run the check (banyan_verify, with directory set to that worktree), and open detail=report, diff or transcript only for risky changes or when something does not add up. done_with_failures true means a tool failure was never resolved or an approval was refused.",
   "For a question about the code, use a code tool instead of a task: banyan_code_find for definitions and callers, banyan_repo for how parts connect, tests and excerpts, banyan_change_check for what an edit affects. They read an index: an empty caller list is a hint, not proof, so grep before deleting.",
   "banyan_task_cancel stops one task, banyan_kill stops all.",
+  "When several agents share the repo, read banyan_board at the start, banyan_claim files before editing them, and post decisions with its note.",
 ].join("\n")
 
 export type BootstrapDeps = {
@@ -155,6 +157,10 @@ export function createMcpServer(deps: BootstrapDeps): McpBootstrap {
     })
   }
 
+  const board = isToolGroupEnabled(deps.toolGroups, "board")
+    ? registerBoardTools(mcp, { root: deps.root, clientName })
+    : undefined
+
   const resources = registerResources(mcp, { engine: deps.engine, root: deps.root }, supportsSubscribe)
   let taskCount = deps.engine.list().length
   const unsubscribe =
@@ -173,6 +179,8 @@ export function createMcpServer(deps: BootstrapDeps): McpBootstrap {
     mcp,
     close: async () => {
       unsubscribe()
+      // Stateless HTTP closes a server per request; its claims must outlive the request (TTL or process exit ends them).
+      if (deps.watchTransitions !== false) board?.close()
       await mcp.close().catch(() => undefined)
     },
   }
@@ -181,5 +189,6 @@ export function createMcpServer(deps: BootstrapDeps): McpBootstrap {
 export { TaskToolNames }
 export { CodeToolNames } from "./tools-code"
 export { VerifyToolName } from "./tools-verify"
+export { BoardToolNames } from "./tools-board"
 
 export * as McpServerBootstrap from "./server"

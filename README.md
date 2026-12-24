@@ -156,6 +156,7 @@ Every subagent draws from the same toolbelt, organized by job, called only when 
 | `mesh_status` | Snapshot of which subagents are active, idle or disconnected |
 | `subagent_message` | Send request/inform/answer/poll/steer/checkpoint/plan/kill to peers |
 | `shared_memory` | Key-value store shared by the lead agent and its subagents within a session |
+| `board` | Shared board of every coding agent in this git repo on this machine: who is active, which files each edits, short notes |
 
 **Web & Research**
 
@@ -275,6 +276,7 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_max_subagents` | `5` | Cap concurrent subagents (1–20). |
 | `banyancode_yolo_mode` | `false` | Auto-approve all permissions (including dangerous). |
 | `banyancode_disable_websearch` | `false` | Turn off the free DuckDuckGo web search. |
+| `banyancode_board` | `true` | Share presence, file claims and notes with other coding agents in this git repo on this machine. |
 | `banyancode_codegraph_watch_enabled` | `true` | Update the code graph as files change. |
 | `banyancode_smart_search` | off | Improve plain-language code search with online models. See below. |
 
@@ -313,6 +315,8 @@ Project data stays on your machine, in one SQLite database per project under Ban
 ```
 
 To keep paths out of the code graph, list them in `.banyancode/ignore` in the project. Global BanyanCode data lives under `~/.config/banyancode/` and `~/.local/share/banyancode/`. BanyanCode **never reads or writes OpenCode configuration or data.**
+
+The agent board lives in the repository's git directory (`.git/banyancode-board/`), so every worktree and every process on this machine sees it. It is never sent anywhere.
 
 **Telemetry.** Release builds send an anonymous ping on first run and a weekly heartbeat. It carries a random install ID, the version and channel, OS, CPU architecture, install method and whether it runs in CI; no prompts, code, paths, project names or models. Turn it off with `banyancode telemetry off` (writes `"banyancode_telemetry": "off"` to your global `banyancode.json`), or set `BANYANCODE_TELEMETRY=off` or `DO_NOT_TRACK=1`. `banyancode telemetry status` shows the current setting. Agent-efficiency events (`banyancode telemetry agent-report`) are stored locally and never sent.
 

@@ -15,6 +15,7 @@ import { AgentDetails } from "../inspector/agent-details"
 import { GraphExplorer } from "../inspector/graph-explorer"
 import { PendingActions } from "../inspector/pending-actions"
 import { TodoPanel } from "../inspector/todo"
+import { OtherAgents } from "./board"
 import { ConfigView } from "./config"
 import { CodegraphCanvas } from "./graph"
 import { createPanelFocus, PanelFocusContext, usePanelKeyMode, usePanelScroll } from "./keys"
@@ -186,14 +187,17 @@ export function InspectorPanel(props: {
   )
 
   const understoryView = () => (
-    <Understory
-      context={props.context}
-      sessionID={props.panel.sessionID}
-      mesh={props.live.mesh}
-      codegraph={props.live.codegraph}
-      ticker={props.ticker}
-      width={props.panel.width}
-    />
+    <box flexDirection="column" flexGrow={1}>
+      <OtherAgents context={props.context} sessionID={props.panel.sessionID} />
+      <Understory
+        context={props.context}
+        sessionID={props.panel.sessionID}
+        mesh={props.live.mesh}
+        codegraph={props.live.codegraph}
+        ticker={props.ticker}
+        width={props.panel.width}
+      />
+    </box>
   )
 
   const body = () => (
@@ -335,12 +339,15 @@ export function InspectorPage(props: {
           }
         >
           {(id) => (
-            <Understory
-              context={props.context}
-              sessionID={id()}
-              mesh={props.live.mesh}
-              codegraph={props.live.codegraph}
-            />
+            <box flexDirection="column" flexGrow={1}>
+              <OtherAgents context={props.context} sessionID={id()} />
+              <Understory
+                context={props.context}
+                sessionID={id()}
+                mesh={props.live.mesh}
+                codegraph={props.live.codegraph}
+              />
+            </box>
           )}
         </Show>
       </box>

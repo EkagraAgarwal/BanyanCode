@@ -8,7 +8,7 @@ import path from "node:path"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
-import { createMcpServer, SERVER_INSTRUCTIONS } from "../src/server"
+import { BoardToolNames, createMcpServer, SERVER_INSTRUCTIONS } from "../src/server"
 import { TaskEngine } from "../src/engine"
 import { resolveConfig, type ResolvedConfig } from "../src/config"
 import { createFakePort, event, type FakePort } from "./fake-port"
@@ -77,12 +77,15 @@ describe("MCP task tools", () => {
     const names = tools.tools.map((tool) => tool.name).sort()
     expect(names).toEqual(
       [
+        "banyan_board",
         "banyan_change_check",
         "banyan_checkup",
+        "banyan_claim",
         "banyan_code_find",
         "banyan_codegraph",
         "banyan_kill",
         "banyan_models",
+        "banyan_release",
         "banyan_repo",
         "banyan_verify",
         "banyan_task_cancel",
@@ -94,7 +97,9 @@ describe("MCP task tools", () => {
         "banyan_task_status",
       ].sort(),
     )
-    for (const tool of tools.tools) expect(tool.outputSchema).toBeDefined()
+    // Board tools answer in plain text only.
+    const board: ReadonlyArray<string> = BoardToolNames
+    for (const tool of tools.tools.filter((tool) => !board.includes(tool.name))) expect(tool.outputSchema).toBeDefined()
     const instructions = r.client.getInstructions()
     expect(instructions).toBe(SERVER_INSTRUCTIONS)
     expect(instructions).toContain("banyan_checkup")

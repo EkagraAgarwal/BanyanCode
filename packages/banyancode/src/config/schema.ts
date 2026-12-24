@@ -206,6 +206,9 @@ const infoFields = {
   banyancode_yolo_mode: Schema.optional(Schema.Boolean),
   banyancode_background_subagents: Schema.optional(Schema.Boolean),
   banyancode_disable_websearch: Schema.optional(Schema.Boolean),
+  banyancode_board: Schema.optional(Schema.Boolean).annotate({
+    description: "Share presence, file claims and notes with other coding agents in this git repo on this machine (default true). Takes effect on restart.",
+  }),
   banyancode_telemetry: Schema.optional(Schema.Literals(["on", "off"])),
   banyancode_agent_telemetry: Schema.optional(Schema.Literals(["on", "off"])),
   banyancode_agent_telemetry_retention_days: Schema.optional(Schema.Number),

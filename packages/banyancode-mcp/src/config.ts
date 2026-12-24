@@ -111,7 +111,7 @@ export const DEFAULT_LOCAL_SLOTS = 1
 export const DEFAULT_LOCAL_PREFILL_TOK_S = 20
 export const DEFAULT_LOCAL_STEP_S = 60
 
-export const TOOL_GROUPS = ["task", "code"] as const
+export const TOOL_GROUPS = ["task", "code", "board"] as const
 export type ToolGroup = (typeof TOOL_GROUPS)[number]
 
 export class InvalidConfigError extends Error {
