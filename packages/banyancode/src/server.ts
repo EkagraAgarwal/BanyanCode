@@ -113,6 +113,7 @@ export default Plugin.define({
       config: loaded.config,
       sources: loaded.sources.map((source) => source.file),
       unknownKeys: loaded.unknownKeys.map((entry) => ({ file: entry.file, keys: [...entry.keys] })),
+      notices: [...loaded.notices],
       errors: loaded.errors.map((entry) => ({ file: entry.file, message: entry.message })),
     })
 

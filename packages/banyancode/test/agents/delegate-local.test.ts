@@ -541,6 +541,7 @@ const loaded = (values: Record<string, unknown>): Loaded =>
     config: values,
     sources: [],
     unknownKeys: [],
+    notices: [],
     errors: [],
   }) as unknown as Loaded
 

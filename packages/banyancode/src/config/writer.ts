@@ -111,6 +111,7 @@ const readBack = async (target: WriteTarget, file: string, text: string): Promis
       config: decode(text),
       sources: [{ file, scope: target.scope ?? "global" }],
       unknownKeys: [],
+      notices: [],
       errors: [],
     }
     return { file, config: loaded.config, loaded }

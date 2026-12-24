@@ -1,7 +1,8 @@
 import type { ExperimentalSessionImportInput } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
 import { Goal } from "@opencode/schema/goal"
-import { Show } from "solid-js"
+import { createEffect, createRoot, on, Show } from "solid-js"
+import { homedir } from "os"
 import { PANEL, PANEL_NAMES, PLUGIN_ID, RAIL } from "./constants"
 import { normalizeImportPath } from "./data/import-path"
 import { createLive, type Live } from "./data/live"
@@ -58,6 +59,51 @@ export default Plugin.define({
     // Dismissed failures are one in-memory set per root session, shared by the
     // rail, the narrow status row and the palette command.
     const dismissed = createDismissedBranches()
+    // Settings BanyanCode ignores are told once per file and key. This is the one
+    // config read at setup; the live location watch rereads it after /cd.
+    const stopConfigNotices = createRoot((stop) => {
+      const told = new Set<string>()
+      createEffect(
+        on(live.core.status, (status) => {
+          if (status === undefined) return
+          const home = homedir()
+          const lines = [
+            ...status.errors.map((entry) => ({
+              id: `${entry.file}\0${entry.message}`,
+              file: entry.file,
+              text: entry.message,
+            })),
+            ...(status.notices ?? []).map((notice) => ({
+              id: `${notice.file}\0${notice.key}`,
+              file: notice.file,
+              text: `"${notice.key}" ${notice.message}`,
+            })),
+          ].filter((line) => !told.has(line.id))
+          if (lines.length === 0) return
+          for (const line of lines) told.add(line.id)
+          // Each file is named once, above its settings.
+          const shown = lines
+            .slice(0, 3)
+            .flatMap((line, index, all) => [
+              ...(all[index - 1]?.file === line.file
+                ? []
+                : [`${line.file.startsWith(home) ? `~${line.file.slice(home.length)}` : line.file}:`]),
+              `• ${line.text}`,
+            ])
+          context.ui.toast.show({
+            title: lines.length === 1 ? "Config setting ignored" : "Config settings ignored",
+            message: [
+              ...shown,
+              ...(lines.length > 3 ? [`and ${lines.length - 3} more (banyancode debug config)`] : []),
+            ].join("\n"),
+            variant: "warning",
+            duration: 12000,
+          })
+        }),
+      )
+      return stop
+    })
+    void live.core.refresh()
 
     // --- sidebar (v1 order) --------------------------------------------------
     context.ui.slot({
@@ -670,6 +716,7 @@ export default Plugin.define({
     }))
 
     return () => {
+      stopConfigNotices()
       growth.finish()
       ticker.dispose()
       live.dispose()

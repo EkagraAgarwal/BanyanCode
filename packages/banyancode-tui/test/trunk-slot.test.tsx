@@ -36,6 +36,7 @@ function recordingContext() {
         get: (_target, property) => {
           if (property === "events") return new Proxy({}, { get: () => () => () => {} })
           return async () => {
+            if (property === "config.get") return { config: {}, sources: [], unknownKeys: [], errors: [] }
             if (property === "sessionStatus") {
               return {
                 roots: [

@@ -1,7 +1,10 @@
 import { Effect, Option } from "effect"
+import { OpenCode } from "@opencode/client"
+import { Service } from "@opencode/client/effect/service"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { ServerConnection } from "../../services/server-connection"
+import { warnConfig } from "./banyancode/client"
 
 export default Runtime.handler(Commands.commands.run, (input) =>
   Effect.gen(function* () {
@@ -12,6 +15,7 @@ export default Runtime.handler(Commands.commands.run, (input) =>
       Effect.catch((error) => Effect.sync(() => reportRunError(input, error.message))),
     )
     if (!server) return
+    yield* warnConfig(OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) }))
     yield* Effect.promise(() =>
       runNonInteractive({
         server,

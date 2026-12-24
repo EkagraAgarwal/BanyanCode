@@ -63,15 +63,14 @@ export const warnConfig = (client: Connection["client"]) =>
       catch: (cause) => cause,
     }).pipe(Effect.orElseSucceed(() => undefined))
     if (loaded === undefined) return
-    const errors = Array.isArray(loaded.errors) ? loaded.errors : []
-    const unknownKeys = Array.isArray(loaded.unknownKeys) ? loaded.unknownKeys : []
     const lines = [
-      ...errors.map((entry) => `${entry.file}: ${entry.message}`),
-      ...unknownKeys.flatMap((entry) =>
-        (Array.isArray(entry.keys) ? entry.keys : []).map(
-          (key: string) => `${entry.file}: unknown key "${key}" (ignored)`,
-        ),
-      ),
+      ...loaded.errors.map((entry) => `${entry.file}: ${entry.message}`),
+      ...(
+        loaded.notices ??
+        loaded.unknownKeys.flatMap((entry) =>
+          entry.keys.map((key) => ({ file: entry.file, key, message: "is not a known setting and is ignored." })),
+        )
+      ).map((notice) => `${notice.file}: "${notice.key}" ${notice.message}`),
     ]
     for (const line of lines) process.stderr.write(`Warning: ${line}${EOL}`)
   })

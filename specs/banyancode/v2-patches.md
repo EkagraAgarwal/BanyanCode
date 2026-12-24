@@ -55,6 +55,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/snapshot.test.ts` | fix | covers the capture time budget | — |
 | `.husky/pre-push` | fix | unset GIT_DIR so turbo doesn't stall in a linked worktree; check the ledger; skip the full check for tag-only pushes | — |
 | `packages/cli/src/commands/handlers/debug/config.ts` | hook | shows BanyanCode config warnings | — |
+| `packages/cli/src/commands/handlers/run.ts` | hook | prints BanyanCode config warnings before a run | — |
 | `packages/cli/src/commands/handlers/session/import.ts` | fix | one-line message for a bad import file | — |
 | `packages/cli/src/framework/error.ts` | fix | one-line errors; stacks behind a debug flag | — |
 | `packages/cli/src/framework/runtime.ts` | hook | v1's `completion` command | — |

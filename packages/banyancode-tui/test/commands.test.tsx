@@ -9,8 +9,9 @@ interface Call {
   readonly location: unknown
 }
 
-function recordingContext() {
+function recordingContext(config: object = { config: {}, sources: [], unknownKeys: [], errors: [] }) {
   const calls: Call[] = []
+  const toasts: unknown[] = []
   const synced: string[] = []
   const commands: KeymapCommand[] = []
   const base = context()
@@ -38,7 +39,7 @@ function recordingContext() {
             }
             if (property === "yolo.set") return { enabled: true, env: false, config: true }
             if (property === "yolo.get") return { enabled: true, env: false, config: true }
-            if (property === "config.get") return { config: {} }
+            if (property === "config.get") return config
             if (property === "lsp.status") return { enabled: true, servers: [], idleTimeoutMs: 1 }
             if (property === "limits.get") {
               return {
@@ -75,7 +76,7 @@ function recordingContext() {
       slot: (_claim: SlotClaim) => () => {},
       router: { ...base.ui.router, register: () => () => {} },
       // Commands are executed directly in this test.
-      toast: { show: () => {} },
+      toast: { show: (toast: unknown) => toasts.push(toast) },
     },
     keymap: {
       ...base.keymap,
@@ -84,7 +85,7 @@ function recordingContext() {
       },
     },
   } as unknown as Context
-  return { context: value, commands, calls, synced }
+  return { context: value, commands, calls, synced, toasts }
 }
 
 test("palette registers the v1 BanyanCode ids and slash intercepts", () => {
@@ -116,9 +117,11 @@ test("models.refresh re-syncs only the current location's model catalog", async 
   const cleanup = BanyanTui.setup(recorded.context)
   try {
     const command = recorded.commands.find((item) => item.id === "models.refresh")
+    // Setup reads the config once; only what the command itself sends counts.
+    const before = recorded.calls.length
     await command?.run()
     expect(recorded.synced).toEqual(["D:/workspace"])
-    expect(recorded.calls.filter((call) => call.location !== undefined)).toEqual([])
+    expect(recorded.calls.slice(before).filter((call) => call.location !== undefined)).toEqual([])
   } finally {
     if (typeof cleanup === "function") await cleanup()
   }
@@ -144,5 +147,47 @@ test("settings commands run locally, so they never reach the model", () => {
   const names = recorded.commands.flatMap((command) => (command.slash ? [command.slash.name] : []))
   for (const name of ["yolo", "swarm", "max-subagents", "lsp", "codegraph-build", "codegraph-cancel", "codegraph-remove"]) {
     expect(names).toContain(name)
+  }
+})
+
+test("ignored config settings are told once, grouped under their file", async () => {
+  const recorded = recordingContext({
+    config: {},
+    sources: [],
+    unknownKeys: [],
+    errors: [
+      { file: "/cfg/banyancode.json", message: 'banyancode_telemetry: treated as "off". Expected "on" | "off"' },
+    ],
+    notices: [
+      { file: "/cfg/banyancode.json", key: "logLevel", message: "is no longer supported and is ignored." },
+      { file: "/proj/banyancode.json", key: "zzzz", message: "is not a known setting and is ignored." },
+      { file: "/proj/banyancode.json", key: "yyyy", message: "is not a known setting and is ignored." },
+    ],
+  })
+  const cleanup = BanyanTui.setup(recorded.context)
+  try {
+    await Bun.sleep(0)
+    expect(recorded.toasts).toEqual([
+      {
+        title: "Config settings ignored",
+        message: [
+          "/cfg/banyancode.json:",
+          '• banyancode_telemetry: treated as "off". Expected "on" | "off"',
+          '• "logLevel" is no longer supported and is ignored.',
+          "/proj/banyancode.json:",
+          '• "zzzz" is not a known setting and is ignored.',
+          "and 1 more (banyancode debug config)",
+        ].join("\n"),
+        variant: "warning",
+        duration: 12000,
+      },
+    ])
+    // Writing a setting reads the config again; the same settings are not told twice.
+    await recorded.commands.find((item) => item.id === "lsp.toggle")?.run("off")
+    await Bun.sleep(0)
+    expect(recorded.calls.filter((call) => call.target.endsWith(".config.get"))).toHaveLength(2)
+    expect(recorded.toasts.filter((toast) => (toast as { variant?: string }).variant === "warning")).toHaveLength(1)
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
   }
 })
