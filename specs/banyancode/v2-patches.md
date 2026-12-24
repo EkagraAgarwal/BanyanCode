@@ -428,3 +428,6 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/src/session/runner/step.ts` | hook | appends the repeated-call note to a local tool's result or error after truncation | — |
 | `packages/core/test/session-runner-repeat.test.ts` | fix | repeated-call note: third repeat, changed result, interleaved call, user input, gateway raw-text repeat, failing call | — |
 | `packages/core/test/session-runner.test.ts` | fix | the third identical echo call carries the note in storage and in the next request | — |
+| `packages/tui/src/component/dialog-model.tsx` | fix | picking a model closes the picker and keeps the remembered or default variant (toast points to `/variants`) instead of opening a second "Select variant" list | — |
+| `packages/tui/test/component/dialog-model.test.tsx` | fix | covers picking a model with variants: picker closes, no variant list, variant stays default | — |
+| `packages/tui/test/command-selection.test.tsx` | fix | sets the variant with the cycle key now that the model picker no longer opens the variant list | — |
