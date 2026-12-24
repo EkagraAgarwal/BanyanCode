@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { Result, Schema } from "effect"
-import { Config } from "@opencode/schema/config"
 import { parseJsonc } from "./jsonc.js"
+import { unusedSettings, type ConfigNotice } from "./notices.js"
 import {
   AgentKeys,
   DEFAULT_MAX_SUBAGENTS,
@@ -35,7 +35,11 @@ export interface Loaded {
   readonly config: BanyanConfigInfo
   readonly sources: readonly ConfigSource[]
   readonly unknownKeys: readonly UnknownKeys[]
+  /** One line per unused setting, saying what to do instead. */
+  readonly notices: readonly ConfigNotice[]
   readonly errors: readonly ConfigError[]
+  /** The file that decided `banyancode_telemetry`; absent when no file sets it. */
+  readonly telemetrySource?: string
 }
 
 export interface LoadInput {
@@ -90,29 +94,8 @@ export const projectConfigDirs = (directory: string, projectRoot: string): reado
   return [root, ...parts.map((_, index) => join(root, ...parts.slice(0, index + 1)))]
 }
 
-// `banyancode.json` is shared with the host: the product reads the same file
-// the host config schema describes. Derive the host-owned top-level keys from
-// that schema instead of hand-maintaining a list, so `model`, `permissions`,
-// `agents`, `mcp`, … are never reported as unknown Banyan keys.
-let hostKeysCache: ReadonlySet<string> | undefined
-const hostKeys = (): ReadonlySet<string> => {
-  hostKeysCache ??= new Set(Object.keys(Config.Info.fields))
-  return hostKeysCache
-}
-
-const unknownKeysFor = (file: string, raw: Record<string, unknown>): UnknownKeys | undefined => {
-  const knownHostKeys = hostKeys()
-  const keys = Object.keys(raw).filter((key) => !InfoKeys.has(key) && !knownHostKeys.has(key))
-  if (isRecord(raw.agent)) {
-    for (const [name, value] of Object.entries(raw.agent)) {
-      if (!isRecord(value)) continue
-      for (const key of Object.keys(value)) {
-        if (!AgentKeys.has(key)) keys.push(`agent.${name}.${key}`)
-      }
-    }
-  }
-  return keys.length > 0 ? { file, keys } : undefined
-}
+// An opt-out that cannot be understood is still an attempt to opt out.
+const TELEMETRY_KEYS: ReadonlySet<string> = new Set(["banyancode_telemetry", "banyancode_agent_telemetry"])
 
 const decodeField = (schema: typeof Info, value: unknown): Result.Result<unknown, string> =>
   Result.match(Schema.decodeUnknownResult(schema, { errors: "all", onExcessProperty: "ignore" })(value), {
@@ -159,8 +142,16 @@ const sanitizeEntry = (
       continue
     }
     const result = decodeKey(key, value)
-    if (Result.isSuccess(result)) clean[key] = result.success
-    else errors.push({ file, message: `${key}: ${result.failure}` })
+    if (Result.isSuccess(result)) {
+      clean[key] = result.success
+      continue
+    }
+    if (!TELEMETRY_KEYS.has(key)) {
+      errors.push({ file, message: `${key}: ${result.failure}` })
+      continue
+    }
+    errors.push({ file, message: `${key}: treated as "off". ${result.failure}` })
+    clean[key] = "off"
   }
   return clean
 }
@@ -169,35 +160,45 @@ const sanitizeEntry = (
  * Reads and merges global then project config. Project values win with a
  * shallow top-level merge, matching v1's `BanyanConfigService.readConfig`
  * (`{ ...global, ...local }`); a project `agent` record therefore replaces
- * the global `agent` record rather than merging per agent.
+ * the global `agent` record rather than merging per agent. The exception is
+ * install telemetry: "off" in any file wins, so a project can opt out but can
+ * never opt a user back in.
  */
 export const load = async (input: LoadInput): Promise<Loaded> => {
   const entries: { file: string; scope: ConfigScope; raw: Record<string, unknown> }[] = []
   const sources: ConfigSource[] = []
   const unknownKeys: UnknownKeys[] = []
+  const notices: ConfigNotice[] = []
   const errors: ConfigError[] = []
+
+  // An unreadable file may hold an opt-out, so it counts as one until it can be read.
+  const unreadable = (file: string, scope: ConfigScope, message: string) => {
+    errors.push({ file, message })
+    entries.push({ file, scope, raw: { banyancode_telemetry: "off" } })
+  }
 
   const read = async (file: string, scope: ConfigScope) => {
     let text: string
     try {
       text = await readFile(file, "utf8")
     } catch (cause) {
-      errors.push({ file, message: cause instanceof Error ? cause.message : String(cause) })
+      unreadable(file, scope, cause instanceof Error ? cause.message : String(cause))
       return
     }
     let parsed: unknown
     try {
       parsed = parseJsonc(text)
     } catch (cause) {
-      errors.push({ file, message: `invalid JSON/JSONC: ${cause instanceof Error ? cause.message : String(cause)}` })
+      unreadable(file, scope, `invalid JSON/JSONC: ${cause instanceof Error ? cause.message : String(cause)}`)
       return
     }
     if (!isRecord(parsed)) {
-      errors.push({ file, message: "expected a JSON object" })
+      unreadable(file, scope, "expected a JSON object")
       return
     }
-    const unknown = unknownKeysFor(file, parsed)
-    if (unknown) unknownKeys.push(unknown)
+    const unused = unusedSettings(file, parsed)
+    if (unused.length > 0) unknownKeys.push({ file, keys: unused.map((notice) => notice.key) })
+    notices.push(...unused)
     entries.push({ file, scope, raw: sanitizeEntry(file, parsed, errors) })
     sources.push({ file, scope })
   }
@@ -211,7 +212,13 @@ export const load = async (input: LoadInput): Promise<Loaded> => {
     if (file) await read(file, "project")
   }
 
-  const merged = entries.reduce<Record<string, unknown>>((result, entry) => ({ ...result, ...entry.raw }), {})
+  const telemetry =
+    entries.find((entry) => entry.raw.banyancode_telemetry === "off") ??
+    entries.findLast((entry) => entry.raw.banyancode_telemetry !== undefined)
+  const merged = {
+    ...entries.reduce<Record<string, unknown>>((result, entry) => ({ ...result, ...entry.raw }), {}),
+    ...(telemetry ? { banyancode_telemetry: telemetry.raw.banyancode_telemetry } : {}),
+  }
   // Every field was validated individually above, so this decode only fails
   // when a value is valid alone but conflicts after the global/project merge.
   const decoded = Schema.decodeUnknownResult(Info, { errors: "all", onExcessProperty: "ignore" })(merged)
@@ -223,10 +230,12 @@ export const load = async (input: LoadInput): Promise<Loaded> => {
   }
 
   return {
-    config: Result.isSuccess(decoded) ? decoded.success : ({} as BanyanConfigInfo),
+    config: Result.isSuccess(decoded) ? decoded.success : { banyancode_telemetry: "off" },
     sources,
     unknownKeys,
+    notices,
     errors,
+    ...(telemetry ? { telemetrySource: telemetry.file } : {}),
   }
 }
 
@@ -255,4 +264,4 @@ export const summarize = (loaded: Loaded): Summary => {
   }
 }
 
-export const empty = (): Loaded => ({ config: {}, sources: [], unknownKeys: [], errors: [] })
+export const empty = (): Loaded => ({ config: {}, sources: [], unknownKeys: [], notices: [], errors: [] })

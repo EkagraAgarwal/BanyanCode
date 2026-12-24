@@ -28,9 +28,10 @@ const report = {
 }
 
 describe("telemetry status/on/off", () => {
-  test("reads and writes the global banyancode.json like v1", async () => {
+  test("reads and writes the global banyancode.json the server reads", async () => {
     const root = await tmpRoot("banyancode-cli-telemetry-")
-    const config = path.join(root, "xdg-config", "banyancode", "banyancode.json")
+    // The fixture sets BANYANCODE_CONFIG_DIR, which the server reads before XDG.
+    const config = path.join(root, "config", "banyancode.json")
 
     const initial = await cli(root, ["telemetry", "status"])
     expect(initial.exitCode).toBe(0)
@@ -41,10 +42,7 @@ describe("telemetry status/on/off", () => {
     const off = await cli(root, ["telemetry", "off"])
     expect(off.stderr).toContain("Telemetry disabled")
     const written = JSON.parse(await fs.readFile(config, "utf8"))
-    expect(written).toEqual({
-      $schema: "https://banyan.dev/schema/banyancode.json",
-      banyancode_telemetry: "off",
-    })
+    expect(written).toEqual({ banyancode_telemetry: "off" })
 
     const disabled = await cli(root, ["telemetry", "status"])
     expect(disabled.stderr).toContain("Telemetry: disabled")
@@ -56,6 +54,27 @@ describe("telemetry status/on/off", () => {
     const on = await cli(root, ["telemetry", "on"])
     expect(on.stderr).toContain("Telemetry enabled")
     expect(JSON.parse(await fs.readFile(config, "utf8")).banyancode_telemetry).toBe("on")
+  }, 180_000)
+
+  test("off edits the banyancode.jsonc the server reads, keeping its comments", async () => {
+    const root = await tmpRoot("banyancode-cli-telemetry-jsonc-")
+    const dir = path.join(root, "config")
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, "banyancode.jsonc"), '{\n  // keep me\n  "banyancode_max_subagents": 3\n}\n')
+
+    const off = await cli(root, ["telemetry", "off"])
+    expect(off.stderr).toContain("Telemetry disabled")
+    const text = await fs.readFile(path.join(dir, "banyancode.jsonc"), "utf8")
+    expect(text).toContain("// keep me")
+    expect(text).toContain('"banyancode_telemetry": "off"')
+    expect(await Bun.file(path.join(dir, "banyancode.json")).exists()).toBe(false)
+
+    const status = await cli(root, ["telemetry", "status"])
+    expect(status.stderr).toContain("Telemetry: disabled")
+    expect(status.stderr).toContain(`decided by: ${path.join(dir, "banyancode.jsonc")}`)
+
+    const envOff = await cli(root, ["telemetry", "on"], { env: { BANYANCODE_TELEMETRY: "off" } })
+    expect(envOff.stderr).toContain("still off here: BANYANCODE_TELEMETRY=off in the environment turns it off")
   }, 180_000)
 
   test("prints the install id recorded by the plugin", async () => {

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { globalConfigDir, load } from "../src/config/loader.js"
+import { update } from "../src/config/writer.js"
 import { parseJsonc, stripJsonc } from "../src/config/jsonc.js"
 
 const withTemp = async (fn: (directory: string) => Promise<void>) => {
@@ -104,6 +105,108 @@ describe("banyancode config", () => {
       ])
       expect(loaded.errors[0]?.message).toContain("off")
       expect(loaded.errors[0]?.message).toContain("banyancode_router")
+    })
+  })
+
+  test("settings nothing reads are named once with what to do instead", async () => {
+    await withTemp(async (directory) => {
+      const project = join(directory, "project")
+      await mkdir(project, { recursive: true })
+      const file = join(project, "banyancode.json")
+      await writeFile(
+        file,
+        JSON.stringify({
+          // Older names the host still converts: they work, so nothing is said.
+          provider: { opencode: { whitelist: ["a"], options: {} } },
+          permission: { edit: "allow" },
+          autoupdate: false,
+          small_model: "opencode/x",
+          tools: { bash: true },
+          logLevel: "DEBUG",
+          theme: "dark",
+          banyancode_telemetri: "off",
+          zzzz: 1,
+          agent: { build: { thinkin: "high" } },
+        }),
+      )
+
+      const loaded = await load({ directory: project, projectRoot: project, globalDir: join(directory, "missing") })
+      expect(loaded.notices).toEqual([
+        { file, key: "logLevel", message: "is no longer supported and is ignored. Use --print-logs to see logs." },
+        {
+          file,
+          key: "theme",
+          message: "is a terminal UI setting and is ignored here. Set it in cli.json in the global config folder.",
+        },
+        {
+          file,
+          key: "banyancode_telemetri",
+          message: 'is not a known setting and is ignored. Did you mean "banyancode_telemetry"?',
+        },
+        { file, key: "zzzz", message: "is not a known setting and is ignored." },
+        {
+          file,
+          key: "agent.build.thinkin",
+          message: 'is not a known setting and is ignored. Did you mean "thinking"?',
+        },
+        {
+          file,
+          key: "provider.opencode.whitelist",
+          message:
+            'is no longer supported and is ignored. To hide a model, set "providers.opencode.models.<model>.disabled": true.',
+        },
+      ])
+      expect(loaded.unknownKeys).toEqual([{ file, keys: loaded.notices.map((notice) => notice.key) }])
+    })
+  })
+
+  test("telemetry off in any file wins, and a value that cannot be read counts as off", async () => {
+    await withTemp(async (directory) => {
+      const globalDir = join(directory, "global")
+      const project = join(directory, "project")
+      await mkdir(globalDir, { recursive: true })
+      await mkdir(project, { recursive: true })
+      const globalFile = join(globalDir, "banyancode.json")
+      const projectFile = join(project, "banyancode.json")
+      const input = { directory: project, projectRoot: project, globalDir }
+
+      await writeFile(globalFile, JSON.stringify({ banyancode_telemetry: "off" }))
+      await writeFile(projectFile, JSON.stringify({ banyancode_telemetry: "on" }))
+      const globalOff = await load(input)
+      expect(globalOff.config.banyancode_telemetry).toBe("off")
+      expect(globalOff.telemetrySource).toBe(globalFile)
+
+      await writeFile(globalFile, JSON.stringify({ banyancode_telemetry: false }))
+      const invalid = await load(input)
+      expect(invalid.config.banyancode_telemetry).toBe("off")
+      expect(invalid.errors.map((error) => error.message.split(".")[0])).toEqual([
+        'banyancode_telemetry: treated as "off"',
+      ])
+
+      await writeFile(globalFile, "{ not json")
+      const broken = await load(input)
+      expect(broken.config.banyancode_telemetry).toBe("off")
+      expect(broken.errors.map((error) => error.file)).toEqual([globalFile])
+
+      await writeFile(globalFile, "{}")
+      expect((await load(input)).config.banyancode_telemetry).toBe("on")
+    })
+  })
+
+  test("a global opt-out lands in the banyancode.jsonc the loader reads", async () => {
+    await withTemp(async (directory) => {
+      const globalDir = join(directory, "global")
+      const project = join(directory, "project")
+      await mkdir(globalDir, { recursive: true })
+      await mkdir(project, { recursive: true })
+      await writeFile(join(globalDir, "banyancode.jsonc"), '{\n  // mine\n  "banyancode_max_subagents": 3,\n}\n')
+      await writeFile(join(globalDir, "banyancode.json"), JSON.stringify({ banyancode_telemetry: "on" }))
+
+      const written = await update({ scope: "global", globalDir }, { banyancode_telemetry: "off" })
+      expect(written.file).toBe(join(globalDir, "banyancode.jsonc"))
+      const loaded = await load({ directory: project, projectRoot: project, globalDir })
+      expect(loaded.config.banyancode_telemetry).toBe("off")
+      expect(loaded.config.banyancode_max_subagents).toBe(3)
     })
   })
 

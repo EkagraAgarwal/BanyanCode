@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { load } from "../../src/config/loader.js"
 import {
   buildPayload,
   heartbeat,
@@ -75,6 +76,31 @@ describe("install telemetry", () => {
         }),
       ).toBe("disabled")
       expect(captured).toHaveLength(0)
+    })
+  })
+
+  test("a config opt-out reaches the send path: no install ping and no heartbeat", async () => {
+    await withTemp(async (directory) => {
+      const globalDir = join(directory, "global")
+      const project = join(directory, "project")
+      await mkdir(globalDir, { recursive: true })
+      await mkdir(project, { recursive: true })
+      await writeFile(join(globalDir, "banyancode.jsonc"), '{ "banyancode_telemetry": "off" }')
+      await writeFile(join(project, "banyancode.json"), JSON.stringify({ banyancode_telemetry: "on" }))
+      const loaded = await load({ directory: project, projectRoot: project, globalDir })
+      const captured: Captured[] = []
+      // The same options `registerTelemetry` builds from the loaded config.
+      const options = {
+        stateDir: directory,
+        posthogKey: "phc_test",
+        fetchImpl: fakeFetch(captured),
+        env: {},
+        ...(loaded.config.banyancode_telemetry === undefined ? {} : { setting: loaded.config.banyancode_telemetry }),
+      }
+      expect(await pingOnFirstRun(options)).toBe("disabled")
+      expect(await heartbeat(options)).toBe("disabled")
+      expect(captured).toHaveLength(0)
+      await expect(readFile(join(directory, "install.json"), "utf8")).rejects.toThrow()
     })
   })
 

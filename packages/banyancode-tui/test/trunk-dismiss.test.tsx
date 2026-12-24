@@ -590,6 +590,7 @@ function recordingContext(input: { readonly failed: readonly string[] }) {
           if (property === "events") return new Proxy({}, { get: () => () => () => {} })
           return async () => {
             calls.push(String(property))
+            if (property === "config.get") return { config: {}, sources: [], unknownKeys: [], errors: [] }
             if (property === "sessionStatus") {
               return {
                 roots: [

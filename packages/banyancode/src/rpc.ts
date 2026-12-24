@@ -49,6 +49,16 @@ export const ConfigGetOutput = Schema.Struct({
       keys: Schema.Array(Schema.String),
     }),
   ),
+  // Optional so a newer client still decodes an older server's answer.
+  notices: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        file: Schema.String,
+        key: Schema.String,
+        message: Schema.String,
+      }),
+    ),
+  ),
   errors: Schema.Array(
     Schema.Struct({
       file: Schema.String,

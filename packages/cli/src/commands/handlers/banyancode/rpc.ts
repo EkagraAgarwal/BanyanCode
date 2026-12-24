@@ -252,6 +252,16 @@ export const ConfigGetOutput = Schema.Struct({
       keys: Schema.Array(Schema.String),
     }),
   ),
+  // Optional: a server from before notices still sends its unknown keys.
+  notices: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        file: Schema.String,
+        key: Schema.String,
+        message: Schema.String,
+      }),
+    ),
+  ),
   errors: Schema.Array(
     Schema.Struct({
       file: Schema.String,

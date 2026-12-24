@@ -171,7 +171,10 @@ describe("CLI error reporting", () => {
       const result = await cli(root, ["tools", "--server", fake.url])
       expect(result.exitCode).toBe(0)
       expect(result.stderr).toContain("Warning: /p/banyancode.json: invalid JSON/JSONC: Unexpected token")
-      expect(result.stderr).toContain('Warning: /p/banyancode.json: unknown key "banyancode_bogus_key"')
+      // A server from before notices only names the key.
+      expect(result.stderr).toContain(
+        'Warning: /p/banyancode.json: "banyancode_bogus_key" is not a known setting and is ignored.',
+      )
     } finally {
       fake.stop()
       await cleanup(root)
@@ -205,7 +208,14 @@ describe("CLI error reporting", () => {
         return rpcOutput({
           config: {},
           sources: ["/p/banyancode.json"],
-          unknownKeys: [{ file: "/p/banyancode.json", keys: ["banyancode_bogus_key"] }],
+          unknownKeys: [{ file: "/p/banyancode.json", keys: ["logLevel"] }],
+          notices: [
+            {
+              file: "/p/banyancode.json",
+              key: "logLevel",
+              message: "is no longer supported and is ignored. Use --print-logs to see logs.",
+            },
+          ],
           errors: [],
         })
       if (url.pathname === "/api/config") return Response.json([])
@@ -214,7 +224,9 @@ describe("CLI error reporting", () => {
     try {
       const result = await cli(root, ["debug", "config", "--server", fake.url])
       expect(result.exitCode).toBe(0)
-      expect(result.stderr).toContain('Warning: /p/banyancode.json: unknown key "banyancode_bogus_key"')
+      expect(result.stderr).toContain(
+        'Warning: /p/banyancode.json: "logLevel" is no longer supported and is ignored. Use --print-logs to see logs.',
+      )
       expect(JSON.parse(result.stdout)).toEqual([])
     } finally {
       fake.stop()
