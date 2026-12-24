@@ -122,7 +122,7 @@ export function registerBoardTools(mcp: McpServer, deps: BoardToolsDeps) {
         const found = Board.clashes(Board.read(location.dir), entry.id, paths)
         save(location, Board.touch(entry, { paths, task: args.task, now: Date.now() }))
         return [
-          `Claimed ${paths.length} files`,
+          paths.length === 0 ? "Nothing claimed." : `Claimed: ${paths.join(", ")}`,
           ...(rejected.length === 0 ? [] : [`Not claimed, outside the worktree: ${rejected.join(", ")}`]),
           ...(found.length === 0 ? [] : [Board.warning(found, Date.now(), "Another agent already works on some of these files. Coordinate before editing them: read banyan_board, or post a note.").trim()]),
         ].join("\n")
@@ -145,8 +145,8 @@ export function registerBoardTools(mcp: McpServer, deps: BoardToolsDeps) {
           Date.now(),
         )
         save(location, entry)
-        if (entry.claims.length === 0) return "No files claimed."
-        return `Still claimed: ${entry.claims.map((claim) => claim.path).join(", ")}`
+        if (entry.claims.length === 0) return "Released. You hold no claims now."
+        return `Released. Still claimed: ${entry.claims.map((claim) => claim.path).join(", ")}`
       }),
   )
 

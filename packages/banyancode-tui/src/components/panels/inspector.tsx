@@ -187,14 +187,17 @@ export function InspectorPanel(props: {
   )
 
   const understoryView = () => (
-    <Understory
-      context={props.context}
-      sessionID={props.panel.sessionID}
-      mesh={props.live.mesh}
-      codegraph={props.live.codegraph}
-      ticker={props.ticker}
-      width={props.panel.width}
-    />
+    <box flexDirection="column" flexGrow={1}>
+      <OtherAgents context={props.context} sessionID={props.panel.sessionID} />
+      <Understory
+        context={props.context}
+        sessionID={props.panel.sessionID}
+        mesh={props.live.mesh}
+        codegraph={props.live.codegraph}
+        ticker={props.ticker}
+        width={props.panel.width}
+      />
+    </box>
   )
 
   const body = () => (

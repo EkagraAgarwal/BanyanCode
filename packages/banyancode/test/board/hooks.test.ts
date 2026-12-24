@@ -16,6 +16,7 @@ afterAll(() => rmSync(temp, { recursive: true, force: true }))
 type AfterEvent = {
   tool: string
   sessionID: string
+  agent: string
   input: unknown
   status: "completed"
   result: Tool.Result
@@ -25,6 +26,7 @@ type ContextEvent = { sessionID: string; system: { text: string }[] }
 const sessions: Record<string, { id: string; parentID?: string; title?: string; agent?: string }> = {
   ses_root: { id: "ses_root", title: "Fix login", agent: "build" },
   ses_child: { id: "ses_child", parentID: "ses_root", agent: "coder" },
+  ses_plain: { id: "ses_plain", title: "Default agent" },
 }
 
 async function start(name: string, config: Record<string, unknown> = {}) {
@@ -45,9 +47,9 @@ async function start(name: string, config: Record<string, unknown> = {}) {
         }),
     },
     tool: {
-      hook: (_name: string, callback: (event: AfterEvent) => Effect.Effect<void>) =>
+      hook: (name: string, callback: (event: AfterEvent) => Effect.Effect<void>) =>
         Effect.sync(() => {
-          hooks.after = callback
+          if (name === "execute.after") hooks.after = callback
           return { dispose: Effect.void }
         }),
       transform: (apply: (editor: { add: (tool: Tool.Info) => void }) => void) =>
@@ -64,7 +66,14 @@ async function start(name: string, config: Record<string, unknown> = {}) {
     hooks,
     tools,
     edit: async (sessionID: string, file: string) => {
-      const event: AfterEvent = { tool: "edit", sessionID, input: { path: file }, status: "completed", result: { content: "Edited." } }
+      const event: AfterEvent = {
+        tool: "edit",
+        sessionID,
+        agent: sessions[sessionID]?.agent ?? "plan",
+        input: { path: file },
+        status: "completed",
+        result: { content: "Edited." },
+      }
       await Effect.runPromise(hooks.after!(event))
       return String(event.result.content)
     },
@@ -98,6 +107,13 @@ describe("board hooks", () => {
     expect(Board.read(host.dir)).toEqual([])
   })
 
+  test("a session that stores no agent is named by the agent of its own calls", async () => {
+    const host = await start("plain")
+    await host.edit("ses_plain", "src/a.ts")
+    expect(Board.read(host.dir)[0]?.name).toBe("BanyanCode plan (session _plain)")
+    await host.stop()
+  })
+
   test("editing a file another live agent claims warns once, and never blocks", async () => {
     const host = await start("clash")
     otherAgent(host.dir, ["src/a.ts"])
@@ -129,7 +145,7 @@ describe("board hooks", () => {
     otherAgent(host.dir, ["api.ts"])
     const tool = host.tools.find((item) => item.name === "board")!
     const result = await Effect.runPromise(
-      tool.execute({ note: "decided: API returns {user, token}" }, { sessionID: "ses_root" } as never) as Effect.Effect<Tool.Result>,
+      tool.execute({ note: "decided: API returns {user, token}" }, { sessionID: "ses_root", agent: "build" } as never) as Effect.Effect<Tool.Result>,
     )
     expect(String(result.content)).toContain("claude-code via MCP")
     expect(String(result.content)).toContain("BanyanCode build (session s_root): decided: API returns {user, token}")

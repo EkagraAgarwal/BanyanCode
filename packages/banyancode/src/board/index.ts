@@ -60,7 +60,8 @@ export const register = (ctx: Context, deps: { readonly config: { readonly get: 
         return root
       })
 
-    const present = (sessionID: string, paths: ReadonlyArray<string>) =>
+    // A session started with the default agent stores none, so the agent of its own tool calls names it.
+    const present = (sessionID: string, agent: string, paths: ReadonlyArray<string>) =>
       Effect.gen(function* () {
         const root = yield* rootOf(sessionID)
         const now = Date.now()
@@ -68,7 +69,7 @@ export const register = (ctx: Context, deps: { readonly config: { readonly get: 
         if (previous !== undefined && paths.length === 0 && now - previous.seen < HEARTBEAT_MS) return previous
         const base: Board.Entry = previous ?? {
           id: id(root.id),
-          name: `BanyanCode ${root.agent ?? "agent"} (session ${root.id.slice(-6)})`,
+          name: `BanyanCode ${root.agent ?? (sessionID === root.id ? agent : "agent")} (session ${root.id.slice(-6)})`,
           pid: process.pid,
           host: hostname(),
           worktree: where.worktree,
@@ -89,10 +90,16 @@ export const register = (ctx: Context, deps: { readonly config: { readonly get: 
       Effect.sync(() => [...entries.values()].forEach((entry) => Board.remove(where.dir, entry.id))),
     )
 
+    // Presence is refreshed on both sides of every tool call, so only a single step longer than
+    // the TTL (a long model reply plus a long command) lets an alive agent's claims lapse.
+    yield* ctx.tool.hook("execute.before", (event) =>
+      present(event.sessionID, event.agent, []).pipe(Effect.asVoid, Effect.catchCause(() => Effect.void)),
+    )
+
     yield* ctx.tool.hook("execute.after", (event) =>
       Effect.gen(function* () {
         const edited = event.status === "completed" && EDIT_TOOLS.has(event.tool) ? editedPaths(event, ctx.location.directory, where.worktree) : []
-        const self = yield* present(event.sessionID, edited)
+        const self = yield* present(event.sessionID, event.agent, edited)
         if (edited.length === 0 || event.status !== "completed") return
         const fresh = Board.clashes(Board.read(where.dir), self.id, edited).filter((clash) => {
           // Warn once per file and holder; repeating it on every edit only costs tokens.
@@ -132,7 +139,7 @@ export const register = (ctx: Context, deps: { readonly config: { readonly get: 
           execute: (input, context) =>
             Effect.gen(function* () {
               const root = yield* rootOf(context.sessionID)
-              const self = yield* present(context.sessionID, []).pipe(Effect.orDie)
+              const self = yield* present(context.sessionID, context.agent, []).pipe(Effect.orDie)
               return yield* Effect.try({
                 try: () => {
                   const updated = input.task === undefined ? self : { ...self, task: input.task, seen: Date.now() }

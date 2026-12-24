@@ -66,10 +66,10 @@ describe("MCP board tools", () => {
       paths: ["a.ts", path.join(root, "b.ts"), "../outside.ts"],
       task: "refactor",
     })
-    expect(claimed.text).toBe("Claimed 2 files\nNot claimed, outside the worktree: ../outside.ts")
+    expect(claimed.text).toBe("Claimed: a.ts, b.ts\nNot claimed, outside the worktree: ../outside.ts")
     expect((await r.call("banyan_board")).text).toContain("You: editing a.ts, b.ts")
-    expect((await r.call("banyan_release", { paths: ["a.ts"] })).text).toBe("Still claimed: b.ts")
-    expect((await r.call("banyan_release")).text).toBe("No files claimed.")
+    expect((await r.call("banyan_release", { paths: ["a.ts"] })).text).toBe("Released. Still claimed: b.ts")
+    expect((await r.call("banyan_release")).text).toBe("Released. You hold no claims now.")
     expect((await r.call("banyan_board")).text).toContain("no files claimed")
   })
 

@@ -4,6 +4,8 @@ import { createSignal, For, onCleanup, Show } from "solid-js"
 import { palette } from "../../theme"
 
 const REFRESH_MS = 5_000
+// The agent tree below needs the room, so a crowded board shows the most recent few.
+const SHOWN = 3
 
 /**
  * Other agents working in this git repository on this machine, read straight
@@ -24,21 +26,17 @@ export function OtherAgents(props: { readonly context: Context; readonly session
 
   return (
     <Show when={others().length > 0}>
-      <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} flexShrink={0}>
+      <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexShrink={0}>
         <text fg={theme().muted}>OTHER AGENTS IN THIS REPO</text>
-        <For each={others()}>
+        <For each={others().slice(0, SHOWN)}>
           {(entry) => (
             <box flexDirection="column">
               <text fg={theme().text} wrapMode="none">
                 {entry.name}
-                <span style={{ fg: theme().muted }}>{entry.branch ? ` · ${entry.branch}` : ""}</span>
+                <span style={{ fg: theme().muted }}>
+                  {[entry.branch, entry.task].filter(Boolean).map((part) => ` · ${part}`).join("")}
+                </span>
               </text>
-              <Show when={entry.task}>
-                <text fg={theme().muted} wrapMode="none">
-                  {"  "}
-                  {entry.task}
-                </text>
-              </Show>
               <Show when={entry.claims.length > 0}>
                 <text fg={theme().muted} wrapMode="none">
                   {"  editing "}
@@ -52,6 +50,9 @@ export function OtherAgents(props: { readonly context: Context; readonly session
             </box>
           )}
         </For>
+        <Show when={others().length > SHOWN}>
+          <text fg={theme().muted}>{`  and ${others().length - SHOWN} more; the board tool lists all`}</text>
+        </Show>
       </box>
     </Show>
   )
