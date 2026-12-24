@@ -3,8 +3,8 @@ import { createMemo, createSignal, onMount, Show } from "solid-js"
 import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
 import { useDialog } from "../ui/dialog"
+import { useToast } from "../ui/toast"
 import { DialogIntegration } from "./dialog-integration"
-import { DialogVariant } from "./dialog-variant"
 import * as fuzzysort from "fuzzysort"
 import { useConnected } from "./use-connected"
 import { useData } from "../context/data"
@@ -21,20 +21,18 @@ export function DialogModel(props: { providerID?: string }) {
   const dialog = useDialog()
   const newDesigns = useNewDesigns()
   const connected = useConnected()
+  const toast = useToast()
 
+  // Picking a model keeps its remembered variant (or the default) instead of opening a second list;
+  // the toast says how to change it.
   function select(providerID: string, modelID: string) {
     local.model.set({ providerID, modelID }, { recent: true })
-    const list = local.model.variant.list()
-    const cur = local.model.variant.current()
-    if (cur && list.includes(cur)) {
-      dialog.clear()
-      return
-    }
-    if (list.length > 0) {
-      dialog.replace(() => <DialogVariant />)
-      return
-    }
     dialog.clear()
+    if (local.model.variant.list().length === 0) return
+    toast.show({
+      message: `Variant: ${local.model.variant.current() ?? "default"} · /variants to change`,
+      variant: "info",
+    })
   }
 
   function connect() {

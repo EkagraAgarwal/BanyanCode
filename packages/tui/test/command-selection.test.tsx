@@ -71,21 +71,13 @@ test("custom commands commit the captured agent, model and variant before execut
     await setup.mockInput.typeText("second")
     await setup.renderOnce()
     setup.mockInput.pressEnter()
-    // DialogSelect focuses its filter on a timer; typing earlier is dropped and Enter picks "Default".
+    // Picking a model closes the picker without asking for a variant; F7 cycles to the first one.
     await setup.waitForFrame(
       (frame) =>
-        frame.includes("Select variant") &&
-        frame.includes("low") &&
-        setup.renderer.currentFocusedRenderable instanceof InputRenderable,
+        frame.includes("Plan · second model") && setup.renderer.currentFocusedRenderable instanceof TextareaRenderable,
     )
-    await setup.mockInput.typeText("low")
-    await setup.renderOnce()
-    setup.mockInput.pressEnter()
-    await setup.waitForFrame(
-      (frame) =>
-        frame.includes("Plan · second model Demo · low") &&
-        setup.renderer.currentFocusedRenderable instanceof TextareaRenderable,
-    )
+    setup.mockInput.pressKey("F7")
+    await setup.waitForFrame((frame) => frame.includes("Plan · second model Demo · low"))
     await setup.mockInput.typeText("/review selected input")
     setup.mockInput.pressEscape()
     setup.mockInput.pressEnter()
