@@ -39,6 +39,29 @@ describe("CLI error reporting", () => {
     }
   }, 120_000)
 
+  test("unknown flag prints the error and a pointer instead of the help page", async () => {
+    const root = await tmpRoot("banyancode-cli-flag-")
+    try {
+      const result = await cli(root, ["--model", "x"])
+      expect(result.exitCode).toBe(1)
+      expect(result.stdout).toBe("")
+      expect(result.stderr).toContain("Unrecognized flag: --model in command banyancode")
+      expect(result.stderr).toContain("banyancode run --model")
+      expect(result.stderr).toContain("Run `banyancode --help` for usage.")
+      expect(result.stderr).not.toContain("USAGE")
+      const nested = await cli(root, ["run", "--modle", "x"])
+      expect(nested.exitCode).toBe(1)
+      expect(nested.stdout).toBe("")
+      expect(nested.stderr).toContain("--model")
+      expect(nested.stderr).toContain("Run `banyancode run --help` for usage.")
+      const help = await cli(root, ["run", "--help"])
+      expect(help.exitCode).toBe(0)
+      expect(help.stdout).toContain("USAGE")
+    } finally {
+      await cleanup(root)
+    }
+  }, 120_000)
+
   test("invalid enum flag prints one line, not a stack", async () => {
     const root = await tmpRoot("banyancode-cli-invalid-")
     try {
