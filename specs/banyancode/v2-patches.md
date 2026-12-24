@@ -409,3 +409,5 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/src/services/updater.test.ts` | fix | covers refusing older releases and ordering base, prerelease and same-base dev builds | — |
 | `packages/core/src/app.ts` | fix | unreleased builds (`0.0.0-<branch>-<build>`, `local`) report the core package version in the User-Agent, because the OpenCode gateway refuses free models to versions it reads as outdated or cannot parse | — |
 | `packages/core/test/app.test.ts` | fix | covers the User-Agent version for released and unreleased builds | — |
+| `packages/cli/src/services/server-connection.ts` | fix | non-TUI commands replace an outdated background service when it has no session running (`GET /api/session/active`), and otherwise keep it with one stderr warning naming both versions and `service restart` | — |
+| `packages/cli/src/commands/handlers/api.ts` | fix | `api` uses the default stale-service handling instead of ignoring a version mismatch | — |
