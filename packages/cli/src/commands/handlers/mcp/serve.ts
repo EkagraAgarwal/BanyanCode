@@ -27,7 +27,8 @@ export default Runtime.handler(
     const password = Option.getOrUndefined(input.password)
     if (password !== undefined && password !== "") argv.push("--password", password)
     const maxTasks = Option.getOrUndefined(input.maxTasks)
-    if (maxTasks !== undefined) argv.push("--max-tasks", String(maxTasks))
+    // Passed through as text: `main` parses integers and "unlimited" and rejects the rest.
+    if (maxTasks !== undefined) argv.push("--max-tasks", maxTasks)
     const tools = Option.getOrUndefined(input.tools)
     if (tools !== undefined && tools !== "") argv.push("--tools", tools)
     const port = Option.getOrUndefined(input.port)

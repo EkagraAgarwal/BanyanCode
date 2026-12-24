@@ -306,8 +306,8 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               Flag.withDescription("Server permission policy for delegated tasks"),
               Flag.optional,
             ),
-            maxTasks: Flag.Int("max-tasks").pipe(
-              Flag.withDescription("Max concurrent delegated tasks (1-32)"),
+            maxTasks: Flag.String("max-tasks").pipe(
+              Flag.withDescription('Max concurrent delegated tasks: a positive integer or "unlimited" (default 4)'),
               Flag.optional,
             ),
             tools: Flag.String("tools").pipe(
