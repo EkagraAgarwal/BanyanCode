@@ -231,13 +231,15 @@ async function run(input: {
   cancel?: (input: { sessionID: string; formID: string }) => Promise<void>
   renderTool?: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError?: (part: SessionMessageAssistantTool) => Promise<void>
-  messages?: (inboxID: string) => SessionMessageInfo[]
+  messages?: (inboxID: string, seen: V2Event[]) => SessionMessageInfo[]
   subagents?: { id: string; parentID: string; updated: number; messages: SessionMessageInfo[] }[]
   wait?: () => Promise<void>
   terminalDelay?: number
+  maxCost?: number
 }) {
   const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
   const values: V2Event[] = [{ id: "evt_connected", type: "server.connected", data: {} }]
+  const seen: V2Event[] = []
   let wake: (() => void) | undefined
   const wait = Promise.withResolvers<void>()
   const stream = (async function* (): AsyncGenerator<V2Event, void, unknown> {
@@ -253,6 +255,7 @@ async function run(input: {
         if (input.terminalDelay) await Bun.sleep(input.terminalDelay)
         setTimeout(wait.resolve, 0)
       }
+      seen.push(value)
       yield value
     }
   })()
@@ -275,7 +278,7 @@ async function run(input: {
     ok({
       data:
         request.sessionID === "ses_1"
-          ? (input.messages?.(promptID) ?? [{ id: promptID, type: "user", text: "hello", time: { created: 1 } }])
+          ? (input.messages?.(promptID, seen) ?? [{ id: promptID, type: "user", text: "hello", time: { created: 1 } }])
           : (input.subagents?.find((session) => session.id === request.sessionID)?.messages ?? []),
       cursor: {},
     }),
@@ -293,6 +296,19 @@ async function run(input: {
         cursor: {},
       }) as never,
   )
+  spyOn(sdk.session, "get").mockImplementation(
+    (request) =>
+      ok({
+        id: request.sessionID,
+        parentID: input.subagents?.find((session) => session.id === request.sessionID)?.parentID,
+      }) as never,
+  )
+  // The server drops the rest of the turn and settles the execution as interrupted.
+  spyOn(sdk.session, "interrupt").mockImplementation(() => {
+    values.splice(0, values.length, settled("interrupted"))
+    wake?.()
+    return ok(undefined) as never
+  })
   spyOn(sdk.session, "prompt").mockImplementation((request) => {
     const messageID = request.id ?? "msg_prompt"
     promptID = messageID
@@ -310,6 +326,7 @@ async function run(input: {
     thinking: false,
     format: input.format ?? "default",
     auto: false,
+    maxCost: input.maxCost,
     attached: input.attached ?? false,
     compatibility: input.compatibility,
     renderTool: input.renderTool ?? (() => Promise.resolve()),
@@ -493,6 +510,108 @@ describe("runNonInteractivePrompt", () => {
     expect(paid.stdout).not.toContain("Usage")
     expect((await output("default", 0)).stderr).toContain("(88% hit) · $0.00\u001b")
     expect((await output("json", 0.0025)).stderr).not.toContain("Usage")
+  })
+
+  describe("--max-cost", () => {
+    const tokens = { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } }
+    const ended = (sessionID: string, assistantMessageID: string, cost: number): V2Event => ({
+      id: `evt_${assistantMessageID}_ended`,
+      created: 2,
+      type: "session.step.ended",
+      durable: { aggregateID: sessionID, seq: 2, version: 1 },
+      data: { sessionID, assistantMessageID, finish: "tool-calls", cost, tokens },
+    })
+    const step = (id: string, cost: number) =>
+      ({
+        id,
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "test-model" },
+        content: [],
+        finish: "tool-calls",
+        cost,
+        tokens,
+        time: { created: 2, completed: 2 },
+      }) satisfies SessionMessageInfo
+    // Three parent steps of $0.30 each; the session lists a step only once its end event has been read.
+    const capped = (input: { maxCost?: number; format?: "default" | "json"; cost?: number; child?: boolean }) => {
+      const cost = input.cost ?? 0.3
+      return capture({
+        format: input.format,
+        maxCost: input.maxCost,
+        turn: (messageID) => [
+          prompted(messageID),
+          ...(input.child ? [ended("ses_child", "msg_child", cost)] : []),
+          ended("ses_1", "msg_a", cost),
+          ended("ses_1", "msg_b", cost),
+          ended("ses_1", "msg_c", cost),
+          settled(),
+        ],
+        messages: (messageID, seen) => [
+          // The step the stop cut short ends with an interrupted-step error.
+          ...seen.flatMap((event) =>
+            event.type === "session.execution.interrupted"
+              ? [{ ...step("msg_cut", 0), error: { type: "aborted", message: "Step interrupted" } }]
+              : [],
+          ),
+          ...seen.flatMap((event) =>
+            event.type === "session.step.ended" && event.data.sessionID === "ses_1"
+              ? [step(event.data.assistantMessageID, cost)]
+              : [],
+          ),
+          { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+        ],
+        subagents: input.child
+          ? [{ id: "ses_child", parentID: "ses_1", updated: 2, messages: [step("msg_child", cost)] }]
+          : undefined,
+      })
+    }
+
+    test("interrupts the run once its spend reaches the cap and exits non-zero", async () => {
+      const output = await capped({ maxCost: 0.5 })
+      expect(output.stderr).toContain("Stopped: \u001b[0mspending cap of $0.50 reached ($0.60 spent)")
+      expect(output.stderr).toContain("· $0.60\u001b")
+      expect(output.stderr.indexOf("Stopped:")).toBeLessThan(output.stderr.indexOf("Usage:"))
+      expect(output.stderr).not.toContain("Step interrupted")
+      expect(output.exitCode).toBe(1)
+    })
+
+    test("leaves a run under the cap unchanged", async () => {
+      const plain = await capped({})
+      const output = await capped({ maxCost: 5 })
+      expect(output).toEqual(plain)
+      expect(output.stderr).toContain("· $0.90\u001b")
+      expect(output.exitCode).toBe(0)
+    })
+
+    test("counts this run's subagent steps toward the cap", async () => {
+      const output = await capped({ maxCost: 0.5, cost: 0.2, child: true })
+      // Child $0.20 plus two parent steps; without the child the cap would wait for the third step.
+      expect(output.stderr).toContain("spending cap of $0.50 reached ($0.60 spent)")
+      expect(output.stderr).toContain("(incl. 1 subagent)")
+    })
+
+    test("reports the stop as a JSON error event", async () => {
+      const output = await capped({ maxCost: 0.5, format: "json" })
+      const errors = output.stdout
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((event) => event.type === "error")
+      expect(errors).toEqual([
+        expect.objectContaining({
+          error: { type: "spending_cap", message: "Stopped: spending cap of $0.50 reached ($0.60 spent)" },
+        }),
+      ])
+      expect(output.stderr).not.toContain("Stopped")
+      expect(output.exitCode).toBe(1)
+    })
+
+    test("warns once when the model reports no price", async () => {
+      const output = await capped({ maxCost: 0.5, cost: 0 })
+      expect(output.stderr.split("--max-cost cannot be enforced")).toHaveLength(2)
+      expect(output.exitCode).toBe(0)
+    })
   })
 
   test("adds this run's subagent sessions, children of children too, to the usage summary", async () => {

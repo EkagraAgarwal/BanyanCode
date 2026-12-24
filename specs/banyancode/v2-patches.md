@@ -55,7 +55,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/snapshot.test.ts` | fix | covers the capture time budget | — |
 | `.husky/pre-push` | fix | unset GIT_DIR so turbo doesn't stall in a linked worktree; check the ledger; skip the full check for tag-only pushes | — |
 | `packages/cli/src/commands/handlers/debug/config.ts` | hook | shows BanyanCode config warnings | — |
-| `packages/cli/src/commands/handlers/run.ts` | hook | prints BanyanCode config warnings before a run | — |
+| `packages/cli/src/commands/handlers/run.ts` | hook | prints BanyanCode config warnings before a run; passes `--max-cost` | — |
 | `packages/cli/src/commands/handlers/session/import.ts` | fix | one-line message for a bad import file | — |
 | `packages/cli/src/framework/error.ts` | fix | one-line errors; stacks behind a debug flag | — |
 | `packages/cli/src/framework/runtime.ts` | hook | v1's `completion` command | — |
@@ -403,7 +403,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/routes/session/dialog-execute.tsx` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.test.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
-| `packages/cli/src/run/noninteractive.ts` | fix | `run` prints "Retrying in Ns (attempt k)" and a `retry` JSON event; a retried step failure no longer decides the error or exit code, the last attempt does; non-JSON `run` ends with one stderr line of the run's tokens, cache hits and cost, including subagent sessions (children of children too) | — |
+| `packages/cli/src/run/noninteractive.ts` | fix | `run` prints "Retrying in Ns (attempt k)" and a `retry` JSON event; a retried step failure no longer decides the error or exit code, the last attempt does; non-JSON `run` ends with one stderr line of the run's tokens, cache hits and cost, including subagent sessions (children of children too); `run --max-cost <dollars>` interrupts the run once that total reaches the cap (checked after each model step), prints `Stopped: spending cap ...` (a `spending_cap` JSON error event) and exits 1 | — |
+| `packages/cli/src/run/run.ts` | hook | passes `run --max-cost` through to the non-interactive runner | — |
 | `packages/cli/test/run/noninteractive.test.ts` | fix | covers a retried step failure and the error after the last retry, and the usage line | — |
 | `packages/core/src/session/projector.ts` | fix | the message adapter returns the latest assistant, completed or not, so a failed step's retry can be cleared | — |
 | `packages/core/test/session-projector.test.ts` | fix | covers clearing a failed step's retry at the continuation step and at interruption | — |
@@ -434,6 +435,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/feature-plugins/system/notifications.ts` | fix | terminal notifications also fire when a run took 30 s or more (not only when the terminal reported blur), subagent questions and permissions notify, and messages name the outcome and session | — |
 | `packages/tui/test/cli/cmd/tui/notifications.test.ts` | fix | covers the new messages, the 30 s rule, subagent asks and a user interrupt | — |
 | `packages/tui/test/attention.test.ts` | fix | covers notifications being on by default and `attention.notifications: false` turning them off | — |
+| `packages/web/src/content/docs/cli.mdx` | hook | documents `run --max-cost` | — |
 | `packages/web/src/content/docs/tui.mdx` | fix | attention docs match the real settings: notifications on by default, sounds off, the 30 s rule, tmux passthrough | — |
 | `packages/tui/src/util/locale.ts` | fix | `Locale.money` keeps up to four decimals below one cent so cheap runs do not read $0.00 | — |
 | `packages/tui/test/util/locale.test.ts` | fix | covers sub-cent money formatting | — |

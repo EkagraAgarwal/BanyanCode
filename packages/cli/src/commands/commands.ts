@@ -579,6 +579,20 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         ),
         title: Flag.String("title").pipe(Flag.withDescription("Session title"), Flag.optional),
         thinking: Flag.Boolean("thinking").pipe(Flag.withDescription("Show thinking blocks"), Flag.withDefault(false)),
+        maxCost: Flag.String("max-cost").pipe(
+          Flag.withDescription(
+            "Stop once this run spends this many dollars, subagents included (checked after each model step)",
+          ),
+          Flag.mapTryCatch(
+            (value) => {
+              const dollars = Number(value.replace(/^\$/, ""))
+              if (!Number.isFinite(dollars) || dollars <= 0) throw new Error("Invalid spending cap")
+              return dollars
+            },
+            () => "Expected a positive dollar amount, such as 0.50",
+          ),
+          Flag.optional,
+        ),
         ...PermissionParams,
       },
     }),
