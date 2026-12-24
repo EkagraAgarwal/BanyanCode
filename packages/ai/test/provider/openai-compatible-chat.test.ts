@@ -693,6 +693,52 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
+  it.effect("replays reasoning_details as an array when models.dev names it as the interleaved field", () =>
+    Effect.gen(function* () {
+      const details = [
+        { type: "reasoning.summary", summary: "Reading files", id: "rs_1", format: "openai-responses-v1", index: 0 },
+        { type: "reasoning.encrypted", data: "opaque", id: "rs_1", format: "openai-responses-v1", index: 1 },
+      ]
+      const stream = sseEvents(
+        deltaChunk({ reasoning_content: "Reading files", reasoning_details: details }),
+        deltaChunk({ tool_calls: [{ index: 0, id: "call_1", function: { name: "lookup", arguments: "{}" } }] }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const models = [
+        model,
+        OpenAICompatibleChat.route
+          .with({ provider: "gateway", endpoint: { baseURL: "https://gateway.test/v1" } })
+          .model({ id: "gateway-model", compatibility: { reasoningField: "reasoning_details" } }),
+      ]
+
+      yield* Effect.forEach(models, (selected) =>
+        Effect.gen(function* () {
+          const response = yield* LLMClient.generate(ai.request({ model: selected, prompt: "Read." })).pipe(
+            Effect.provide(fixedResponse(stream)),
+          )
+          const replay = yield* compileRequest(ai.request({ model: selected, messages: [response.message] }))
+          expect(replay.body.messages[0]).toMatchObject({
+            role: "assistant",
+            reasoning_content: "Reading files",
+            reasoning_details: details,
+          })
+        }),
+      )
+
+      const fromOtherModel = yield* compileRequest(
+        ai.request({
+          model: models[1],
+          messages: [
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Sunny" }),
+          ],
+        }),
+      )
+      expect(fromOtherModel.body.messages[0]).not.toHaveProperty("reasoning_details")
+      expect(fromOtherModel.body.messages[0]).not.toHaveProperty("reasoning_content")
+    }),
+  )
+
   it.effect("rejects tool changes after a terminal chunk", () =>
     Effect.gen(function* () {
       const error = yield* LLMClient.generate(request).pipe(
