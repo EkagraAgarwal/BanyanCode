@@ -42,8 +42,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const fromConfig = (config: BanyanConfigInfo): LspStatus => {
   const raw = config.banyancode_lsp
   const idleTimeoutMs = resolveIdleTimeoutMs(config.banyancode_lsp_idle_timeout_ms)
-  if (raw === true) return { enabled: true, idleTimeoutMs, servers: [] }
-  if (raw === false || raw === undefined) return { enabled: false, idleTimeoutMs, servers: [] }
+  if (raw === true || raw === undefined) return { enabled: true, idleTimeoutMs, servers: [] }
+  if (raw === false) return { enabled: false, idleTimeoutMs, servers: [] }
   if (!isRecord(raw)) return { enabled: false, idleTimeoutMs, servers: [] }
   const servers = Object.entries(raw).map(([id, entry]): LspServerStatus => {
     const detail = (isRecord(entry) ? entry : {}) as Record<string, unknown>

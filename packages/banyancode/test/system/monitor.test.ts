@@ -45,7 +45,8 @@ describe("system monitor", () => {
 
 describe("LSP config status", () => {
   test("boolean and object forms map to the TUI status shape", () => {
-    expect(lspStatus({} as Info)).toMatchObject({ enabled: false, servers: [] })
+    expect(lspStatus({} as Info)).toMatchObject({ enabled: true, servers: [] })
+    expect(lspStatus({ banyancode_lsp: false } as Info)).toMatchObject({ enabled: false, servers: [] })
     expect(lspStatus({ banyancode_lsp: true } as Info)).toMatchObject({ enabled: true, servers: [] })
     const status = lspStatus({
       banyancode_lsp: {

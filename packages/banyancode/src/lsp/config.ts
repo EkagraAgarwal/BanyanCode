@@ -20,6 +20,9 @@ import type { Flags, Info } from "./types.js"
  * enables the built-ins, and a record overlays per-server overrides on top of
  * the host record. An unset `banyancode_lsp` leaves the host `lsp` key in
  * charge, so an OpenCode-style config keeps working after re-platforming.
+ *
+ * With neither key set the runtime is on, but only for servers already on the
+ * machine: nothing is downloaded until the user opts in with either key.
  */
 
 export const DEFAULT_LSP_IDLE_TIMEOUT_MS = 5 * 60 * 1000
@@ -151,11 +154,12 @@ export const resolveConfig = (input: {
   readonly banyanIdleTimeoutMs?: unknown
   readonly env?: NodeJS.ProcessEnv
 }): Resolved => {
-  const env = input.env ?? process.env
-  const flags = resolveFlags(env)
   const host = coerceSetting(input.host)
   const banyan = coerceSetting(input.banyan)
-  const enabled = banyan === undefined ? host === true || typeof host === "object" : banyan !== false
+  const envFlags = resolveFlags(input.env ?? process.env)
+  // Unset everywhere means on by default, but never downloads a server.
+  const flags = banyan === undefined && host === undefined ? { ...envFlags, disableLspDownload: true } : envFlags
+  const enabled = banyan === undefined ? host !== false : banyan !== false
   const idleTimeoutMs = resolveIdleTimeoutMs(input.banyanIdleTimeoutMs)
 
   if (!enabled) {

@@ -265,7 +265,7 @@ const infoFields = {
   banyancode_tool_search_defer: Schema.optional(Schema.Boolean),
   banyancode_lsp: Schema.optional(LSP).annotate({
     description:
-      "Enable or configure BanyanCode's LSP servers. Omit or set to false to disable, true to enable built-ins, or an object to enable built-ins with overrides.",
+      "Enable or configure BanyanCode's LSP servers, which report errors in edited files. Omit to use only built-in servers already installed (on PATH or in the project), set to false to disable, true to enable built-ins and let them download missing servers, or an object to do that with overrides.",
   }),
   banyancode_lsp_idle_timeout_ms: Schema.optional(Schema.Number).annotate({
     description:

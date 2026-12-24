@@ -37,7 +37,8 @@ const switchValue = (text: string): "on" | "off" | "toggle" | undefined => {
   return undefined
 }
 
-const lspIsOn = (value: unknown): boolean => value === true || (typeof value === "object" && value !== null)
+// Unset means on: built-in servers already on the machine run by default.
+const lspIsOn = (value: unknown): boolean => value !== false
 
 export const WEBSEARCH_FREE_TEMPLATE = [
   "Search the web using DuckDuckGo HTML.",
