@@ -103,7 +103,7 @@ async function nextView(setup: Setup) {
 
 /** One view back: CONFIG -> AGENTS -> SESSIONS -> CHAT. */
 async function previousView(setup: Setup) {
-  setup.mockInput.pressKey("[", { ctrl: true })
+  setup.mockInput.pressKey("\\", { ctrl: true })
   await setup.waitForVisualIdle({ quietFrames: 2 })
 }
 

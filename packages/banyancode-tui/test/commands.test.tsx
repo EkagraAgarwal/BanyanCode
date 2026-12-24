@@ -112,6 +112,15 @@ test("palette registers the v1 BanyanCode ids and slash intercepts", () => {
   })
 })
 
+test("view keys avoid ctrl+[, which most terminals send as escape", () => {
+  const recorded = recordingContext()
+  const cleanup = BanyanTui.setup(recorded.context)
+  if (typeof cleanup === "function") void cleanup()
+  const bind = (id: string) => recorded.commands.find((command) => command.id === id)?.bind
+  expect(bind("tabs.next")).toBe("ctrl+]")
+  expect(bind("tabs.previous")).toBe("ctrl+\\")
+})
+
 test("models.refresh re-syncs only the current location's model catalog", async () => {
   const recorded = recordingContext()
   const cleanup = BanyanTui.setup(recorded.context)

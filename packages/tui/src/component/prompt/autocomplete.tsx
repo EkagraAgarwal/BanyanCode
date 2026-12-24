@@ -1022,7 +1022,10 @@ export function Autocomplete(props: {
                       flexShrink={1}
                       minWidth={0}
                     >
-                      {" " + option().description?.replace(/\s+/g, " ").trim()}
+                      {Locale.truncateWidth(
+                        " " + option().description?.replace(/\s+/g, " ").trim(),
+                        contentWidth() - stringWidth(option().display),
+                      )}
                     </text>
                   </Show>
                   <Show when={!confirmingAction() && label()}>

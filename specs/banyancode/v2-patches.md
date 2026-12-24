@@ -185,7 +185,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/ui/session-rails.tsx` | hook | v1 resize handle and collapsed rail for the side columns | — |
 | `packages/tui/src/ui/dialog-help.tsx` | fix | `/help` lists the essential keys (commands, model, agent, sessions, views, new line, stop) read from the live keymap, plus the `/`, `@` and `!` prompt prefixes, instead of a single pointer to the palette | — |
 | `packages/tui/test/component/dialog-help.test.tsx` | fix | help shows registered commands with their configured keys and leaves out unregistered ones, narrow and wide | — |
-| `packages/tui/src/component/prompt/autocomplete.tsx` | fix | a command offered by both client and server is listed once; a mounted surface's own `@` rows are listed before the host's file, agent and reference matches | — |
+| `packages/tui/src/component/prompt/autocomplete.tsx` | fix | a command offered by both client and server is listed once; a mounted surface's own `@` rows are listed before the host's file, agent and reference matches; a cut slash-command description ends with an ellipsis | — |
 | `packages/tui/src/routes/home.tsx` | hook | `home.logo` and `home.bottom` slots, size-only gap and centring rules, and a prompt without its own footer row so the full layout fits 120x40 | — |
 | `packages/plugin/src/tui/context.ts` | hook | declares the `home.logo` slot, `ui.animations`, `ui.sessionLayout`, `slash.forwardToServer`, the panel `bleed` option (a panel can take the whole main area), the `ui.composer` seams (submit interceptor, `@` suggestions, route label, placeholder, focus-with-text) and message history paging (`more`, `loading`, `loadMore`) | - |
 | `packages/client/src/solid/data.ts` | fix | bounds loaded message history per session (`MESSAGE_HISTORY_CAP`); keeps older appended pages across a fresh newest-window refetch, except a reconnect resync, which replaces the transcript so a message the server dropped leaves with it; clears the retry of a failed partial step when the continuation step starts or the execution ends | - |
@@ -284,7 +284,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/test/context/theme.test.tsx` | fix | covers the default and a configured theme winning | — |
 | `packages/tui/test/theme/v2/banyan.test.ts` | hook | covers the `banyan` roles and contrast | — |
 | `packages/tui/test/theme/v2/growth.test.ts` | hook | every built-in theme resolves the `growth` roles | — |
-| `packages/tui/test/cli/tui/dialog-select.test.tsx` | fix | pins the theme a cursor-color test compares against | — |
+| `packages/tui/test/cli/tui/dialog-select.test.tsx` | fix | pins the theme a cursor-color test compares against; covers the taller list in a 24-row terminal | — |
 | `packages/tui/test/sidebar-scroll.test.tsx` | hook | covers the gap between sidebar content and its scrollbar | — |
 | `packages/tui/src/component/spinner-frames.ts` | hook | the redesign's `SPROUT` spinner frames | — |
 | `packages/tui/src/component/dialog-config.tsx` | hook | "Chat layout" setting for `session_layout`, showing the classic default | — |
@@ -445,3 +445,5 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/prompt/history.tsx` | fix | `list()` hands the stored prompts to the history search | — |
 | `packages/tui/test/prompt-history-search.test.tsx` | fix | covers history search order, one-line rows, filtering, restore, escape and the empty state | — |
 | `services/www/src/docs/content/cli/keybinds.mdx` | fix | lists `prompt.history.search` (`<leader>h`) | — |
+| `packages/tui/src/ui/dialog-select.tsx` | fix | in short terminals the list fills the free height (9 rows at 80x24 instead of 6) | — |
+| `packages/tui/test/prompt/slash-description.test.tsx` | fix | covers the ellipsis on a cut slash-command description at 80 columns | — |
