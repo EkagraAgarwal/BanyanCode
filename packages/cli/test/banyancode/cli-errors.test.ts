@@ -165,7 +165,9 @@ describe("CLI error reporting", () => {
             unknownKeys: [{ file: "/p/banyancode.json", keys: ["banyancode_bogus_key"] }],
             errors: [{ file: "/p/banyancode.json", message: "invalid JSON/JSONC: Unexpected token" }],
           })
-        : undefined,
+        : url.pathname === "/api/rpc/banyancode/tools"
+          ? rpcOutput({ tools: [] })
+          : undefined,
     )
     try {
       const result = await cli(root, ["tools", "--server", fake.url])
