@@ -42,6 +42,9 @@ const CONTINUE_AFTER_INCOMPLETE_STREAM =
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
 
+const CONTINUE_AFTER_EMPTY_STOP =
+  "Your previous response had no visible output. Continue and produce a visible response."
+
 /** One logical Step's continuation decision. `retry` loops inside the same Step. */
 type StepOutcome = "continue" | "finalize" | "done" | "retry"
 
@@ -409,6 +412,23 @@ const layer = Layer.effect(
               if (outcome.needsContinuation) return "continue" as const
               if (structured) return "finalize" as const
             }
+            if (outcome.emptyStop) {
+              // The current response is included. User input or any step with visible output breaks the streak.
+              const recent = (yield* store.context(sessionID))
+                .filter((message) => message.type === "user" || message.type === "assistant")
+                .slice(-3)
+              if (recent.length === 3 && recent.every(isEmptyStop))
+                return yield* new StepFailedError({
+                  error: {
+                    type: "empty-response",
+                    message:
+                      "The model stopped three times in a row without any text or tool call. Try again or switch models.",
+                  },
+                })
+              yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_STOP })
+              assistantMessageID = SessionMessage.ID.create()
+              return "retry" as const
+            }
             if (loaded.session.parentID && (partial || valid !== undefined)) {
               const session = yield* store.get(sessionID)
               yield* bus.publish(SessionEvent.MetadataUpdated, {
@@ -567,3 +587,11 @@ export const node = makeLocationNode({
     Database.node,
   ],
 })
+
+function isEmptyStop(message: SessionMessage.Info) {
+  return (
+    message.type === "assistant" &&
+    message.finish === "stop" &&
+    !message.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim() !== ""))
+  )
+}

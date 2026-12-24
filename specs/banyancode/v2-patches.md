@@ -416,3 +416,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/src/shell.ts` | fix | shell results keep both ends through `HeadTail.clip`, reading only the first and last page of the saved output when it is over two pages, instead of only the tail | upstream #67159 (written separately) |
 | `packages/core/src/tool-output.ts` | fix | MCP, plugin and Code Mode output keeps both ends through `HeadTail.clip` instead of only the head; file items keep their places | upstream #65524 (written separately) |
 | `packages/core/test/tool-output.test.ts` | fix | covers both ends of a 5,000-line result within the default limits and the clipped marker format | — |
+| `packages/core/src/session/runner/llm.ts` | fix | backport: a stop with no text and no tool call (for example reasoning only) gets a synthetic nudge, at most 2 in a row, then fails with `empty-response` | [#73539](https://github.com/anomalyco/opencode/pull/73539) |
+| `packages/core/src/session/runner/publish-llm-event.ts` | fix | backport: the step record says whether the step produced non-whitespace text or a tool call | [#73539](https://github.com/anomalyco/opencode/pull/73539) |
+| `packages/core/src/session/runner/step.ts` | fix | backport: `Completed` carries `emptyStop` | [#73539](https://github.com/anomalyco/opencode/pull/73539) |
+| `packages/core/test/session-runner.test.ts` | fix | backport: empty stop nudge, cap and reset; fixtures that ended with an empty stop now end with text | [#73539](https://github.com/anomalyco/opencode/pull/73539) |
+| `packages/core/test/session-step.test.ts` | fix | backport: `Completed` carries `emptyStop` | [#73539](https://github.com/anomalyco/opencode/pull/73539) |

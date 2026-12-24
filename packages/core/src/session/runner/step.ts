@@ -30,7 +30,8 @@ import { createLLMEventPublisher } from "./publish-llm-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
 export type Outcome = Data.TaggedEnum<{
-  Completed: { readonly needsContinuation: boolean }
+  /** `emptyStop`: the model ended with "stop" but produced no text or tool call, for example reasoning only. */
+  Completed: { readonly needsContinuation: boolean; readonly emptyStop: boolean }
   Retry: { readonly error: SessionError.Error; readonly decision: SessionRunnerRetry.Decision }
   Continue: {
     readonly error: SessionError.Error
@@ -286,7 +287,7 @@ export const make = Effect.gen(function* () {
 
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
         if (tools.declines.length > 0) {
-          if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+          if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true, emptyStop: false })
           return yield* Effect.interrupt
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
@@ -294,7 +295,10 @@ export const make = Effect.gen(function* () {
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation = input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
-        return Outcome.Completed({ needsContinuation })
+        return Outcome.Completed({
+          needsContinuation,
+          emptyStop: record.finish?.finish === "stop" && !record.visibleOutput,
+        })
       }),
     )
   }, Effect.scoped)
