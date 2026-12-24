@@ -587,7 +587,15 @@ export async function runNonInteractivePrompt(input: Input) {
   }
 
   // Steps report their cost only when they end, so a run can overshoot the cap by the step that crosses it.
-  const checkCap = async (cap: number, step: { cost: number; tokens: { input: number; output: number } }) => {
+  const checkCap = async (
+    cap: number,
+    step: {
+      sessionID: string
+      assistantMessageID: string
+      cost: number
+      tokens: { input: number; output: number }
+    },
+  ) => {
     if (!unpriced && step.cost === 0 && step.tokens.input + step.tokens.output > 0) {
       unpriced = true
       UI.println(
@@ -595,8 +603,18 @@ export async function runNonInteractivePrompt(input: Input) {
         UI.Style.TEXT_NORMAL + "--max-cost cannot be enforced: the model reports no price",
       )
     }
-    const usage = await runUsage(input.client, input.sessionID, await projectedMessages())
+    const projected = await projectedMessages()
+    const usage = await runUsage(input.client, input.sessionID, projected)
     if (!usage || usage.total.cost < cap) return
+    // The runner only continues after a step that called tools, so a main-session step without tool calls is the
+    // final answer. Interrupting after it would stop nothing; the end-of-run warning covers that case.
+    const ended = projected.messages.find((message) => message.id === step.assistantMessageID)
+    if (
+      step.sessionID === input.sessionID &&
+      ended?.type === "assistant" &&
+      ended.content.every((item) => item.type !== "tool")
+    )
+      return
     capped = true
     interrupted = true
     await input.client.session.interrupt({ sessionID: input.sessionID }).catch(() => {})

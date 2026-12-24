@@ -521,14 +521,26 @@ describe("runNonInteractivePrompt", () => {
       durable: { aggregateID: sessionID, seq: 2, version: 1 },
       data: { sessionID, assistantMessageID, finish: "tool-calls", cost, tokens },
     })
-    const step = (id: string, cost: number) =>
+    // A step that called a tool, which the runner continues after. The call stays running so the output shows no
+    // tool line; a final answer has no tool call.
+    const step = (id: string, cost: number, answer = false) =>
       ({
         id,
         type: "assistant",
         agent: "build",
         model: { providerID: "test", id: "test-model" },
-        content: [],
-        finish: "tool-calls",
+        content: answer
+          ? []
+          : [
+              {
+                type: "tool",
+                id: `call_${id}`,
+                name: "read",
+                state: { status: "running", input: {}, metadata: {} },
+                time: { created: 2 },
+              },
+            ],
+        finish: answer ? "stop" : "tool-calls",
         cost,
         tokens,
         time: { created: 2, completed: 2 },
@@ -540,6 +552,7 @@ describe("runNonInteractivePrompt", () => {
       cost?: number
       child?: boolean
       final?: boolean
+      answer?: boolean
     }) => {
       const cost = input.cost ?? 0.3
       return capture({
@@ -556,7 +569,7 @@ describe("runNonInteractivePrompt", () => {
         messages: (messageID, seen) => [
           // The final answer step whose end the live stream never read.
           ...(input.final && seen.some((event) => event.type === "session.execution.succeeded")
-            ? [step("msg_final", cost)]
+            ? [step("msg_final", cost, true)]
             : []),
           // The step the stop cut short ends with an interrupted-step error.
           ...seen.flatMap((event) =>
@@ -566,7 +579,7 @@ describe("runNonInteractivePrompt", () => {
           ),
           ...seen.flatMap((event) =>
             event.type === "session.step.ended" && event.data.sessionID === "ses_1"
-              ? [step(event.data.assistantMessageID, cost)]
+              ? [step(event.data.assistantMessageID, cost, input.answer && event.data.assistantMessageID === "msg_c")]
               : [],
           ),
           { id: messageID, type: "user", text: "hello", time: { created: 1 } },
@@ -626,6 +639,17 @@ describe("runNonInteractivePrompt", () => {
       const json = await capped({ maxCost: 1, final: true, format: "json" })
       expect(json.stdout).not.toContain('"error"')
       expect(json.stderr).toBe("")
+      expect(json.exitCode).toBe(0)
+    })
+
+    test("does not interrupt after the final answer step even when its end arrives live", async () => {
+      // The third step is the answer, so the run is already over when it crosses the cap.
+      const output = await capped({ maxCost: 0.8, answer: true })
+      expect(output.stderr).toContain("Spent $0.90, over the $0.80 spending cap")
+      expect(output.stderr).not.toContain("Stopped")
+      expect(output.exitCode).toBe(0)
+      const json = await capped({ maxCost: 0.8, answer: true, format: "json" })
+      expect(json.stdout).not.toContain('"error"')
       expect(json.exitCode).toBe(0)
     })
 
