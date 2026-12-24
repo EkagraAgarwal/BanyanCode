@@ -209,7 +209,8 @@ function listing(branch: Branch, mine: ReadonlySet<string>, now: number) {
 }
 
 function freshness(snapshot: Snapshot, now: number) {
-  const fetched = snapshot.fetched === undefined ? "never fetched" : `fetched ${ago(now - snapshot.fetched)}`
+  const fetched =
+    snapshot.fetched === undefined ? "not fetched by BanyanCode yet" : `fetched ${ago(now - snapshot.fetched)}`
   return snapshot.error === undefined ? fetched : `${fetched}; last fetch failed: ${snapshot.error}`
 }
 
@@ -233,6 +234,7 @@ async function fetchLocked(where: Location, remote: string) {
   mkdirSync(where.dir, { recursive: true })
   const lock = path.join(where.dir, "team.fetch.lock")
   if (!takeLock(lock)) return undefined
+  held.add(lock)
   const at = Date.now()
   const result = await run(
     where.worktree,
@@ -252,6 +254,7 @@ async function fetchLocked(where: Location, remote: string) {
     FETCH_TIMEOUT_MS,
   )
   rmSync(lock, { force: true })
+  held.delete(lock)
   return { at, ...(result.error === undefined ? {} : { error: result.error }) }
 }
 
@@ -339,6 +342,15 @@ async function git(cwd: string, args: ReadonlyArray<string>) {
   return (await run(cwd, args, GIT_TIMEOUT_MS)).stdout
 }
 
+// A detached git outlives this process, so a short `banyancode run` would leave its fetch
+// (and our fetch lock) behind.
+const running = new Set<number>()
+const held = new Set<string>()
+process.once("exit", () => {
+  running.forEach(kill)
+  held.forEach((lock) => rmSync(lock, { force: true }))
+})
+
 function run(cwd: string, args: ReadonlyArray<string>, timeout: number) {
   return new Promise<{ readonly stdout: string; readonly error?: string }>((resolve) => {
     const child = spawn("git", [...args], {
@@ -350,6 +362,7 @@ function run(cwd: string, args: ReadonlyArray<string>, timeout: number) {
       detached: true,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
     })
+    if (child.pid !== undefined) running.add(child.pid)
     const out: Buffer[] = []
     const err: Buffer[] = []
     child.stdout.on("data", (chunk: Buffer) => out.push(chunk))
@@ -358,6 +371,7 @@ function run(cwd: string, args: ReadonlyArray<string>, timeout: number) {
     const timer = setTimeout(() => kill(child.pid), timeout)
     const finish = (code: number | null, failure?: string) => {
       clearTimeout(timer)
+      if (child.pid !== undefined) running.delete(child.pid)
       if (code === 0) return resolve({ stdout: Buffer.concat(out).toString("utf8") })
       const reason = failure ?? Buffer.concat(err).toString("utf8").trim().split("\n").at(-1) ?? ""
       resolve({
@@ -373,7 +387,8 @@ function run(cwd: string, args: ReadonlyArray<string>, timeout: number) {
 function kill(pid: number | undefined) {
   if (pid === undefined) return
   try {
-    process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL")
+    // SIGTERM, not SIGKILL: git removes its ref lock files on TERM, so a later fetch by the user still works.
+    process.kill(process.platform === "win32" ? pid : -pid, "SIGTERM")
   } catch {
     // Already gone.
   }

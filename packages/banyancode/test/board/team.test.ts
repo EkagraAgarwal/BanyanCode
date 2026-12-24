@@ -139,7 +139,7 @@ describe("team view", () => {
     expect(snapshot.error).toBeString()
     expect(snapshot.fetched).toBeUndefined()
     expect(Team.others(snapshot, where).map((branch) => branch.name)).toContain("alice-login")
-    expect(Team.render({ snapshot, branch: where.branch })).toContain("never fetched; last fetch failed:")
+    expect(Team.render({ snapshot, branch: where.branch })).toContain("not fetched by BanyanCode yet; last fetch failed:")
   })
 
   test("a repository without a remote has no team view", async () => {
