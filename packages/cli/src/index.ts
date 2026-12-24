@@ -137,6 +137,7 @@ const Handlers = Runtime.handlers(Commands, {
   },
   "websearch-free": () => import("./commands/handlers/banyancode/websearch-free"),
   tools: () => import("./commands/handlers/banyancode/tools"),
+  team: () => import("./commands/handlers/banyancode/team"),
   telemetry: {
     status: () => import("./commands/handlers/banyancode/telemetry/status"),
     on: () => import("./commands/handlers/banyancode/telemetry/on"),

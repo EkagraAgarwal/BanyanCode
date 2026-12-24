@@ -969,6 +969,15 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         }),
       ],
     }),
+    Spec.make("team", {
+      description: "Show what teammates change on the branches they pushed, and where it overlaps your changes",
+      params: {
+        offline: Flag.Boolean("offline").pipe(
+          Flag.withDescription("Do not fetch the remote; use the branches fetched before"),
+          Flag.withDefault(false),
+        ),
+      },
+    }),
   ],
 })
 

@@ -18,7 +18,8 @@
     "./config": "./src/config/index.ts",
     "./storage": "./src/storage/index.ts",
     "./grammar": "./src/grammar.ts",
-    "./board": "./src/board/board.ts"
+    "./board": "./src/board/board.ts",
+    "./team": "./src/board/team.ts"
   },
   "imports": {
     "#sqlite": {
