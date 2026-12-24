@@ -440,3 +440,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/util/locale.ts` | fix | `Locale.money` keeps up to four decimals below one cent so cheap runs do not read $0.00 | — |
 | `packages/tui/test/util/locale.test.ts` | fix | covers sub-cent money formatting | — |
 | `packages/tui/src/feature-plugins/sidebar/context.tsx` | fix | spend uses `Locale.money`, so sub-cent cost does not read $0.00 | — |
+| `packages/tui/src/component/dialog-prompt-history.tsx` | fix | prompt history search (`prompt.history.search`, `ctrl+x h`): earlier prompts newest first, one line each, filtered by words; Enter restores the prompt into the composer without sending | — |
+| `packages/tui/src/prompt/history.tsx` | fix | `list()` hands the stored prompts to the history search | — |
+| `packages/tui/test/prompt-history-search.test.tsx` | fix | covers history search order, one-line rows, filtering, restore, escape and the empty state | — |
+| `services/www/src/docs/content/cli/keybinds.mdx` | fix | lists `prompt.history.search` (`<leader>h`) | — |

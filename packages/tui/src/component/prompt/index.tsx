@@ -38,6 +38,7 @@ import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
+import { DialogPromptHistory } from "../dialog-prompt-history"
 import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./autocomplete"
 import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { Locale } from "../../util/locale"
@@ -678,6 +679,7 @@ export function Prompt(props: PromptProps) {
       "prompt.stash",
       "prompt.stash.pop",
       "prompt.stash.list",
+      "prompt.history.search",
       "prompt.skills",
       "session.interrupt",
       "session.background",
@@ -783,6 +785,13 @@ export function Prompt(props: PromptProps) {
       }),
     }
   })
+
+  function restoreHistoryEntry(item: PromptInfo) {
+    input.setText(item.text)
+    setStore("prompt", item)
+    setStore("mode", item.mode ?? "normal")
+    restoreExtmarksFromPrompt(item)
+  }
 
   function restoreExtmarksFromPrompt(prompt: PromptInfo) {
     input.extmarks.clear()
@@ -949,6 +958,22 @@ export function Prompt(props: PromptProps) {
           ))
         },
       },
+      {
+        title: "Search prompt history",
+        name: "prompt.history.search",
+        category: "Prompt",
+        run: () => {
+          dialog.replace(() => (
+            <DialogPromptHistory
+              history={history.list()}
+              onSelect={(entry) => {
+                restoreHistoryEntry(entry)
+                input.gotoBufferEnd()
+              }}
+            />
+          ))
+        },
+      },
     ].map(
       ({ name, category, ...command }) =>
         ({
@@ -1066,10 +1091,7 @@ export function Prompt(props: PromptProps) {
 
             const item = history.move(-1, input.plainText)
             if (!item) return false
-            input.setText(item.text)
-            setStore("prompt", item)
-            setStore("mode", item.mode ?? "normal")
-            restoreExtmarksFromPrompt(item)
+            restoreHistoryEntry(item)
             input.cursorOffset = 0
           },
         },
@@ -1106,10 +1128,7 @@ export function Prompt(props: PromptProps) {
 
             const item = history.move(1, input.plainText)
             if (!item) return false
-            input.setText(item.text)
-            setStore("prompt", item)
-            setStore("mode", item.mode ?? "normal")
-            restoreExtmarksFromPrompt(item)
+            restoreHistoryEntry(item)
             input.cursorOffset = measure(item.text)
           },
         },
@@ -1229,10 +1248,7 @@ export function Prompt(props: PromptProps) {
     }
     const restoreEntry = () => {
       if (disposed || input.isDestroyed || input.plainText !== "") return
-      input.setText(entry.text)
-      setStore("prompt", entry)
-      setStore("mode", entry.mode ?? "normal")
-      restoreExtmarksFromPrompt(entry)
+      restoreHistoryEntry(entry)
       input.cursorOffset = measure(entry.text)
     }
     const fail = (title: string, error: unknown) => {
