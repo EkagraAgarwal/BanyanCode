@@ -3,7 +3,7 @@ import { createMemo, Show, type JSX } from "solid-js"
 import { useTheme } from "../../context/theme"
 import { useConfig } from "../../config"
 import { Slot } from "../../plugin/render"
-import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
+import { displayLabel } from "@opencode/util/session-title-fallback"
 import { TextAttributes, type RGBA, type ScrollAcceleration } from "@opentui/core"
 import "../../component/title-shimmer"
 
@@ -77,7 +77,7 @@ export function Sidebar(props: { sessionID: string; width?: number }) {
             fg={theme.text.base}
             rename={{
               pending: data.session.title.pending(props.sessionID),
-              title: withTimestampedFallback(session()),
+              title: displayLabel(session()),
             }}
             enabled={config.animations ?? true}
             backdrop={theme.background.raised.base}
@@ -87,7 +87,7 @@ export function Sidebar(props: { sessionID: string; width?: number }) {
                 : TextAttributes.BOLD
             }
           >
-            {withTimestampedFallback(session())}
+            {displayLabel(session())}
           </title_shimmer>
         </box>
         <SidebarScroll

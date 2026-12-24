@@ -5,7 +5,7 @@ import { isDeepEqual } from "remeda"
 import { createSimpleContext } from "./helper"
 import { useClient } from "./client"
 import { locationKey, useData } from "./data"
-import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
+import { displayLabel } from "@opencode/util/session-title-fallback"
 import { useEvent } from "./event"
 import { useRoute } from "./route"
 import { useConfig } from "../config"
@@ -118,7 +118,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
     const root = (sessionID: string) => data.session.root(sessionID)
     const title = (sessionID: string, persisted?: string, fallback?: string) => {
       const session = data.session.get(sessionID)
-      return session?.title ?? persisted ?? fallback ?? (session ? withTimestampedFallback(session) : undefined)
+      return session?.title ?? persisted ?? fallback ?? (session ? displayLabel(session) : undefined)
     }
     const isUnread = (sessionID: string) => {
       const info = data.session.get(sessionID)

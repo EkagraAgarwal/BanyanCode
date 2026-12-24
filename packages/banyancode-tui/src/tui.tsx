@@ -72,11 +72,13 @@ export default Plugin.define({
               id: `${entry.file}\0${entry.message}`,
               file: entry.file,
               text: entry.message,
+              model: false,
             })),
             ...(status.notices ?? []).map((notice) => ({
               id: `${notice.file}\0${notice.key}`,
               file: notice.file,
               text: `"${notice.key}" ${notice.message}`,
+              model: notice.kind === "model",
             })),
           ].filter((line) => !told.has(line.id))
           if (lines.length === 0) return
@@ -91,7 +93,7 @@ export default Plugin.define({
               `• ${line.text}`,
             ])
           context.ui.toast.show({
-            title: lines.length === 1 ? "Config setting ignored" : "Config settings ignored",
+            title: noticeTitle(lines.filter((line) => line.model).length, lines.length),
             message: [
               ...shown,
               ...(lines.length > 3 ? [`and ${lines.length - 3} more (banyancode debug config)`] : []),
@@ -723,6 +725,13 @@ export default Plugin.define({
     }
   },
 })
+
+// An unavailable model is not ignored: another model runs in its place, which the message names.
+function noticeTitle(models: number, total: number) {
+  if (models === total) return models === 1 ? "Model not available" : "Models not available"
+  if (models > 0) return "Config needs attention"
+  return total === 1 ? "Config setting ignored" : "Config settings ignored"
+}
 
 export { createLive }
 export type { Live }

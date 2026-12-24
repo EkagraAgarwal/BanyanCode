@@ -8,6 +8,7 @@ export interface ConfigNotice {
   readonly file: string
   readonly key: string
   readonly message: string
+  readonly kind?: "model"
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -187,6 +188,7 @@ export const modelNotices = (
       return {
         file: setting.file,
         key: setting.key,
+        kind: "model",
         // Short sentences: the TUI shows this in a 60-column toast, where long clauses split model ids.
         message: [
           `is "${setting.model}", which is not available.`,

@@ -4,7 +4,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { RGBA } from "@opentui/core"
 import { createSignal } from "solid-js"
-import { Resume, fitTitle, relativeAge, RESUME_ROWS, sessionTitle } from "../src/components/home/resume"
+import { Resume, fitTitle, relativeAge, RESUME_ROWS } from "../src/components/home/resume"
 import type { Growth } from "../src/components/home/growth"
 import { context, mount, session } from "./harness"
 
@@ -96,14 +96,7 @@ test("titles truncate with an ellipsis instead of wrapping", () => {
   expect(fitTitle("a very long session title", 10)).toBe("a very lo…")
 })
 
-test("untitled sessions use the host's timestamped fallback, not a blank row", () => {
-  const time = { created: Date.UTC(2026, 0, 2, 3, 4, 5), updated: Date.UTC(2026, 0, 2, 3, 4, 5) }
-  expect(sessionTitle({ parentID: undefined, time })).toBe("New session - 2026-01-02T03:04:05.000Z")
-  expect(sessionTitle({ parentID: "ses_parent", time })).toBe("Child session - 2026-01-02T03:04:05.000Z")
-  expect(sessionTitle({ title: "Named", parentID: undefined, time })).toBe("Named")
-})
-
-test("renders the fallback label for an untitled session", async () => {
+test("an untitled session shows the shared short label, not a blank row", async () => {
   const created = Date.UTC(2026, 0, 2, 3, 4, 5)
   const app = await render(
     styled([
@@ -115,7 +108,9 @@ test("renders the fallback label for an untitled session", async () => {
   )
   try {
     const text = app.captureCharFrame().replace(/\s+/g, " ")
-    expect(text).toContain("1 New session - 2026-01-02T03:04:05.000Z")
+    // The same short label as the sidebar, the tabs and the Sessions view; the row shows its age.
+    expect(text).toContain("1 New session")
+    expect(text).not.toContain("2026-01-02T")
   } finally {
     app.renderer.destroy()
   }
