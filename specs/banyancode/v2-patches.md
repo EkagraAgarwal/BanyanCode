@@ -168,7 +168,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/component/error-component.tsx` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/tui/src/component/logo.tsx` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/tui/src/component/terminal-pane.tsx` | branding | user-visible text, commands and URLs say BanyanCode | — |
-| `packages/tui/src/config/index.tsx` | hook | adds the `session_layout` chat-layout setting, classic by default; user-visible text, commands and URLs say BanyanCode | — |
+| `packages/tui/src/config/index.tsx` | hook | adds the `session_layout` chat-layout setting, classic by default; turns `attention.notifications` on by default; user-visible text, commands and URLs say BanyanCode | — |
 | `packages/tui/src/context/program-status.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/tui/src/feature-plugins/sidebar/footer.tsx` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/tui/src/feature-plugins/system/stats.tsx` | branding | user-visible text, commands and URLs say BanyanCode | — |
@@ -431,3 +431,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/component/dialog-model.tsx` | fix | picking a model closes the picker and keeps the remembered or default variant (toast points to `/variants`) instead of opening a second "Select variant" list | — |
 | `packages/tui/test/component/dialog-model.test.tsx` | fix | covers picking a model with variants: picker closes, no variant list, variant stays default | — |
 | `packages/tui/test/command-selection.test.tsx` | fix | sets the variant with the cycle key now that the model picker no longer opens the variant list | — |
+| `packages/tui/src/feature-plugins/system/notifications.ts` | fix | terminal notifications also fire when a run took 30 s or more (not only when the terminal reported blur), subagent questions and permissions notify, and messages name the outcome and session | — |
+| `packages/tui/test/cli/cmd/tui/notifications.test.ts` | fix | covers the new messages, the 30 s rule, subagent asks and a user interrupt | — |
+| `packages/tui/test/attention.test.ts` | fix | covers notifications being on by default and `attention.notifications: false` turning them off | — |
+| `packages/web/src/content/docs/tui.mdx` | fix | attention docs match the real settings: notifications on by default, sounds off, the 30 s rule, tmux passthrough | — |

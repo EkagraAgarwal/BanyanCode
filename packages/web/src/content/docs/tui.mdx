@@ -365,7 +365,6 @@ You can customize TUI behavior through `tui.json` (or `tui.jsonc`).
   },
   "mouse": true,
   "attention": {
-    "enabled": true,
     "notifications": true,
     "sound": true,
     "volume": 0.4,
@@ -391,17 +390,18 @@ This is separate from `opencode.json`, which configures server/runtime behavior.
 - `diff_style` - Controls diff rendering. `"auto"` adapts to terminal width, `"stacked"` always shows a single-column layout.
 - `cursor` - Controls the terminal cursor in TUI input fields. `style` defaults to `"block"`, can be `"underline"`, `"line"`, or `"default"`; `blinking` defaults to `true`. When `style` is `"default"`, the terminal default cursor is restored, so `blinking` has no effect.
 - `mouse` - Enable or disable mouse capture in the TUI (default: `true`). When disabled, the terminal's native mouse selection/scrolling behavior is preserved.
-- `attention` - Configures TUI desktop notifications and sounds. Disabled by default.
+- `attention` - Configures TUI desktop notifications and sounds. Notifications are on by default, sounds are off.
 
 Use `OPENCODE_TUI_CONFIG` to load a custom TUI config path.
 
 ### Attention
 
-The TUI can request attention for questions, permissions, session errors, and completed sessions. Enable it with `attention.enabled`; built-in events play sounds when triggered, and non-subagent events request desktop notifications only when the terminal is blurred.
+The TUI can request attention when a session finishes, fails, is stopped, or needs an answer or a permission. It asks the terminal for a desktop notification (OSC 9, OSC 777 or OSC 99, whichever the terminal supports) when the terminal window is not focused, or when the run took 30 seconds or longer, since you may have walked away. A subagent's questions and permissions notify too; a subagent finishing only plays its sound.
 
-- `enabled` - Enable all attention notifications and sounds. Defaults to `false`.
-- `notifications` - Allow terminal-mediated desktop notifications when attention is enabled. Defaults to `true`.
-- `sound` - Allow attention sounds when attention is enabled. Defaults to `true`.
+Terminals that OpenTUI does not recognize as supporting notifications get none. Inside tmux the notification is wrapped for passthrough, which needs `set -g allow-passthrough on`, and focus changes need `set -g focus-events on`.
+
+- `notifications` - Allow terminal notifications. Defaults to `true`.
+- `sound` - Play attention sounds. Defaults to `false`.
 - `volume` - Default sound volume from `0` to `1`. Defaults to `0.4`.
 - `sound_pack` - Sound pack ID to use. Defaults to `opencode.default`.
 - `sounds` - Override sound files for `default`, `question`, `permission`, `error`, `done`, or `subagent_done`. Paths can be absolute, `file://` URLs, or relative to `tui.json`.
