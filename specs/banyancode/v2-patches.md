@@ -407,3 +407,5 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/session-projector.test.ts` | fix | covers clearing a failed step's retry at the continuation step and at interruption | — |
 | `packages/cli/src/services/updater-action.ts` | fix | offers only a strictly newer release (base version, then prerelease precedence; the dist-tag dev build of the same base counts as newer), so a build ahead of its dist-tag is never downgraded | — |
 | `packages/cli/src/services/updater.test.ts` | fix | covers refusing older releases and ordering base, prerelease and same-base dev builds | — |
+| `packages/core/src/app.ts` | fix | unreleased builds (`0.0.0-<branch>-<build>`, `local`) report the core package version in the User-Agent, because the OpenCode gateway refuses free models to versions it reads as outdated or cannot parse | — |
+| `packages/core/test/app.test.ts` | fix | covers the User-Agent version for released and unreleased builds | — |
