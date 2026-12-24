@@ -349,7 +349,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/ai/src/cache-policy.ts` | fix | auto cache policy marks the last stable built-in tool and orders MCP tools after it, so MCP inventory changes keep the cached tool prefix; the last system breakpoint skips parts marked `metadata.system.volatility: "dynamic"` so the date/environment tail cannot move it | — |
 | `packages/ai/src/protocols/anthropic-messages.ts` | hook | parses the served `model`, `fallback` content blocks, sticky-routing `usage.iterations` and refusal categories into the step outcome; opt-in strict tools | — |
 | `packages/ai/src/protocols/open-responses.ts` | hook | served model and refusal parts into the step outcome; `strict: true` only for strict-eligible, non-MCP tools | — |
-| `packages/ai/src/protocols/openai-chat.ts` | hook | served model and refusal mapping into the step outcome | — |
+| `packages/ai/src/protocols/openai-chat.ts` | hook | served model and refusal mapping into the step outcome; fix: `interleaved.field: "reasoning_details"` is not a text field, so structured details replay as an array instead of being overwritten by the reasoning text (gateways rejected the string) | — |
 | `packages/ai/src/protocols/openai-responses.ts` | hook | native Responses supports strict tools by default | — |
 | `packages/ai/src/protocols/xai-responses.ts` | hook | carries the strict-tools capability flag | — |
 | `packages/ai/src/protocols/utils/strict-tools.ts` | hook | conservative strict-mode eligibility check for tool JSON schemas | — |
@@ -360,6 +360,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/ai/test/cache-policy.test.ts` | hook | covers the stable tool prefix placement | — |
 | `packages/ai/test/fixtures/recordings/**` | hook | four OpenAI Responses request bodies now carry `strict: true` for eligible tools | — |
 | `packages/ai/test/provider/openai-chat.test.ts` | hook | served model and refusal mapping | — |
+| `packages/ai/test/provider/openai-compatible-chat.test.ts` | fix | `reasoning_details` replay when models.dev names it as the interleaved field | — |
 | `packages/ai/test/provider/openai-responses.test.ts` | hook | strict tool eligibility in request bodies | — |
 | `packages/ai/test/provider/step-outcome.test.ts` | hook | Anthropic fallback, sticky routing and refusal outcome fixtures | — |
 | `packages/client/src/effect/api/api.ts` | hook | regenerated for the optional step outcome | — |

@@ -34,6 +34,15 @@ import { OpenAIFreeform } from "./openai-freeform.js"
 
 const ADAPTER = "openai-chat"
 const RESERVED_REASONING_FIELDS = new Set(["role", "content", "refusal", "tool_calls"])
+
+// models.dev marks models that stream structured `reasoning_details` with
+// `interleaved.field: "reasoning_details"`. That field holds an array, not
+// text: the details already replay as received, and writing the reasoning text
+// into it makes gateways reject the history, so it is not a text field.
+const textReasoningField = (request: LLMRequest) => {
+  const field = request.model.compatibility?.reasoningField
+  return field === "reasoning_details" ? undefined : field
+}
 export const DEFAULT_BASE_URL = "https://api.openai.com/v1"
 export const PATH = "/chat/completions"
 
@@ -661,13 +670,13 @@ const lowerMessages = Effect.fnUntraced(function* (
         : [{ role: "system", content: ProviderShared.joinText(request.system) }]
   const messages = [...system]
   const modelID = request.model.id.toLowerCase()
+  const reasoningField = textReasoningField(request)
   const requireReasoning =
     request.model.compatibility?.requireReasoning ??
-    (request.model.compatibility?.reasoningField !== undefined ||
+    (reasoningField !== undefined ||
       request.model.provider === "deepseek" ||
       request.model.route.endpoint.baseURL?.toLowerCase().includes("deepseek.com") ||
       modelID.includes("deepseek"))
-  const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const lowering = {
     ...options,
@@ -1394,7 +1403,7 @@ export const protocol = Protocol.make({
       toolCallEvents: [],
       refused: false,
       lifecycle: Lifecycle.initial(),
-      reasoningField: request.model.compatibility?.reasoningField,
+      reasoningField: textReasoningField(request),
       reasoningTextObserved: false,
       reasoningDetails: [],
       reasoningDetailsObserved: false,
