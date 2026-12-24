@@ -185,6 +185,28 @@ test("session rows move with the arrow keys and enter runs the focused action", 
   }
 })
 
+test("an untitled session is listed as New session, as the sidebar and tabs name it", async () => {
+  const recorded = recordingContext({
+    sessions: [{ ...session({ id: "ses_untitled" }), title: undefined as unknown as string }],
+  })
+  const app = await mount(
+    () => (
+      <PanelFocusContext.Provider value={createPanelFocus(0)}>
+        <SessionsView context={recorded.value} />
+      </PanelFocusContext.Provider>
+    ),
+    { width: 80, height: 24 },
+  )
+  try {
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("☆ New session")
+    expect(frame).not.toContain("(untitled)")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("page keys scroll the panel's own list", async () => {
   const many = Array.from({ length: 40 }, (_, index) => session({ id: `ses_${index}`, title: `session ${index}` }))
   const recorded = recordingContext({ sessions: many })

@@ -3,6 +3,7 @@ import type { SessionInfo } from "@opencode/client"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
+import { displayLabel } from "@opencode/util/session-title-fallback"
 import { heroRows, HOME_FOOTER_ROWS, HOME_GAP_ROWS, HOME_PROMPT_ROWS, HOME_RESUME_ROWS, HOME_ROOMY_MIN_HEIGHT } from "./hero"
 import { fadeIn, type Growth } from "./growth"
 import { palette } from "../../theme"
@@ -26,15 +27,6 @@ export function relativeAge(updated: number, now: number): string {
   const days = Math.floor(hours / 24)
   if (days < 7) return `${days}d`
   return `${Math.floor(days / 7)}w`
-}
-
-/**
- * Untitled sessions get the host's timestamped fallback, the same label the
- * session dialogs use, so a row is never blank.
- */
-export function sessionTitle(item: Pick<SessionInfo, "title" | "parentID" | "time">): string {
-  if (item.title) return item.title
-  return `${item.parentID ? "Child" : "New"} session - ${new Date(item.time.created).toISOString()}`
 }
 
 /** One row of the list: no wrapping, and the title carries its own ellipsis. */
@@ -176,7 +168,7 @@ export function Resume(props: {
                         {slot + 1}
                       </text>
                       <text fg={fade(theme().muted)} wrapMode="none" flexShrink={1} minWidth={0}>
-                        {fitTitle(sessionTitle(item()), titleBudget())}
+                        {fitTitle(displayLabel(item()), titleBudget())}
                       </text>
                       <box flexGrow={1} />
                       <text width={ROW_AGE} fg={fade(theme().faint)} textAlign="right" wrapMode="none">

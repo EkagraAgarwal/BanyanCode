@@ -181,7 +181,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/mini/tool.ts` | hook | appends the gateway marker to the read/grep/glob row description in the block view | — |
 | `packages/tui/test/util/tool-gateway.test.ts` | hook | covers every gateway marker route and the byte formatting | — |
 | `packages/tui/test/component/gateway-marker.test.tsx` | hook | renders each gateway marker inline and at a narrow width | — |
-| `packages/tui/src/routes/session/sidebar.tsx` | hook | a docked sidebar has its own width and the v1 border, and its scrolling body reserves the scrollbar's column | — |
+| `packages/tui/src/routes/session/sidebar.tsx` | hook | a docked sidebar has its own width and the v1 border, and its scrolling body reserves the scrollbar's column; an untitled session shows the short "New session" label instead of the ISO-timestamp fallback | — |
 | `packages/tui/src/ui/session-rails.tsx` | hook | v1 resize handle and collapsed rail for the side columns | — |
 | `packages/tui/src/ui/dialog-help.tsx` | fix | `/help` lists the essential keys (commands, model, agent, sessions, views, new line, stop) read from the live keymap, plus the `/`, `@` and `!` prompt prefixes, instead of a single pointer to the palette | — |
 | `packages/tui/test/component/dialog-help.test.tsx` | fix | help shows registered commands with their configured keys and leaves out unregistered ones, narrow and wide | — |
@@ -447,3 +447,5 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `services/www/src/docs/content/cli/keybinds.mdx` | fix | lists `prompt.history.search` (`<leader>h`) | — |
 | `packages/tui/src/ui/dialog-select.tsx` | fix | in short terminals the list fills the free height (9 rows at 80x24 instead of 6) | — |
 | `packages/tui/test/prompt/slash-description.test.tsx` | fix | covers the ellipsis on a cut slash-command description at 80 columns | — |
+| `packages/tui/src/context/session-tabs.tsx` | fix | an untitled session's tab shows the short "New session" label, the same as the sidebar and the Sessions view | — |
+| `packages/tui/test/session-untitled-label.test.tsx` | fix | covers the short label for an untitled session in the sidebar and tab strip | — |

@@ -56,6 +56,8 @@ export const ConfigGetOutput = Schema.Struct({
         file: Schema.String,
         key: Schema.String,
         message: Schema.String,
+        // "model": a configured model that is not available, so another model runs in its place.
+        kind: Schema.optional(Schema.Literal("model")),
       }),
     ),
   ),

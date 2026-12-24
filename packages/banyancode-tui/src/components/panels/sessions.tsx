@@ -2,6 +2,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import type { RGBA } from "@opentui/core"
 import { createMemo, For, Show } from "solid-js"
+import { displayLabel } from "@opencode/util/session-title-fallback"
 import { formatMoney } from "../../data/format"
 import { sessionAge } from "../../data/messages"
 import { palette, type Palette } from "../../theme"
@@ -70,8 +71,8 @@ export function SessionsView(props: { readonly context: Context }) {
       title: "Delete session",
       message:
         kids > 0
-          ? `Delete "${session.title ?? "(untitled)"}" and its ${kids} subagent session${kids === 1 ? "" : "s"}? This cannot be undone.`
-          : `Delete "${session.title ?? "(untitled)"}"? This cannot be undone.`,
+          ? `Delete "${displayLabel(session)}" and its ${kids} subagent session${kids === 1 ? "" : "s"}? This cannot be undone.`
+          : `Delete "${displayLabel(session)}"? This cannot be undone.`,
     })
     if (!ok) return
     await props.context.client.session.remove({ sessionID: session.id })
@@ -155,7 +156,7 @@ export function SessionsView(props: { readonly context: Context }) {
                           props.context.ui.router.navigate({ type: "session", sessionID: session.id })
                         }
                       >
-                        {session.title ?? "(untitled)"}
+                        {displayLabel(session)}
                       </text>
                       <text fg={theme().muted}>{sessionAge(session.time.updated)}</text>
                     </box>

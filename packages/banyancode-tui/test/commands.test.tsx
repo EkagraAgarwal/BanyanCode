@@ -159,6 +159,40 @@ test("settings commands run locally, so they never reach the model", () => {
   }
 })
 
+test("an unavailable model is told as not available, not as an ignored setting", async () => {
+  const recorded = recordingContext({
+    config: {},
+    sources: [],
+    unknownKeys: [],
+    errors: [],
+    notices: [
+      {
+        file: "/cfg/banyancode.json",
+        key: "model",
+        kind: "model",
+        message: 'is "acme/nope", which is not available. BanyanCode uses opencode/big-pickle for now.',
+      },
+    ],
+  })
+  const cleanup = BanyanTui.setup(recorded.context)
+  try {
+    await Bun.sleep(0)
+    expect(recorded.toasts).toEqual([
+      {
+        title: "Model not available",
+        message: [
+          "/cfg/banyancode.json:",
+          '• "model" is "acme/nope", which is not available. BanyanCode uses opencode/big-pickle for now.',
+        ].join("\n"),
+        variant: "warning",
+        duration: 12000,
+      },
+    ])
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
 test("ignored config settings are told once, grouped under their file", async () => {
   const recorded = recordingContext({
     config: {},

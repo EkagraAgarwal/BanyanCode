@@ -251,12 +251,14 @@ describe("banyancode config", () => {
       {
         file: "/p/banyancode.json",
         key: "model",
+        kind: "model",
         message:
           'is "opencode/deepseek-v4.1-flash-fre", which is not available. Did you mean "opencode/deepseek-v4.1-flash-free"? BanyanCode uses opencode/big-pickle for now.',
       },
       {
         file: "/p/banyancode.json",
         key: "agent.build.model",
+        kind: "model",
         message:
           'is "acme/nothing-like-it", which is not available. Unknown model, or its provider is not connected. BanyanCode uses opencode/big-pickle for now. Run `banyancode models` to list the available models.',
       },
