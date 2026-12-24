@@ -125,6 +125,9 @@ const handle = (message: Message) => {
     const document = documents.get(params.textDocument.uri)
     const text = params.contentChanges?.[0]?.text ?? document?.text ?? ""
     documents.set(params.textDocument.uri, { text, version: params.textDocument.version })
+    // Like typescript-language-server 4.x: a clean file that stays clean gets no push.
+    const clean = (value: string) => diagnosticsFor(params.textDocument.uri, value, 0).diagnostics.length === 0
+    if (process.env.FIXTURE_QUIET_CLEAN && clean(document?.text ?? "") && clean(text)) return
     publish(params.textDocument.uri, params.textDocument.version)
     return
   }

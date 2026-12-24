@@ -51,6 +51,56 @@ describe("lsp client", () => {
       await cleanup(directory)
     }
   })
+
+  test("a typescript server's first push ends the wait", async () => {
+    // typescript-language-server publishes one complete, unversioned push per
+    // open document, so the first push must count or every open waits it out.
+    const directory = await tempDir("first-push")
+    const target = join(directory, "sample.fixture")
+    await write(target, "BAD token\n")
+    const client = await LSPClient.create({
+      serverID: "typescript",
+      server: { process: spawn(fixtureCommand(), { cwd: directory }) },
+      root: directory,
+      directory,
+    })
+    try {
+      const started = Date.now()
+      await client.waitForDiagnostics({ path: target, version: await client.notify.open({ path: target }), mode: "document" })
+      expect(Date.now() - started).toBeLessThan(2_000)
+      expect([...client.diagnostics.values()].flat()).toHaveLength(1)
+    } finally {
+      await client.shutdown()
+      await cleanup(directory)
+    }
+  }, 10_000)
+
+  test("a typescript file that stays clean stops waiting after a short silence", async () => {
+    const directory = await tempDir("clean-silence")
+    const target = join(directory, "sample.fixture")
+    await write(target, "clean\n")
+    const client = await LSPClient.create({
+      serverID: "typescript",
+      server: { process: spawn(fixtureCommand(), { cwd: directory, env: { FIXTURE_QUIET_CLEAN: "1" } }) },
+      root: directory,
+      directory,
+    })
+    const edit = async (text: string) => {
+      await write(target, text)
+      const started = Date.now()
+      await client.waitForDiagnostics({ path: target, version: await client.notify.open({ path: target }), mode: "document" })
+      return Date.now() - started
+    }
+    try {
+      await edit("clean\n")
+      expect(await edit("still clean\n")).toBeLessThan(2_000)
+      expect(await edit("BAD token\n")).toBeLessThan(1_000)
+      expect([...client.diagnostics.values()].flat()).toHaveLength(1)
+    } finally {
+      await client.shutdown()
+      await cleanup(directory)
+    }
+  }, 15_000)
 })
 
 describe("lsp manager", () => {

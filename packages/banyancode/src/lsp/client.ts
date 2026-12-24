@@ -15,6 +15,9 @@ import type { Diagnostic } from "./types.js"
  */
 
 const DIAGNOSTICS_DEBOUNCE_MS = 150
+// typescript-language-server (4.x) publishes nothing when a clean file stays
+// clean, so after a clean push its silence this long means "still clean".
+const TYPESCRIPT_CLEAN_SILENCE_MS = 1_000
 const DIAGNOSTICS_DOCUMENT_WAIT_TIMEOUT_MS = 5_000
 const DIAGNOSTICS_FULL_WAIT_TIMEOUT_MS = 10_000
 const DIAGNOSTICS_REQUEST_TIMEOUT_MS = 3_000
@@ -117,13 +120,6 @@ const configurationValue = (settings: unknown, section?: string) => {
   return result ?? null
 }
 
-/**
- * TypeScript's built-in LSP pushes diagnostics aggressively on first open. We
- * seed the push cache on the very first publish so waitForFreshPush can
- * resolve immediately instead of waiting for a second debounced push.
- */
-const shouldSeedDiagnosticsOnFirstPush = (serverID: string) => serverID === "typescript"
-
 export interface CreateInput {
   readonly serverID: string
   readonly server: {
@@ -185,10 +181,6 @@ export async function create(input: CreateInput): Promise<Info> {
       at: Date.now(),
       version: typeof payload.version === "number" ? payload.version : undefined,
     })
-    if (shouldSeedDiagnosticsOnFirstPush(input.serverID) && !pushDiagnostics.has(filePath)) {
-      pushDiagnostics.set(filePath, payload.diagnostics)
-      return
-    }
     updatePushDiagnostics(filePath, payload.diagnostics)
   })
   connection.onRequest("window/workDoneProgress/create", () => null)
@@ -530,7 +522,10 @@ export async function create(input: CreateInput): Promise<Info> {
       path: request.path,
       version: request.version,
       after: startedAt,
-      timeout: DIAGNOSTICS_DOCUMENT_WAIT_TIMEOUT_MS,
+      timeout:
+        input.serverID === "typescript" && pushDiagnostics.get(request.path)?.length === 0
+          ? TYPESCRIPT_CLEAN_SILENCE_MS
+          : DIAGNOSTICS_DOCUMENT_WAIT_TIMEOUT_MS,
     })
 
     while (Date.now() - startedAt < DIAGNOSTICS_DOCUMENT_WAIT_TIMEOUT_MS) {
