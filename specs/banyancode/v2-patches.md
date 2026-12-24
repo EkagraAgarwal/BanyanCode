@@ -411,3 +411,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/app.test.ts` | fix | covers the User-Agent version for released and unreleased builds | — |
 | `packages/cli/src/services/server-connection.ts` | fix | non-TUI commands replace an outdated background service when it has no session running (`GET /api/session/active`), and otherwise keep it with one stderr warning naming both versions and `service restart` | — |
 | `packages/cli/src/commands/handlers/api.ts` | fix | `api` uses the default stale-service handling instead of ignoring a version mismatch | — |
+| `packages/util/src/head-tail.ts` | fix | `HeadTail.clip` keeps the start and the end of output over the line and byte limits, with one marker line saying how many lines and bytes were left out; the marker counts inside the budget and cuts never split a UTF-8 character | upstream did the same in its own code (#65524, #67159) |
+| `packages/util/src/head-tail.test.ts` | fix | covers a 5,000-line log, a byte-limited log, a single long multi-byte line and the two-page sample path | — |
+| `packages/core/src/shell.ts` | fix | shell results keep both ends through `HeadTail.clip`, reading only the first and last page of the saved output when it is over two pages, instead of only the tail | upstream #67159 (written separately) |
+| `packages/core/src/tool-output.ts` | fix | MCP, plugin and Code Mode output keeps both ends through `HeadTail.clip` instead of only the head; file items keep their places | upstream #65524 (written separately) |
+| `packages/core/test/tool-output.test.ts` | fix | covers both ends of a 5,000-line result within the default limits and the clipped marker format | — |

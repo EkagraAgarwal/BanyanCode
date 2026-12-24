@@ -4,6 +4,7 @@ import { existsSync } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
 import path from "node:path"
 import { Effect, Semaphore } from "effect"
+import { HeadTail } from "@opencode/util/head-tail"
 import { git } from "../guard/git.js"
 import type { Interface as ConfigInterface } from "../config/service.js"
 import type { Interface as StorageInterface } from "../storage/service.js"
@@ -447,7 +448,10 @@ export const make = (options: Options): Interface => {
         runProcess(input.command, input.projectRoot, input.timeoutMs),
       )
       const combined = `${result.stdout}\n${result.stderr}`
-      const rawOutput = truncateTail(combined, RAW_OUTPUT_BYTE_LIMIT)
+      const rawOutput = HeadTail.clip(combined, {
+        maxLines: Number.POSITIVE_INFINITY,
+        maxBytes: RAW_OUTPUT_BYTE_LIMIT,
+      }).text
       const { status, summary } = summaryFor(input.kind, result.exitCode, combined)
 
       yield* recordComplete({ id, status, durationMs: result.durationMs, summary, rawOutput })

@@ -198,6 +198,9 @@ const overflowCommand = (bytes: number) =>
 const lineOverflowCommand = isWindows
   ? "[Console]::Out.Write('one' + [Environment]::NewLine + 'two' + [Environment]::NewLine + 'three')"
   : "printf 'one\\ntwo\\nthree'"
+const longLogCommand = isWindows
+  ? "'first-error'; 2..4999; 'final-summary'"
+  : "echo first-error; seq 2 4999; echo final-summary"
 const progressOverflowCommand = (bytes: number, release: string) =>
   isWindows
     ? `[Console]::Out.Write(('x' * ${bytes})); while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }`
@@ -1341,8 +1344,8 @@ describe("ShellTool", () => {
                 expect(settled.metadata).toMatchObject({ exit: 0, truncated: true })
                 const content = settled.content?.[0]
                 if (!content || content.type !== "text") throw new Error("Expected text content")
-                expect(content.text.includes("output-start")).toBe(false)
-                expect(content.text.includes("output-end")).toBe(true)
+                expect(content.text).toStartWith("output-start")
+                expect(content.text).toEndWith("output-end")
                 expect(content).toMatchObject(Expected.text(expect.stringContaining("full output saved to ")))
               }),
             ),
@@ -1351,6 +1354,35 @@ describe("ShellTool", () => {
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
     { timeout: 15_000 },
+  )
+
+  it.live("keeps the first and last lines of long output", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          executeTool(registry, call({ command: longLogCommand }, "call-long-log")),
+        ).pipe(
+          Effect.andThen((settled) =>
+            Effect.sync(() => {
+              expect(settled.metadata).toMatchObject({ exit: 0, truncated: true })
+              const content = settled.content?.[0]
+              if (!content || content.type !== "text") throw new Error("Expected text content")
+              // Windows shells emit CRLF; the assertions target which lines survive, not line endings.
+              const text = content.text.replaceAll("\r\n", "\n")
+              expect(text).toStartWith("first-error\n2\n")
+              expect(text).toEndWith("\n4999\nfinal-summary")
+              expect(text).toContain(" lines (")
+              expect(text).toContain("full output saved to ")
+              expect(text.split("\n").length).toBeLessThanOrEqual(ToolOutput.MAX_LINES)
+              expect(Buffer.byteLength(text)).toBeLessThanOrEqual(ToolOutput.MAX_BYTES)
+            }),
+          ),
+        )
+      },
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
+    ),
   )
 
   it.live("uses configured line limits", () =>
@@ -1372,9 +1404,10 @@ describe("ShellTool", () => {
           const content = settled.content?.[0]
           if (!content || content.type !== "text") throw new Error("Expected text content")
           expect(content.text).not.toContain("one")
-          // Windows shells emit CRLF; the assertion targets line limits, not line endings.
-          expect(content.text.replaceAll("\r\n", "\n")).toStartWith("two\nthree")
+          expect(content.text).not.toContain("two")
+          expect(content.text).toStartWith("[... 2 lines (")
           expect(content.text).toContain("full output saved to ")
+          expect(content.text).toEndWith("\nthree")
         })
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
