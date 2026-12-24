@@ -252,17 +252,21 @@ describe("banyancode config", () => {
         file: "/p/banyancode.json",
         key: "model",
         message:
-          'is "opencode/deepseek-v4.1-flash-fre", which is not available (unknown model, or its provider is not connected). BanyanCode uses opencode/big-pickle instead. Did you mean "opencode/deepseek-v4.1-flash-free"?',
+          'is "opencode/deepseek-v4.1-flash-fre", which is not available. Did you mean "opencode/deepseek-v4.1-flash-free"? BanyanCode uses opencode/big-pickle for now.',
       },
       {
         file: "/p/banyancode.json",
         key: "agent.build.model",
         message:
-          'is "acme/nothing-like-it", which is not available (unknown model, or its provider is not connected). BanyanCode uses opencode/big-pickle instead. Run `banyancode models` to list the available models.',
+          'is "acme/nothing-like-it", which is not available. Unknown model, or its provider is not connected. BanyanCode uses opencode/big-pickle for now. Run `banyancode models` to list the available models.',
       },
     ])
     expect(modelNotices(settings.slice(2), available, "opencode/big-pickle")).toEqual([])
     expect(modelNotices(settings.slice(1, 2), [], undefined)[0]?.message).toContain("No other model is available.")
+    // A typo whose closest match is also the fallback names that model once.
+    expect(modelNotices(settings.slice(0, 1), available, "opencode/deepseek-v4.1-flash-free")[0]?.message).toBe(
+      'is "opencode/deepseek-v4.1-flash-fre", which is not available. Did you mean "opencode/deepseek-v4.1-flash-free"? BanyanCode uses it for now.',
+    )
   })
 
   test("telemetry off in any file wins, and a value that cannot be read counts as off", async () => {

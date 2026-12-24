@@ -1,5 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
-import { For } from "solid-js"
+import { useTerminalDimensions } from "@opentui/solid"
+import { For, Show } from "solid-js"
 import { PANEL, type PanelName } from "../../constants"
 import { palette } from "../../theme"
 
@@ -110,7 +111,7 @@ export function selectView(context: Context, key: ViewKey) {
   if (tab?.panel) openView(context, tab.panel)
 }
 
-/** v1 tab bar cycled CHAT → SESSIONS → AGENTS → CONFIG with ctrl+] / ctrl+[. */
+/** ctrl+] / ctrl+\ cycle CHAT → SESSIONS → AGENTS → CONFIG (v1 used ctrl+[, which terminals send as escape). */
 export function cycleView(context: Context, delta: 1 | -1) {
   const route = context.ui.router.current()
   const current = viewKeyForPanel(
@@ -132,6 +133,7 @@ export function SessionTabs(props: {
   readonly onSelect?: (key: ViewKey) => void
 }) {
   const theme = () => palette(props.context.theme)
+  const dimensions = useTerminalDimensions()
   return (
     <box
       flexDirection="row"
@@ -157,6 +159,15 @@ export function SessionTabs(props: {
           </box>
         )}
       </For>
+      {/* The header names the key only from 110 columns; below that the hint sits beside the tabs while it fits. */}
+      <Show when={dimensions().width >= TAB_HINT_MIN_WIDTH && dimensions().width < 110}>
+        <text position="absolute" right={2} top={0} fg={theme().muted}>
+          ctrl+] tabs
+        </text>
+      </Show>
     </box>
   )
 }
+
+/** Below this the centred tabs and the right-aligned hint would touch. */
+const TAB_HINT_MIN_WIDTH = 72

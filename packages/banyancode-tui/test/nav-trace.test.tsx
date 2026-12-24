@@ -24,6 +24,23 @@ test("v1 CHAT/SESSIONS/AGENTS/CONFIG tabs render and map panel names", async () 
   }
 })
 
+test.each([
+  [80, true],
+  [72, true],
+  [60, false],
+  [120, false],
+])("the view bar names its key at %i columns: %p", async (width, shown) => {
+  // From 110 columns the header carries the hint; below that the tab row does, while it fits.
+  const app = await mount(() => <SessionTabs context={context()} active="chat" />, { width, height: 4 })
+  try {
+    const row = app.captureCharFrame().split("\n")[0] ?? ""
+    expect(row.includes("ctrl+] tabs")).toBe(shown)
+    expect(row).toContain("CONFIG")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("intel trace keeps a clean empty state and renders trace entries", async () => {
   const empty = await mount(
     () => <IntelTracePanel context={context()} sessionID="ses_root" intel={intelLive()} />,

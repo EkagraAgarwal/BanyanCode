@@ -604,7 +604,8 @@ test.each([false, 0, "", null, "current", undefined])(
     const select = await mountSelect<string | typeof current>(
       tmp.path,
       [
-        ...Array.from({ length: 6 }, (_, index) => ({ title: `Item-${index}`, value: `item-${index}` })),
+        // Nine items fill the 24-row list, so an unset current leaves "Current" scrolled out of view.
+        ...Array.from({ length: 9 }, (_, index) => ({ title: `Item-${index}`, value: `item-${index}` })),
         { title: "Current", value: current === undefined ? "current" : current },
       ],
       current,
@@ -649,6 +650,24 @@ test("shows no-match and still closes after a flat filter goes empty", async () 
 
     select.app.mockInput.pressEscape()
     await select.app.waitForFrame((frame) => !frame.includes("Mutable options") && !frame.includes("No results found"))
+  } finally {
+    select.app.renderer.destroy()
+  }
+})
+
+test("a long list uses the height of a 24-row terminal", async () => {
+  await using tmp = await tmpdir()
+  const options = Array.from({ length: 30 }, (_, index) => ({
+    title: `Item ${String(index + 1).padStart(2, "0")}`,
+    value: `item-${index}`,
+  }))
+  const select = await mountSelect(tmp.path, options)
+
+  try {
+    const frame = select.app.captureCharFrame()
+    // Half the height minus chrome left 6 rows here; the dialog now fills what its top offset leaves.
+    expect(frame).toContain("Item 09")
+    expect(frame).not.toContain("Item 10")
   } finally {
     select.app.renderer.destroy()
   }

@@ -187,10 +187,12 @@ export const modelNotices = (
       return {
         file: setting.file,
         key: setting.key,
+        // Short sentences: the TUI shows this in a 60-column toast, where long clauses split model ids.
         message: [
-          `is "${setting.model}", which is not available (unknown model, or its provider is not connected).`,
-          fallback ? `BanyanCode uses ${fallback} instead.` : "No other model is available.",
-          suggestion ? `Did you mean "${suggestion}"?` : "Run `banyancode models` to list the available models.",
+          `is "${setting.model}", which is not available.`,
+          suggestion ? `Did you mean "${suggestion}"?` : "Unknown model, or its provider is not connected.",
+          fallback ? `BanyanCode uses ${fallback === suggestion ? "it" : fallback} for now.` : "No other model is available.",
+          ...(suggestion ? [] : ["Run `banyancode models` to list the available models."]),
         ].join(" "),
       }
     })

@@ -306,7 +306,7 @@ export default Plugin.define({
             closeView(context)
           },
         },
-        // v1 tab bar keys: ctrl+] / ctrl+[ cycle CHAT → SESSIONS → AGENTS → CONFIG.
+        // ctrl+] / ctrl+\ cycle CHAT → SESSIONS → AGENTS → CONFIG. v1's ctrl+[ is the escape byte in most terminals.
         {
           id: "tabs.next",
           title: "Next tab",
@@ -325,7 +325,7 @@ export default Plugin.define({
           title: "Previous tab",
           description: "Previous view",
           group: "Tabs",
-          bind: "ctrl+[",
+          bind: "ctrl+\\",
           palette: true,
           enabled: () => context.ui.router.current().type !== "home",
           async run() {

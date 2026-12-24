@@ -159,13 +159,13 @@ export function CodegraphProgress(props: {
             <text fg={theme().muted} wrapMode="none">Linking symbols…</text>
           </Show>
           <Show when={status() === "running" && build()?.phase !== "linking" && build()?.currentFile}>
-            {(file) => <text fg={theme().muted} wrapMode="none">Indexing: {file()}</text>}
+            {(file) => <text fg={theme().muted} wrapMode="none" truncate>Indexing: {file()}</text>}
           </Show>
           <Show when={status() === "stuck" && build()?.lastCompletedFile}>
-            {(file) => <text fg={theme().muted} wrapMode="none">Last completed: {file()}</text>}
+            {(file) => <text fg={theme().muted} wrapMode="none" truncate>Last completed: {file()}</text>}
           </Show>
           <Show when={status() === "stuck" && build()?.currentlyParsing}>
-            {(file) => <text fg={theme().muted} wrapMode="none">Working on: {file()}</text>}
+            {(file) => <text fg={theme().muted} wrapMode="none" truncate>Working on: {file()}</text>}
           </Show>
           <Show when={status() === "completed" && build()?.result}>
             {(result) => (
@@ -178,7 +178,7 @@ export function CodegraphProgress(props: {
             {(error) => <text fg={theme().error}>{error()}</text>}
           </Show>
           <Show when={build()?.dbPath}>
-            {(path) => <text fg={theme().muted} wrapMode="none">Index → {path()}</text>}
+            {(path) => <text fg={theme().muted} wrapMode="none" truncate>Index → {path()}</text>}
           </Show>
         </>
       </box>
