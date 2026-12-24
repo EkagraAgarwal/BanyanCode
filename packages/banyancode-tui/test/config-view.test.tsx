@@ -6,6 +6,7 @@ import type { BanyanConfig } from "../src/data/pending-rpc"
 import { context, live, mount } from "./harness"
 
 function agent(input: {
+  readonly id?: string
   readonly name: string
   readonly mode: AgentInfo["mode"]
   readonly description?: string
@@ -13,7 +14,7 @@ function agent(input: {
   readonly system?: string
 }): AgentInfo {
   return {
-    id: input.name,
+    id: input.id ?? input.name,
     name: input.name,
     mode: input.mode,
     hidden: false,
@@ -37,29 +38,47 @@ const config = {
   },
 } as unknown as BanyanConfig
 
-test("config view lists the orchestrator and subagents with overrides", async () => {
+test("config view lists each primary agent under its own name, default first", async () => {
   const app = await mount(
     () => (
       <ConfigView
         context={context({
+          // As the server sends them: the default agent first, display names differ from ids.
           agents: [
-            agent({ name: "build", mode: "primary", description: "Full access." }),
+            agent({ id: "build", name: "Build", mode: "primary", description: "The default agent." }),
+            agent({ name: "orchestrator", mode: "primary", description: "Decomposes complex tasks." }),
             agent({ name: "coder", mode: "subagent", description: "Focused code changes." }),
           ],
           models,
         })}
-        live={live({ core: { config } })}
+        live={live({
+          core: {
+            config: {
+              ...config,
+              agent: { ...config.agent, build: { model: "openai/gpt-5" } },
+            } as unknown as BanyanConfig,
+          },
+        })}
       />
     ),
-    { width: 100, height: 30 },
+    { width: 100, height: 40 },
   )
 
   try {
     const frame = app.captureCharFrame()
+    const lines = frame.split("\n")
+    const build = lines.findIndex((line) => line.includes("Build [primary]"))
+    const orchestrator = lines.findIndex((line) => line.includes("orchestrator [primary]"))
     expect(frame).toContain("Agents")
-    expect(frame).toContain("ORCHESTRATOR")
+    expect(frame).toContain("PRIMARY")
+    expect(frame).not.toContain("ORCHESTRATOR")
+    expect(build).toBeGreaterThan(-1)
+    expect(orchestrator).toBeGreaterThan(build)
+    expect(lines[build + 1]).toContain("The default agent")
+    expect(lines[orchestrator + 1]).toContain("Decomposes complex tasks")
+    // The override is keyed by id (`agent.build`), not by the display name.
+    expect(lines.slice(build, orchestrator).join("\n")).toContain("openai/gpt-5")
     expect(frame).toContain("SUBAGENTS")
-    expect(frame).toContain("orchestrator")
     expect(frame).toContain("coder")
     expect(frame).toContain("[off]")
     expect(frame).toContain("anthropic/claude-sonnet")

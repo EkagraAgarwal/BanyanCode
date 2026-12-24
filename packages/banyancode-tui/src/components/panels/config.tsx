@@ -7,7 +7,6 @@ import { palette, type Palette } from "../../theme"
 import { usePanelFocus, useRowKeys, type PanelRow } from "./keys"
 
 const THINKING_LEVELS = ["off", "low", "medium", "high", "max", "xhigh", "ultra"] as const
-const HIDDEN_FROM_TAB = new Set(["plan"])
 
 interface OverrideView {
   readonly enabled?: boolean
@@ -74,42 +73,33 @@ export function ConfigView(props: { readonly context: Context; readonly live: Li
     void props.context.data.location.model.sync(props.context.location)
   })
 
-  const agents = createMemo<AgentInfo[]>(() => {
-    const live = props.context.data.location.agent.list(props.context.location) ?? []
-    return live.filter((agent) => !agent.hidden && !HIDDEN_FROM_TAB.has(agent.name))
-  })
+  const agents = createMemo(() =>
+    (props.context.data.location.agent.list(props.context.location) ?? []).filter((agent) => !agent.hidden),
+  )
 
   const overrides = createMemo(() => overridesFromConfig(props.live.core.config()))
   const thinkingDefault = createMemo(
     () => props.live.core.config()?.banyancode_thinking_default ?? "medium",
   )
 
-  const orchestrator = createMemo(
-    () => agents().find((agent) => agent.mode === "primary") ?? agents().find((agent) => agent.name === "build"),
-  )
-  const orchestratorName = createMemo(() => {
-    const agent = orchestrator()
-    if (!agent) return undefined
-    return agent.name === "orchestrator" ? agent.name : "orchestrator"
-  })
-  const subagents = createMemo(() => {
-    const primary = orchestrator()
-    return agents().filter((agent) => agent !== primary && agent.mode !== "primary")
-  })
+  // The server lists its default agent first, so the first primary here is
+  // the one a new session starts on.
+  const primaries = createMemo(() => agents().filter((agent) => agent.mode === "primary"))
+  const subagents = createMemo(() => agents().filter((agent) => agent.mode !== "primary"))
 
-  const overrideFor = (name: string) => overrides()[name]
+  // Config overrides are keyed by agent id (`agent.build`), not display name (`Build`).
+  const overrideFor = (id: string) => overrides()[id]
 
-  const enabledFor = (name: string) => overrideFor(name)?.enabled ?? true
+  const enabledFor = (id: string) => overrideFor(id)?.enabled ?? true
 
   const modelFor = (agent: AgentInfo) => {
-    const override = overrideFor(agent.name)?.model
+    const override = overrideFor(agent.id)?.model
     if (override) return override
     if (!agent.model) return undefined
     return { providerID: agent.model.providerID, modelID: agent.model.id }
   }
 
-  const thinkingFor = (name: string) =>
-    overrideFor(name)?.thinking ?? overrideFor(name)?.variant ?? thinkingDefault()
+  const thinkingFor = (id: string) => overrideFor(id)?.thinking ?? overrideFor(id)?.variant ?? thinkingDefault()
 
   const modelLabel = (agent: AgentInfo) => {
     const model = modelFor(agent)
@@ -124,9 +114,13 @@ export function ConfigView(props: { readonly context: Context; readonly live: Li
     else notify(result.message ?? `Failed to update ${name}`, "error")
   }
 
-  const toggle = async (name: string) => {
-    const next = !enabledFor(name)
-    report(await props.live.system.agentOverride({ name, enabled: next }), `Saved ${name} override`, name)
+  const toggle = async (agent: AgentInfo) => {
+    const next = !enabledFor(agent.id)
+    report(
+      await props.live.system.agentOverride({ name: agent.id, enabled: next }),
+      `Saved ${agent.name} override`,
+      agent.name,
+    )
   }
 
   const pickModel = async (agent: AgentInfo) => {
@@ -149,11 +143,11 @@ export function ConfigView(props: { readonly context: Context; readonly live: Li
     if (!selected) return
     const model = parseModel(selected)
     if (!model) return
-    report(await props.live.system.agentOverride({ name: agent.name, model }), `Saved ${agent.name} override`, agent.name)
+    report(await props.live.system.agentOverride({ name: agent.id, model }), `Saved ${agent.name} override`, agent.name)
   }
 
   const pickThinking = async (agent: AgentInfo) => {
-    const current = thinkingFor(agent.name)
+    const current = thinkingFor(agent.id)
     const selected = await props.context.ui.dialog.select<string>({
       title: `Thinking for ${agent.name}`,
       current,
@@ -161,20 +155,24 @@ export function ConfigView(props: { readonly context: Context; readonly live: Li
     })
     if (!selected) return
     report(
-      await props.live.system.agentOverride({ name: agent.name, thinking: selected }),
+      await props.live.system.agentOverride({ name: agent.id, thinking: selected }),
       `Saved ${agent.name} override`,
       agent.name,
     )
   }
 
   const editPrompt = async (agent: AgentInfo) => {
-    const current = props.live.core.config()?.agent?.[agent.name]?.prompt ?? agent.system ?? ""
+    const current = props.live.core.config()?.agent?.[agent.id]?.prompt ?? agent.system ?? ""
     const value = await props.context.ui.dialog.prompt({
       title: `System prompt for ${agent.name}`,
       value: current,
     })
     if (value === undefined) return
-    report(await props.live.system.agentPrompt({ name: agent.name, prompt: value }), `Saved prompt for ${agent.name}`, agent.name)
+    report(
+      await props.live.system.agentPrompt({ name: agent.id, prompt: value }),
+      `Saved prompt for ${agent.name}`,
+      agent.name,
+    )
   }
 
   const addAgent = async () => {
@@ -196,33 +194,25 @@ export function ConfigView(props: { readonly context: Context; readonly live: Li
 
   const focus = usePanelFocus()
 
-  const rows = createMemo<PanelRow[]>(() => {
-    const primary = orchestrator()
-    const list: PanelRow[] = primary
-      ? [
-          {
-            id: primary.name,
-            actions: [
-              { title: "Model", run: () => void pickModel(primary) },
-              { title: "Thinking", run: () => void pickThinking(primary) },
-              { title: "Prompt", run: () => void editPrompt(primary) },
-            ],
-          },
-        ]
-      : []
-    for (const agent of subagents()) {
-      list.push({
-        id: agent.name,
-        actions: [
-          { title: "Toggle", run: () => void toggle(agent.name) },
-          { title: "Model", run: () => void pickModel(agent) },
-          { title: "Thinking", run: () => void pickThinking(agent) },
-          { title: "Prompt", run: () => void editPrompt(agent) },
-        ],
-      })
-    }
-    return list
-  })
+  const rows = createMemo<PanelRow[]>(() => [
+    ...primaries().map((agent) => ({
+      id: agent.id,
+      actions: [
+        { title: "Model", run: () => void pickModel(agent) },
+        { title: "Thinking", run: () => void pickThinking(agent) },
+        { title: "Prompt", run: () => void editPrompt(agent) },
+      ],
+    })),
+    ...subagents().map((agent) => ({
+      id: agent.id,
+      actions: [
+        { title: "Toggle", run: () => void toggle(agent) },
+        { title: "Model", run: () => void pickModel(agent) },
+        { title: "Thinking", run: () => void pickThinking(agent) },
+        { title: "Prompt", run: () => void editPrompt(agent) },
+      ],
+    })),
+  ])
   const keys = useRowKeys({ context: props.context, rows })
   const cursor = (index: number) => focus?.zone() === "content" && keys.row() === index
 
@@ -255,32 +245,31 @@ export function ConfigView(props: { readonly context: Context; readonly live: Li
 
       <scrollbox id="banyancode.config.list" flexGrow={1} verticalScrollbarOptions={{ visible: true, paddingLeft: 1 }}>
         <box flexDirection="column" paddingTop={0} gap={0}>
-          <Show when={orchestrator()}>
-            {(agent) => (
-              <>
-                <text fg={theme().muted} paddingLeft={2}>
-                  <b>ORCHESTRATOR</b>
-                </text>
-                <box paddingLeft={2} paddingRight={2}>
+          <Show when={primaries().length > 0}>
+            <text fg={theme().muted} paddingLeft={2}>
+              <b>PRIMARY</b>
+            </text>
+            <box flexDirection="column" paddingLeft={2} paddingRight={2} gap={0}>
+              <For each={primaries()}>
+                {(agent, index) => (
                   <AgentCard
-                    agent={agent()}
-                    displayName={orchestratorName() ?? agent().name}
+                    agent={agent}
                     theme={theme()}
                     showToggle={false}
                     enabled
-                    cursor={cursor(0)}
+                    cursor={cursor(index())}
                     action={keys.action()}
                     actionOffset={0}
-                    modelLabel={modelLabel(agent())}
-                    thinkingLabel={thinkingFor(agent().name)}
+                    modelLabel={modelLabel(agent)}
+                    thinkingLabel={thinkingFor(agent.id)}
                     onToggle={() => {}}
-                    onModel={() => void pickModel(agent())}
-                    onThinking={() => void pickThinking(agent())}
-                    onPrompt={() => void editPrompt(agent())}
+                    onModel={() => void pickModel(agent)}
+                    onThinking={() => void pickThinking(agent)}
+                    onPrompt={() => void editPrompt(agent)}
                   />
-                </box>
-              </>
-            )}
+                )}
+              </For>
+            </box>
           </Show>
 
           <text fg={theme().muted} paddingLeft={2}>
@@ -291,16 +280,15 @@ export function ConfigView(props: { readonly context: Context; readonly live: Li
               {(agent, index) => (
                 <AgentCard
                   agent={agent}
-                  displayName={agent.name}
                   theme={theme()}
                   showToggle
-                  enabled={enabledFor(agent.name)}
-                  cursor={cursor(index() + (orchestrator() ? 1 : 0))}
+                  enabled={enabledFor(agent.id)}
+                  cursor={cursor(index() + primaries().length)}
                   action={keys.action()}
                   actionOffset={1}
                   modelLabel={modelLabel(agent)}
-                  thinkingLabel={thinkingFor(agent.name)}
-                  onToggle={() => void toggle(agent.name)}
+                  thinkingLabel={thinkingFor(agent.id)}
+                  onToggle={() => void toggle(agent)}
                   onModel={() => void pickModel(agent)}
                   onThinking={() => void pickThinking(agent)}
                   onPrompt={() => void editPrompt(agent)}
@@ -321,7 +309,6 @@ export function ConfigView(props: { readonly context: Context; readonly live: Li
 
 function AgentCard(props: {
   readonly agent: AgentInfo
-  readonly displayName: string
   readonly theme: Palette
   readonly showToggle: boolean
   readonly enabled: boolean
@@ -350,7 +337,7 @@ function AgentCard(props: {
           {props.cursor ? "▸" : "●"}
         </text>
         <text fg={props.enabled ? props.theme.text : props.theme.muted}>
-          <b>{props.displayName}</b>
+          <b>{props.agent.name}</b>
         </text>
         <text fg={props.theme.muted}>[{props.agent.mode}]</text>
         <Show when={props.showToggle}>
