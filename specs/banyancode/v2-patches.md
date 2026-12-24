@@ -405,3 +405,5 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/test/run/noninteractive.test.ts` | fix | covers a retried step failure and the error after the last retry | — |
 | `packages/core/src/session/projector.ts` | fix | the message adapter returns the latest assistant, completed or not, so a failed step's retry can be cleared | — |
 | `packages/core/test/session-projector.test.ts` | fix | covers clearing a failed step's retry at the continuation step and at interruption | — |
+| `packages/cli/src/services/updater-action.ts` | fix | offers only a strictly newer release (base version, then prerelease precedence; the dist-tag dev build of the same base counts as newer), so a build ahead of its dist-tag is never downgraded | — |
+| `packages/cli/src/services/updater.test.ts` | fix | covers refusing older releases and ordering base, prerelease and same-base dev builds | — |

@@ -36,15 +36,35 @@ describe("updater", () => {
     expect(action("1.2.3", "1.2.3", "notify")).toBe("none")
   })
 
-  test("reports when latest is lower (rollback)", () => {
-    expect(action("1.2.4", "1.2.3", "notify")).toBe("notify")
+  test("never offers an older release", () => {
+    expect(action("1.2.4", "1.2.3", "notify")).toBe("none")
+    expect(action("1.2.4", "1.2.3", "auto")).toBe("none")
+    expect(action("26.12.10", "26.12.9", "auto")).toBe("none")
+    expect(action("26.12.6-dev.26da39b", "26.12.5-dev.ffdd307", "notify")).toBe("none")
+    expect(action("26.12.6-dev.26da39b", "26.12.5-dev.ffdd307", "auto")).toBe("none")
+    expect(action("26.12.6", "26.12.6-rc.3", "notify")).toBe("none")
+    expect(action("26.12.6-rc.3", "26.12.6-rc.2", "notify")).toBe("none")
+  })
+
+  test("orders releases by base version, then prerelease precedence", () => {
+    expect(action("26.12.9", "26.12.10", "notify")).toBe("notify")
+    expect(action("26.12.6-dev.26da39b", "26.12.7-dev.ffdd307", "notify")).toBe("notify")
+    expect(action("26.12.6-rc.3", "26.12.6", "notify")).toBe("notify")
+    expect(action("26.12.6-rc.2", "26.12.6-rc.10", "notify")).toBe("notify")
+    expect(action("26.12.6-beta.1", "26.12.6-rc.1", "notify")).toBe("notify")
+  })
+
+  test("takes the dist-tag's dev build of the same base as newer", () => {
+    expect(action("26.12.6-dev.ffdd307", "26.12.6-dev.26da39b", "notify")).toBe("notify")
+    expect(action("26.12.6-dev.abcdef0", "26.12.6-dev.1234567", "auto")).toBe("auto")
+    expect(action("26.12.6-dev.26da39b", "26.12.6-dev.26da39b", "auto")).toBe("none")
   })
 
   test("accepts strict release version variants", () => {
     expect(action("v1.2.3", " 1.2.4\n", "notify")).toBe("notify")
     expect(action("1.2.3-alpha.1", "1.2.3-alpha.2", "notify")).toBe("notify")
     expect(action("0.0.0-dev-17403", "0.0.0-dev-17403.2", "notify")).toBe("notify")
-    expect(action("0.0.0-next-17403", "0.0.0-beta-17404", "notify")).toBe("notify")
+    expect(action("0.0.0-next-17403", "0.0.0-beta-17404", "notify")).toBe("none")
     expect(action("1.2.3+old", "1.2.3+new", "notify")).toBe("none")
     expect(action("v1.2.3+old", "1.2.3", "notify")).toBe("none")
   })
