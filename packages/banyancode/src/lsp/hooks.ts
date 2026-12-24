@@ -44,10 +44,14 @@ const reportCapped = (file: string, issues: readonly Diagnostic[]) => {
   return more > 0 ? `${block}\n+${more} more` : block
 }
 
+// Hooks see content as parts, and the model sees text parts joined with "\n", so a
+// separate part would add a blank line: extend the last text part instead.
 const append = (content: Tool.Result["content"], suffix: string): Tool.Result["content"] => {
   if (typeof content === "string") return content + suffix
-  if (Array.isArray(content)) return [...content, { type: "text", text: suffix }]
-  return suffix
+  if (content === undefined) return suffix
+  const last = content.at(-1)
+  if (last?.type === "text") return [...content.slice(0, -1), { ...last, text: last.text + suffix }]
+  return [...content, { type: "text", text: suffix }]
 }
 
 const resolvePath = (target: string, instance: Instance) =>

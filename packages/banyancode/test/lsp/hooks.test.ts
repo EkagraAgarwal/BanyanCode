@@ -108,6 +108,43 @@ describe("registerDiagnosticsHook", () => {
     }
   })
 
+  test("extends the last text part so the model sees one blank line before the block", async () => {
+    const directory = await tempDir("hook-parts")
+    try {
+      const target = join(directory, "sample.txt")
+      await write(target, "BAD\n")
+      const key = normalizePath(target)
+      const manager = stubManager(directory, {
+        diagnostics: async () => ({ [key]: [diagnostic(1, "BAD token")] }),
+      })
+      // The runtime hands hooks content as parts and joins text parts with "\n" for the model.
+      const event: HookEvent = {
+        tool: "edit",
+        status: "completed",
+        input: { path: target },
+        result: { content: [{ type: "text", text: "Edited sample.txt (1 replacement)" }] },
+      }
+
+      await runHook(manager, event)
+
+      expect(event.result.content).toEqual([
+        {
+          type: "text",
+          text: [
+            "Edited sample.txt (1 replacement)",
+            "",
+            "LSP errors detected in this file, please fix:",
+            `<diagnostics file="${key}">`,
+            "ERROR [1:1] BAD token",
+            "</diagnostics>",
+          ].join("\n"),
+        },
+      ])
+    } finally {
+      await cleanup(directory)
+    }
+  })
+
   test("appended errors are capped at five per file with a +N more line", async () => {
     const directory = await tempDir("hook-cap")
     try {
