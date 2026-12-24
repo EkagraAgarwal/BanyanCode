@@ -35,6 +35,7 @@ const makeContext = (directory: string = process.cwd(), canonical: string = dire
   const rpc: RegisteredRpc[] = []
   const namespaces: string[] = []
   const commands: string[] = []
+  const hooks: string[] = []
   const ctx = {
     app: { name: "banyancode", version: "26.10.9", channel: "dev" },
     location: {
@@ -43,6 +44,11 @@ const makeContext = (directory: string = process.cwd(), canonical: string = dire
     },
     permission: { assert: () => Effect.void },
     tool: {
+      hook: (name: string) =>
+        Effect.sync(() => {
+          hooks.push(name)
+          return { dispose: Effect.void }
+        }),
       transform: (fn: (editor: unknown) => void) =>
         Effect.sync(() => {
           fn({
@@ -75,7 +81,7 @@ const makeContext = (directory: string = process.cwd(), canonical: string = dire
     },
     session: { prompt: () => Effect.void },
   }
-  return { ctx: ctx as unknown as Context, tools, rpc, namespaces, commands }
+  return { ctx: ctx as unknown as Context, tools, rpc, namespaces, commands, hooks }
 }
 
 const codegraph = makeFixture({ files: [], nodes: [], edges: [] }).port
@@ -90,6 +96,8 @@ describe("workstream 3c registration", () => {
     )
 
     expect(harness.namespaces).toEqual(["banyan"])
+    // Names the covering tests after edit/write/patch.
+    expect(harness.hooks).toEqual(["execute.after"])
     expect(harness.tools.map((tool) => tool.name).sort()).toEqual(
       ["change_check", "code_find", "repo", "safe_rename"].sort(),
     )
