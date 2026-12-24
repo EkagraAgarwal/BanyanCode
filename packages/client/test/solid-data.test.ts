@@ -239,6 +239,69 @@ test("reconciles a stale running tool when execution settles", async () => {
   }
 })
 
+test("clears the retry of a failed step when the continuation step starts", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () =>
+      Response.json({
+        data: [
+          {
+            id: "msg_partial",
+            type: "assistant",
+            agent: "build",
+            model: { providerID: "provider", id: "model" },
+            time: { created: 1, completed: 2 },
+            content: [],
+            error: { type: "provider.transport", message: "Connection lost" },
+            retry: { attempt: 2, at: 4, error: { type: "provider.transport", message: "Connection lost" } },
+          },
+        ],
+        cursor: {},
+      }),
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+      connection: { status: () => "connected" },
+    }),
+    dispose,
+  }))
+  try {
+    await setup.data.session.message.sync("ses_retry")
+    expect(setup.data.session.message.get("ses_retry", "msg_partial")).toMatchObject({ retry: { attempt: 2 } })
+    const started: OpenCodeEvent = {
+      id: "evt_started",
+      created: 5,
+      type: "session.step.started",
+      durable: { aggregateID: "ses_retry", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_retry",
+        assistantMessageID: "msg_continued",
+        agent: "build",
+        model: { providerID: "provider", id: "model" },
+        started: 5,
+      },
+    }
+    listeners.forEach((listener) => listener({ name: started.type, details: started }))
+
+    await wait(() => setup.data.session.message.get("ses_retry", "msg_continued") !== undefined)
+    const partial = setup.data.session.message.get("ses_retry", "msg_partial")
+    expect(partial?.type === "assistant" && partial.retry).toBeUndefined()
+    expect(partial?.time).toMatchObject({ completed: 2 })
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("omits inline tool-result file payloads from read and live tool results when asked", async () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const screenshot = `data:image/png;base64,${"A".repeat(4096)}`

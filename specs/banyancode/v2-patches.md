@@ -185,8 +185,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/component/prompt/autocomplete.tsx` | fix | a command offered by both client and server is listed once; a mounted surface's own `@` rows are listed before the host's file, agent and reference matches | — |
 | `packages/tui/src/routes/home.tsx` | hook | `home.logo` and `home.bottom` slots, size-only gap and centring rules, and a prompt without its own footer row so the full layout fits 120x40 | — |
 | `packages/plugin/src/tui/context.ts` | hook | declares the `home.logo` slot, `ui.animations`, `ui.sessionLayout`, `slash.forwardToServer`, the panel `bleed` option (a panel can take the whole main area), the `ui.composer` seams (submit interceptor, `@` suggestions, route label, placeholder, focus-with-text) and message history paging (`more`, `loading`, `loadMore`) | - |
-| `packages/client/src/solid/data.ts` | fix | bounds loaded message history per session (`MESSAGE_HISTORY_CAP`); keeps older appended pages across a fresh newest-window refetch, except a reconnect resync, which replaces the transcript so a message the server dropped leaves with it | - |
-| `packages/client/test/solid-data.test.ts` | fix | covers the history cap and that an appended older page survives a replacing fetch | - |
+| `packages/client/src/solid/data.ts` | fix | bounds loaded message history per session (`MESSAGE_HISTORY_CAP`); keeps older appended pages across a fresh newest-window refetch, except a reconnect resync, which replaces the transcript so a message the server dropped leaves with it; clears the retry of a failed partial step when the continuation step starts or the execution ends | - |
+| `packages/client/test/solid-data.test.ts` | fix | covers the history cap, that an appended older page survives a replacing fetch, and that a failed step's retry clears at the continuation step | - |
 | `packages/tui/src/plugin/api.tsx` | hook | wires `ui.animations` from the host's `config.animations`, `ui.sessionLayout` from `config.session_layout`, passes the panel options through, including `bleed`, and adapts `ui.composer` to the prompt ref and the composer context | — |
 | `packages/tui/src/feature-plugins/home/footer.tsx` | hook | one-row footer: directory and branch status content, the prompt hints the home prompt no longer carries, update notice and version on one line | — |
 | `packages/tui/src/feature-plugins/system/storybook/home.tsx` | hook | fixture-driven home hero story with replay and final-frame controls | — |
@@ -365,7 +365,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/client/src/effect/api/api.ts` | hook | regenerated for the optional step outcome | — |
 | `packages/client/src/promise/generated/types.ts` | hook | regenerated for the optional step outcome | — |
 | `packages/core/src/aisdk.ts` | hook | records the AI SDK `response-metadata.modelId` as the served model | — |
-| `packages/core/src/session/message-updater.ts` | hook | projects the step outcome onto the assistant message | — |
+| `packages/core/src/session/message-updater.ts` | hook | projects the step outcome onto the assistant message; clears the retry of a failed partial step when the continuation step starts or the execution ends | — |
 | `packages/core/src/session/runner/publish-llm-event.ts` | hook | publishes the step outcome on Step.Ended / Step.Failed | — |
 | `packages/core/src/session/runner/step.ts` | hook | passes the finish outcome to Step.Ended | — |
 | `packages/core/src/tool/mcp.ts` | hook | tags MCP tools with `source: "mcp"` | — |
@@ -400,3 +400,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/routes/session/dialog-execute.tsx` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.test.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
+| `packages/cli/src/run/noninteractive.ts` | fix | `run` prints "Retrying in Ns (attempt k)" and a `retry` JSON event; a retried step failure no longer decides the error or exit code, the last attempt does | — |
+| `packages/cli/test/run/noninteractive.test.ts` | fix | covers a retried step failure and the error after the last retry | — |
+| `packages/core/src/session/projector.ts` | fix | the message adapter returns the latest assistant, completed or not, so a failed step's retry can be cleared | — |
+| `packages/core/test/session-projector.test.ts` | fix | covers clearing a failed step's retry at the continuation step and at interruption | — |
