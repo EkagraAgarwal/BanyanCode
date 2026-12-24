@@ -534,7 +534,13 @@ describe("runNonInteractivePrompt", () => {
         time: { created: 2, completed: 2 },
       }) satisfies SessionMessageInfo
     // Three parent steps of $0.30 each; the session lists a step only once its end event has been read.
-    const capped = (input: { maxCost?: number; format?: "default" | "json"; cost?: number; child?: boolean }) => {
+    const capped = (input: {
+      maxCost?: number
+      format?: "default" | "json"
+      cost?: number
+      child?: boolean
+      final?: boolean
+    }) => {
       const cost = input.cost ?? 0.3
       return capture({
         format: input.format,
@@ -548,6 +554,10 @@ describe("runNonInteractivePrompt", () => {
           settled(),
         ],
         messages: (messageID, seen) => [
+          // The final answer step whose end the live stream never read.
+          ...(input.final && seen.some((event) => event.type === "session.execution.succeeded")
+            ? [step("msg_final", cost)]
+            : []),
           // The step the stop cut short ends with an interrupted-step error.
           ...seen.flatMap((event) =>
             event.type === "session.execution.interrupted"
@@ -605,6 +615,18 @@ describe("runNonInteractivePrompt", () => {
       ])
       expect(output.stderr).not.toContain("Stopped")
       expect(output.exitCode).toBe(1)
+    })
+
+    test("only warns when the run finished and its last step crossed the cap", async () => {
+      const output = await capped({ maxCost: 1, final: true })
+      expect(output.stderr).toContain("Spent $1.20, over the $1.00 spending cap")
+      expect(output.stderr).not.toContain("Stopped")
+      expect(output.stderr.indexOf("Spent")).toBeLessThan(output.stderr.indexOf("Usage:"))
+      expect(output.exitCode).toBe(0)
+      const json = await capped({ maxCost: 1, final: true, format: "json" })
+      expect(json.stdout).not.toContain('"error"')
+      expect(json.stderr).toBe("")
+      expect(json.exitCode).toBe(0)
     })
 
     test("warns once when the model reports no price", async () => {

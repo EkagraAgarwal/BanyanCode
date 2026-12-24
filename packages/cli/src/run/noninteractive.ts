@@ -876,15 +876,29 @@ export async function runNonInteractivePrompt(input: Input) {
       input.format === "json" && input.maxCost === undefined
         ? undefined
         : await runUsage(input.client, input.sessionID, projected)
-    // The last step usually ends after the live stream stops, so the cap is settled on the final total.
-    if (input.maxCost !== undefined && usage && usage.total.cost >= input.maxCost) {
+    if (capped && usage && input.maxCost !== undefined) {
       const message = `spending cap of ${formatCost(input.maxCost)} reached (${formatCost(usage.total.cost)} spent)`
-      const label = capped ? "Stopped" : "Finished"
       process.exitCode = 1
-      if (!emit("error", Date.now(), { error: { type: "spending_cap", message: `${label}: ${message}` } })) {
+      if (!emit("error", Date.now(), { error: { type: "spending_cap", message: `Stopped: ${message}` } })) {
         UI.empty()
-        UI.println(UI.Style.TEXT_WARNING_BOLD + `${label}:`, UI.Style.TEXT_NORMAL + message)
+        UI.println(UI.Style.TEXT_WARNING_BOLD + "Stopped:", UI.Style.TEXT_NORMAL + message)
       }
+    }
+    // The last step usually ends after the live stream stops. A run that finished on its own succeeded,
+    // so crossing the cap on that step is only worth a warning.
+    if (
+      !capped &&
+      input.format !== "json" &&
+      input.maxCost !== undefined &&
+      usage &&
+      usage.total.cost >= input.maxCost
+    ) {
+      UI.empty()
+      UI.println(
+        UI.Style.TEXT_WARNING_BOLD + "!",
+        UI.Style.TEXT_NORMAL +
+          `Spent ${formatCost(usage.total.cost)}, over the ${formatCost(input.maxCost)} spending cap`,
+      )
     }
     // JSON output already carries tokens and cost in its step_finish events.
     const summary = input.format === "json" ? undefined : usage && usageSummary(usage.total, usage.subagents)
