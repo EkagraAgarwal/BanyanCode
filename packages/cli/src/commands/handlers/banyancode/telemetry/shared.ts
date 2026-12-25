@@ -20,7 +20,7 @@ export const installFile = () => path.join(Global.Path.state, "install.json")
  * The root the server searches project config from. A linked worktree is
  * searched from its main checkout, like every other folder of the project.
  */
-const projectRoot = async (directory: string) => {
+export const projectRoot = async (directory: string) => {
   const output = await promisify(execFile)(
     "git",
     ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
