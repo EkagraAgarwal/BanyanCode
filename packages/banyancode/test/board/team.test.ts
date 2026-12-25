@@ -61,9 +61,16 @@ beforeAll(() => {
   // "me" clones before the teammates push, so only a fetch can show their work.
   me = clone("me")
   alice = clone("alice")
-  push(alice, "Alice", "alice-login", { "src/api.ts": "export const api = 2\n", "src/login.ts": "login\n" })
+  // Distinct commit times fix the newest-first branch order; same-second commits tie.
+  push(
+    alice,
+    "Alice",
+    "alice-login",
+    { "src/api.ts": "export const api = 2\n", "src/login.ts": "login\n" },
+    new Date(Date.now() - 120_000).toISOString(),
+  )
   const bob = clone("bob")
-  push(bob, "Bob", "bob-db", { "src/db.ts": "export const db = 2\n" })
+  push(bob, "Bob", "bob-db", { "src/db.ts": "export const db = 2\n" }, new Date(Date.now() - 60_000).toISOString())
   // Old work and branches with nothing left to merge are noise.
   push(bob, "Bob", "bob-old", { "src/api.ts": "old\n" }, "2020-01-01T00:00:00Z")
   git(bob, ["push", "--quiet", "origin", "origin/main:refs/heads/bob-merged"])
@@ -108,9 +115,41 @@ describe("team view", () => {
     expect(text).toContain("- alice-login (Alice, ")
     expect(text).toContain("    ! src/api.ts")
     expect(text).toContain("Overlap with your changes on me-api: src/api.ts (alice-login), src/db.ts (bob-db)")
-    expect(Team.warning(found.slice(0, 1), snapshot)).toContain("- src/api.ts: branch alice-login (Alice, ")
+    expect(
+      Team.warning(
+        found.filter((overlap) => overlap.path === "src/api.ts"),
+        snapshot,
+      ),
+    ).toContain("- src/api.ts: branch alice-login (Alice, ")
     git(me, ["checkout", "--quiet", "--", "src/db.ts"])
     rmSync(path.join(me, "notes.md"))
+  })
+
+  test("the overlap line lists files in path order, whatever the branch order", () => {
+    const now = Date.UTC(2026, 0, 2)
+    const branch = (name: string, file: string, at: number) => ({
+      name,
+      tip: name,
+      author: "Teammate",
+      at,
+      files: [file],
+      total: 1,
+    })
+    const text = Team.render({
+      // Newest first, as a scan orders them: the later path comes first here.
+      snapshot: {
+        remote: "origin",
+        base: "main",
+        baseTip: "base",
+        scanned: now,
+        fetched: now,
+        branches: [branch("bob-db", "src/db.ts", now - 1_000), branch("alice-login", "src/api.ts", now - 2_000)],
+      },
+      branch: "me-api",
+      mine: new Set(["src/api.ts", "src/db.ts"]),
+      now,
+    })
+    expect(text).toContain("Overlap with your changes on me-api: src/api.ts (alice-login), src/db.ts (bob-db)")
   })
 
   test("the remote is fetched at most once per interval, and a cached scan is reused", async () => {
@@ -139,7 +178,9 @@ describe("team view", () => {
     expect(snapshot.error).toBeString()
     expect(snapshot.fetched).toBeUndefined()
     expect(Team.others(snapshot, where).map((branch) => branch.name)).toContain("alice-login")
-    expect(Team.render({ snapshot, branch: where.branch })).toContain("not fetched by BanyanCode yet; last fetch failed:")
+    expect(Team.render({ snapshot, branch: where.branch })).toContain(
+      "not fetched by BanyanCode yet; last fetch failed:",
+    )
   })
 
   test("a repository without a remote has no team view", async () => {

@@ -183,7 +183,13 @@ export function render(input: {
             `Your ${mine.size} changed file${mine.size === 1 ? "" : "s"}${input.branch ? ` on ${input.branch}` : ""} overlap no teammate branch.`,
           ]
         : [
-            `Overlap with your changes${input.branch ? ` on ${input.branch}` : ""}: ${[...Map.groupBy(shared, (overlap) => overlap.path)].map(([file, group]) => `${file} (${group.map((overlap) => overlap.branch.name).join(", ")})`).join(", ")}`,
+            // Files in path order: branch order follows commit times, which tie within a second.
+            `Overlap with your changes${input.branch ? ` on ${input.branch}` : ""}: ${[
+              ...Map.groupBy(shared, (overlap) => overlap.path),
+            ]
+              .toSorted(([a], [b]) => a.localeCompare(b))
+              .map(([file, group]) => `${file} (${group.map((overlap) => overlap.branch.name).join(", ")})`)
+              .join(", ")}`,
           ]),
   ].join("\n")
 }
