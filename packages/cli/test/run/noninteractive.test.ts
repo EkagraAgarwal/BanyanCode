@@ -56,16 +56,16 @@ function settled(outcome: "success" | "interrupted" = "success"): V2Event {
   }
 }
 
-function stepStarted(): V2Event {
+function stepStarted(input: { id?: string; seq?: number; assistantMessageID?: string } = {}): V2Event {
   return {
-    id: "evt_step_started",
+    id: input.id ?? "evt_step_started",
     created: 1,
     type: "session.step.started",
-    durable: { aggregateID: "ses_1", seq: 1, version: 1 },
+    durable: { aggregateID: "ses_1", seq: input.seq ?? 1, version: 1 },
     data: {
       started: 1,
       sessionID: "ses_1",
-      assistantMessageID: "msg_assistant",
+      assistantMessageID: input.assistantMessageID ?? "msg_assistant",
       agent: "build",
       model: { providerID: "test", id: "test-model" },
     },
@@ -835,6 +835,25 @@ describe("runNonInteractivePrompt", () => {
     expect(output.stderr).toContain("Retrying\u001b[0m in 2s (attempt 2)\n")
     expect(output.stderr.match(/Connection lost/g)).toHaveLength(1)
     expect(output.exitCode).toBe(0)
+  })
+
+  test("a retried step prints its header once", async () => {
+    const output = await capture({
+      turn: (messageID) => [
+        prompted(messageID),
+        stepStarted(),
+        stepFailed("Rate limited"),
+        retryScheduled("Rate limited"),
+        stepStarted({ id: "evt_step_retried", seq: 4 }),
+        stepStarted({ id: "evt_step_next", seq: 5, assistantMessageID: "msg_next" }),
+        settled(),
+      ],
+      messages: (messageID) => [{ id: messageID, type: "user", text: "hello", time: { created: 1 } }],
+    })
+
+    expect(output.stderr).toContain("Retrying\u001b[0m in 2s (attempt 2)\n")
+    // Once for the retried step, once for the next one.
+    expect(output.stderr.match(/> build · test-model/g)).toHaveLength(2)
   })
 
   test("reports the failure after the last retry", async () => {

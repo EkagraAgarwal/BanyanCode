@@ -103,10 +103,13 @@ export async function runNonInteractivePrompt(input: Input) {
   let prePromotionError: { message: string; [key: string]: unknown } | undefined
   let finalizing = false
   let admission: AbortController | undefined
-  let pendingStep: { timestamp: number; part: Record<string, unknown>; label: string } | undefined
+  let pendingStep: { timestamp: number; part: { messageID: string }; label: string } | undefined
   // A step failure followed by a retry is not the run's outcome: the last attempt decides the error and exit code.
   let failedStep: string | undefined
   const retried = new Set<string>()
+  // The header last printed for each step. A retry restarts the same step, so it repeats the header only
+  // when the retry changed the agent or model.
+  const headers = new Map<string, string>()
   // The model of the latest step, so a rate limit can name the model that hit it.
   let stepModel: { providerID: string; id: string } | undefined
 
@@ -153,11 +156,16 @@ export async function runNonInteractivePrompt(input: Input) {
     if (!pendingStep) return
     const value = pendingStep
     pendingStep = undefined
-    if (!emit("step_start", value.timestamp, { part: value.part }) && input.format !== "json") {
-      UI.empty()
-      UI.println(value.label)
-      UI.empty()
-    }
+    if (!emit("step_start", value.timestamp, { part: value.part }) && input.format !== "json")
+      printHeader(value.part.messageID, value.label)
+  }
+
+  const printHeader = (messageID: string, label: string) => {
+    if (headers.get(messageID) === label) return
+    headers.set(messageID, label)
+    UI.empty()
+    UI.println(label)
+    UI.empty()
   }
 
   // Subagents run in child sessions; their asks and questions belong to this run too. Other
@@ -314,11 +322,8 @@ export async function runNonInteractivePrompt(input: Input) {
           continue
         }
         steps.set(event.data.assistantMessageID, "started")
-        if (!emit("step_start", time, { part }) && input.format !== "json") {
-          UI.empty()
-          UI.println(`> ${event.data.agent} · ${event.data.model.id}`)
-          UI.empty()
-        }
+        if (!emit("step_start", time, { part }) && input.format !== "json")
+          printHeader(event.data.assistantMessageID, `> ${event.data.agent} · ${event.data.model.id}`)
         continue
       }
 
