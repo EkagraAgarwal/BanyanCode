@@ -1,10 +1,11 @@
 /** @jsxImportSource @opentui/solid */
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
+import { onMount, type JSX } from "solid-js"
 import { ConfigProvider } from "../../src/config"
 import { Keymap } from "../../src/context/keymap"
 import { ThemeProvider } from "../../src/context/theme"
-import { DialogProvider } from "../../src/ui/dialog"
+import { DialogProvider, useDialog } from "../../src/ui/dialog"
 import { DialogHelp } from "../../src/ui/dialog-help"
 import { ToastProvider } from "../../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
@@ -65,3 +66,117 @@ for (const width of [60, 120]) {
     }
   })
 }
+
+// The view keys come from the BanyanCode plugin, which turns them off on the home screen.
+function ViewCommands(props: { inSession: () => boolean }) {
+  Keymap.createLayer(() => ({
+    mode: "global",
+    commands: [
+      { id: "tabs.next", title: "Next tab", bind: "ctrl+]", enabled: props.inSession, run: () => {} },
+      { id: "tabs.previous", title: "Previous tab", bind: "ctrl+\\", enabled: props.inSession, run: () => {} },
+    ],
+  }))
+  return null
+}
+
+// Opens help the way the app does, inside the dialog frame, so the terminal height applies.
+function OpenHelp() {
+  const dialog = useDialog()
+  onMount(() => dialog.replace(() => <DialogHelp />))
+  return null
+}
+
+async function renderHelp(
+  temporary: { path: string },
+  size: { width: number; height: number },
+  body: () => JSX.Element,
+) {
+  return testRender(
+    () => (
+      <TestTuiContexts directory={temporary.path} paths={{ state: temporary.path }}>
+        <ConfigProvider config={createTuiResolvedConfig({})}>
+          <ThemeProvider mode="dark" source={emptyThemeSource}>
+            <Keymap.Provider>
+              <ToastProvider>
+                <DialogProvider>{body()}</DialogProvider>
+              </ToastProvider>
+            </Keymap.Provider>
+          </ThemeProvider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { ...size, kittyKeyboard: true },
+  )
+}
+
+for (const inSession of [true, false]) {
+  test(`help lists ${inSession ? "both view keys in a session" : "no view keys on the home screen"}`, async () => {
+    await using temporary = await tmpdir()
+    const app = await renderHelp(temporary, { width: 80, height: 24 }, () => (
+      <>
+        <Commands />
+        <ViewCommands inSession={() => inSession} />
+        <OpenHelp />
+      </>
+    ))
+
+    try {
+      app.renderer.start()
+      await app.waitForFrame((frame) => frame.includes("Switch model"))
+      const frame = app.captureCharFrame()
+      if (inSession) {
+        expect(frame).toMatch(/ctrl\+\]\s+Next view/)
+        expect(frame).toMatch(/ctrl\+\\\s+Previous view/)
+        return
+      }
+      expect(frame).not.toContain("view")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+}
+
+// Every essential registered, as in a session.
+function AllCommands() {
+  Keymap.createLayer(() => ({
+    commands: [
+      "command.palette.show",
+      "model.list",
+      "agent.mode.toggle",
+      "agent.cycle",
+      "session.new",
+      "session.list",
+      "input.newline",
+      "prompt.history.search",
+      "session.interrupt",
+    ].map((id) => ({ id, title: id, run: () => {} })),
+  }))
+  return null
+}
+
+test("help scrolls in a 60x20 terminal and keeps its footer on screen", async () => {
+  await using temporary = await tmpdir()
+  const app = await renderHelp(temporary, { width: 60, height: 20 }, () => (
+    <>
+      <AllCommands />
+      <ViewCommands inSession={() => true} />
+      <OpenHelp />
+    </>
+  ))
+
+  try {
+    app.renderer.start()
+    await app.waitForFrame((frame) => frame.includes("All commands"))
+    const first = app.captureCharFrame()
+    expect(first).toMatch(/^\s+ok\s*$/m)
+    expect(first).not.toContain("Type / for commands")
+    Array.from({ length: 6 }).forEach(() => app.mockInput.pressArrow("down"))
+    await app.waitForFrame((frame) => frame.includes("Type / for commands"))
+    const last = app.captureCharFrame()
+    expect(last).toMatch(/^\s+ok\s*$/m)
+    expect(last).toContain("Stop the agent")
+    expect(last).not.toContain("All commands")
+  } finally {
+    app.renderer.destroy()
+  }
+})
