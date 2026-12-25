@@ -180,3 +180,30 @@ test("help scrolls in a 60x20 terminal and keeps its footer on screen", async ()
     app.renderer.destroy()
   }
 })
+
+test("help lists the stop key while the agent is idle", async () => {
+  await using temporary = await tmpdir()
+  const app = await renderHelp(temporary, { width: 80, height: 24 }, () => (
+    <>
+      <Commands />
+      <IdleInterrupt />
+      <OpenHelp />
+    </>
+  ))
+
+  try {
+    app.renderer.start()
+    await app.waitForFrame((frame) => frame.includes("Switch model"))
+    expect(app.captureCharFrame()).toMatch(/escape\s+Stop the agent/)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+// The prompt turns session.interrupt on only while the agent runs.
+function IdleInterrupt() {
+  Keymap.createLayer(() => ({
+    commands: [{ id: "session.interrupt", title: "Interrupt", enabled: () => false, run: () => {} }],
+  }))
+  return null
+}

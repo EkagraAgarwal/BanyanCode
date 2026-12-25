@@ -19,7 +19,8 @@ const ESSENTIALS = [
   { command: "tabs.previous", label: "Previous view" },
   { command: "input.newline", label: "New line in the prompt" },
   { command: "prompt.history.search", label: "Search earlier prompts" },
-  { command: "session.interrupt", label: "Stop the agent" },
+  // Off while the agent is idle, which is when people read help, so it is listed regardless.
+  { command: "session.interrupt", label: "Stop the agent", always: true },
 ]
 
 export function DialogHelp() {
@@ -37,7 +38,7 @@ export function DialogHelp() {
     )
     return ESSENTIALS.flatMap((row) => {
       const key = shortcuts.get(row.command)
-      return key && enabled.has(row.command) ? [{ key, label: row.label }] : []
+      return key && (row.always || enabled.has(row.command)) ? [{ key, label: row.label }] : []
     })
   })
   const keyWidth = createMemo(() => Math.max(0, ...rows().map((row) => row.key.length)) + 2)
