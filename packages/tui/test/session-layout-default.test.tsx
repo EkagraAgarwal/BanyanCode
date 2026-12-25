@@ -33,10 +33,10 @@ const messages = [
   },
 ]
 
-async function render(layout: Config.Info["session_layout"]) {
+async function render(layout: Config.Info["session_layout"], size = { width: 160, height: 50 }) {
   return createAppFixture({
-    width: 160,
-    height: 50,
+    width: size.width,
+    height: size.height,
     config: { animations: false, tabs: { mode: "on" }, session_layout: layout },
     args: { sessionID: session.id },
     fetch: (url) => {
@@ -96,4 +96,19 @@ test("session_layout trunk keeps the two-row chrome and the rail", async () => {
   // The Trunk footer shows the attention count only while something waits.
   expect(frame).not.toContain("need attention")
   expect(frame).not.toContain("^p cmd · / search")
+})
+
+test("the sidebar overlay stays above the footer in a short terminal", async () => {
+  await using setup = await render(undefined, { width: 80, height: 24 })
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("Refactor the parser"), { maxPasses: 200 })
+  setup.mockInput.pressKey("x", { ctrl: true })
+  setup.mockInput.pressKey("b")
+  await setup.waitForFrame((frame) => frame.includes("Getting started"), { maxPasses: 200 })
+  await setup.waitForVisualIdle({ quietFrames: 3 })
+  const lines = setup.captureCharFrame().split("\n")
+  const footer = lines.findIndex((line) => line.includes("▲ 0 need attention"))
+  expect(footer).toBeGreaterThan(0)
+  // The sidebar's footer (location, then version) used to spill into the session footer's row.
+  expect(lines.slice(footer).join("\n")).not.toContain("BanyanCode")
 })
