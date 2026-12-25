@@ -63,6 +63,7 @@ export function Sidebar(props: { sessionID: string; width?: number }) {
         backgroundColor={theme.background.raised.base}
         width={props.width ?? SESSION_SIDEBAR_WIDTH}
         height="100%"
+        overflow="hidden"
         paddingTop={props.width === undefined ? 1 : 0}
         paddingBottom={props.width === undefined ? 1 : 0}
         paddingLeft={props.width === undefined ? 2 : 1}
