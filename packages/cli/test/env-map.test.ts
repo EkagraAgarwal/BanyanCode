@@ -35,6 +35,22 @@ describe("EnvMap.apply", () => {
     expect(env).toEqual({ [EnvMap.marker]: "1", OPENCODE_INTERNAL_ENV_MAPPED: "1", PATH: "x" })
   })
 
+  test("records the names of removed OpenCode variables that no BanyanCode variable replaces", () => {
+    const env: NodeJS.ProcessEnv = {
+      OPENCODE_CLI_CONFIG_CONTENT: "{}",
+      OPENCODE_SERVER_PASSWORD: "secret",
+      OPENCODE_DB: "opencode.db",
+      BANYANCODE_DB: "banyancode.db",
+    }
+
+    EnvMap.apply(env)
+
+    expect(EnvMap.ignored).toContain("OPENCODE_CLI_CONFIG_CONTENT")
+    expect(EnvMap.ignored).toContain("OPENCODE_SERVER_PASSWORD")
+    expect(EnvMap.ignored).not.toContain("OPENCODE_DB")
+    expect([...EnvMap.ignored].join()).not.toContain("secret")
+  })
+
   test("leaves a spawned child's explicit internal values alone once the parent mapped the environment", () => {
     const parent: NodeJS.ProcessEnv = { OPENCODE_PASSWORD: "user-shell", BANYANCODE_DB: "b.db" }
     EnvMap.apply(parent)
