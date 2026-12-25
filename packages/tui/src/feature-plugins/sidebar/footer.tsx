@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, Show } from "solid-js"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/renderer"
 import { hasConnectedProvider } from "../../util/connected-provider"
 import { displayName } from "../../brand"
 

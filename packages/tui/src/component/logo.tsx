@@ -1,6 +1,6 @@
 import { RGBA, TextAttributes } from "@opentui/core"
 import { For, type JSX } from "solid-js"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/renderer"
 import { useTheme } from "../context/theme"
 import { tint } from "../theme/color"
 import { logo, splash } from "../logo"

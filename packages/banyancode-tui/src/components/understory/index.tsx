@@ -1,7 +1,7 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionMessageInfo } from "@opencode/client"
 import type { ScrollBoxRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { createEffect, createMemo, createRoot, createSignal, onCleanup, onMount, Show, untrack, type Accessor } from "solid-js"
 import type { CodegraphLive, MeshLive } from "../../data/live"
 import { setAgentsStatus, type AgentsStatus } from "../../data/agents-status"

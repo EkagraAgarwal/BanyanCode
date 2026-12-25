@@ -1,4 +1,4 @@
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/renderer"
 import { createMemo, onMount } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { DIALOG_LIST_INSET, dialogWidth, useDialog } from "../ui/dialog"

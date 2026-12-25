@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import { createMemo, Show, onMount } from "solid-js"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import type { CodegraphLive, MeshLive, SystemLive } from "../../data/live"
 import type { AutoUpdateState, BuildState, GraphMeta, ReadinessResult } from "../../data/pending-rpc"
 import type { Availability } from "../../data/rpc"

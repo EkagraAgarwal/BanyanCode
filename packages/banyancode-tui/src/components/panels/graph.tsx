@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { BoxRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js"
 import type { CodegraphEdge, CodegraphNode } from "../../data/pending-rpc"
 import { computeLayout, renderEdgeCanvas, type LayoutEdge, type LayoutNode } from "../../data/graph-layout"

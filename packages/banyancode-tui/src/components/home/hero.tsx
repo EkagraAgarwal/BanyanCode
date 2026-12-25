@@ -8,7 +8,8 @@ import {
   type RenderableOptions,
   type RenderContext,
 } from "@opentui/core"
-import { extend, useTerminalDimensions } from "@opentui/solid"
+import { extend } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { createEffect, createMemo, createSignal, Match, onCleanup, onMount, Switch } from "solid-js"
 import {
   TREE_ROLES,

@@ -1,6 +1,6 @@
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../../util/renderer"
 import { batch, createMemo, createSignal } from "solid-js"
 import { Grove, type MeshLive } from "@banyancode/tui/grove"
 import { StoryFooter } from "./footer"

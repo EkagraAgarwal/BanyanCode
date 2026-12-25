@@ -6,7 +6,8 @@ import {
   type Renderable,
   type ScrollBoxRenderable,
 } from "@opentui/core"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/renderer"
 import { batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from "solid-js"
 import { TRUNK_RAIL_MIN_WIDTH } from "@banyancode/tui/trunk"
 import { Slot } from "../plugin/render"

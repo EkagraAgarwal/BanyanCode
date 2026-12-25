@@ -1,6 +1,7 @@
 /* @refresh skip */
 import { BoxRenderable, TextAttributes } from "@opentui/core"
-import { Portal, useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { Portal, useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../../tui/src/util/renderer"
 import { onCleanup, onMount } from "solid-js"
 import { useTheme } from "../../tui/src/context/theme"
 import { Dialog } from "../../tui/src/ui/dialog"

@@ -454,3 +454,38 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/test/util/rate-limit.test.ts` | fix | covers the rate limit and quota lines, the free model suggestion and the wait time from retry-after | — |
 | `packages/tui/src/component/model-options.tsx` | fix | `isFreeModel` moved to `util/rate-limit.ts` so `run` can share it | — |
 | `packages/tui/src/component/dialog-model-free.tsx` | fix | imports `isFreeModel` from `util/rate-limit.ts` | — |
+| `packages/cli/dev/error-overlay.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/devtools-bar.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-error-details.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-go-upsell.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-highlights.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-image-preview.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-integration.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-open.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-shell-output.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-workspace-file-changes.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/dialog-workspaces.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/prompt/metadata.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/component/session-tabs.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/prompt/btw.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/diff-viewer-file-menu.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/diff-viewer-image.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/diff-viewer.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/storybook/highlights.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/storybook/link-clicks.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/storybook/merman-layouts.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/storybook/one-cell-spinner.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/storybook/session-location-missing.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/storybook/session-tabs.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/feature-plugins/system/storybook/todo.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/mini/footer.command.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/mini/footer.form.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/mini/footer.menu.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/mini/footer.subagent.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/mini/footer.view.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/routes/session/form.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/routes/session/render-context.tsx` | fix | comment no longer warns against `useTerminalDimensions`, which now shares one listener | — |
+| `packages/tui/src/ui/dialog.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/ui/toast.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/util/renderer.ts` | fix | holds `useTerminalDimensions`: one shared size signal and resize listener per renderer instead of one per component, which passed the listener limit and printed a MaxListenersExceededWarning on screen | — |
+| `packages/tui/test/util/renderer.test.tsx` | fix | covers the shared `useTerminalDimensions`: one resize listener for many components, values follow a resize | — |

@@ -1,5 +1,5 @@
 import type { Context } from "@opencode/plugin/tui/context"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { For, Show } from "solid-js"
 import { PANEL, type PanelName } from "../../constants"
 import { palette } from "../../theme"

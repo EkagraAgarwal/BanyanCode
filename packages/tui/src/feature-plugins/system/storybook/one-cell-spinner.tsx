@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../../util/renderer"
 import { batch, createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { OneCellSpinner } from "../../../component/one-cell-spinner"
 import { useConfig } from "../../../config"

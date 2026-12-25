@@ -1,7 +1,7 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { RGBA, TextAttributes } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
 import { displayLabel } from "@opencode/util/session-title-fallback"
 import { heroRows, HOME_FOOTER_ROWS, HOME_GAP_ROWS, HOME_PROMPT_ROWS, HOME_RESUME_ROWS, HOME_ROOMY_MIN_HEIGHT } from "./hero"
