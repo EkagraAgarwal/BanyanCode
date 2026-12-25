@@ -19,6 +19,7 @@ import { TodoPanel } from "./components/inspector/todo"
 import { AttentionStrip } from "./components/status/attention"
 import { AgentsPanel } from "./components/sidebar/agents"
 import { ContextBreakdownPanel } from "./components/sidebar/context-breakdown"
+import { ContextDialog } from "./components/dialogs/context"
 import { ModifiedFilesPanel } from "./components/sidebar/files"
 import { PerformancePanel } from "./components/sidebar/performance"
 import { ProviderUsagePanel } from "./components/sidebar/provider-usage"
@@ -490,6 +491,20 @@ export default Plugin.define({
             } catch (error) {
               notify(`Import failed: ${error instanceof Error ? error.message : String(error)}`, "error")
             }
+          },
+        },
+        {
+          id: "session.context",
+          title: "Show what fills the context window",
+          group: "Session",
+          palette: true,
+          slash: { name: "context" },
+          run() {
+            // On the home screen there is no session yet; the dialog says so instead of the prompt sending "/context".
+            const route = context.ui.router.current()
+            const sessionID = route.type === "session" ? route.sessionID : undefined
+            context.ui.dialog.show(() => <ContextDialog context={context} sessionID={sessionID} />)
+            context.ui.dialog.set({ size: "large" })
           },
         },
         {

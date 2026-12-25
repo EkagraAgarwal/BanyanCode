@@ -78,6 +78,8 @@ export function categorizeTokens(messages: ReadonlyArray<SessionMessageInfo>): T
   const billing =
     assistants.findLast((message) => (message.tokens?.input ?? 0) > 0) ?? assistants[assistants.length - 1]!
   const billingIndex = messages.findIndex((message) => message.id === billing.id)
+  // A finished compaction replaced everything before it with its summary, which falls into Other.
+  const compacted = lastCompaction(messages)
 
   let filesTokens = 0
   let toolsTokens = 0
@@ -88,13 +90,13 @@ export function categorizeTokens(messages: ReadonlyArray<SessionMessageInfo>): T
 
   messages.forEach((message, index) => {
     if (message.type === "user") {
-      if (index < billingIndex && message.text) userTokens += estimateTokens(message.text)
+      if (index > compacted && index < billingIndex && message.text) userTokens += estimateTokens(message.text)
       return
     }
     if (message.type !== "assistant") return
     reasoning += message.tokens?.reasoning ?? 0
     output += message.tokens?.output ?? 0
-    if (index > billingIndex) return
+    if (index > billingIndex || index < compacted) return
     for (const item of message.content) {
       if (item.type !== "tool") continue
       if (item.name === "task") {
@@ -132,6 +134,41 @@ export function categorizeTokens(messages: ReadonlyArray<SessionMessageInfo>): T
     total: inputTotal + output + reasoning + cacheRead + cacheWrite,
     model: { providerID: billing.model.providerID, id: billing.model.id },
   }
+}
+
+// Input keys that name what a tool call worked on, most specific first.
+const TARGET_KEYS = ["filePath", "pattern", "command", "url", "query", "path", "description", "code"]
+
+/**
+ * The heaviest tool calls (input plus result, estimated from characters) still
+ * in the conversation, i.e. after the last finished compaction. These are what
+ * compacting or clearing old tool results would free.
+ */
+export function largestToolResults(messages: ReadonlyArray<SessionMessageInfo>, count: number) {
+  return messages
+    .slice(lastCompaction(messages) + 1)
+    .flatMap((message) => (message.type === "assistant" ? message.content : []))
+    .filter((item) => item.type === "tool")
+    .map((tool) => ({
+      id: tool.id,
+      name: tool.name,
+      target: toolTarget(tool.state.input),
+      tokens: sumToolTokens(tool),
+    }))
+    .filter((item) => item.tokens > 0)
+    .toSorted((left, right) => right.tokens - left.tokens)
+    .slice(0, count)
+}
+
+function lastCompaction(messages: ReadonlyArray<SessionMessageInfo>) {
+  return messages.findLastIndex((message) => message.type === "compaction" && message.status === "completed")
+}
+
+function toolTarget(input: unknown) {
+  if (typeof input !== "object" || input === null) return ""
+  const record = input as Record<string, unknown>
+  const value = TARGET_KEYS.map((key) => record[key]).find((item) => typeof item === "string" && item.trim() !== "")
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : ""
 }
 
 /** Share of prompt tokens the provider served from its cache; undefined before any prompt. */
