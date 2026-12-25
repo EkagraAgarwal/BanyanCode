@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import { createMemo, Show } from "solid-js"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { formatMoney, formatTokens } from "../../data/format"
 import { totalTokens } from "../../data/messages"
 import { palette } from "../../theme"

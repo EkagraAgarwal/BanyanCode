@@ -1,4 +1,4 @@
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/renderer"
 import { createSignal } from "solid-js"
 import { useTheme } from "../context/theme"
 

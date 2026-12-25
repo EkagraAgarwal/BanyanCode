@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { ScrollBoxRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { createMemo, For, Show } from "solid-js"
 import { categorizeTokens, formatTokensCompact, largestToolResults } from "../../data/tokens"
 import { palette } from "../../theme"

@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../../util/renderer"
 import { createRoot, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { BanyanHero, createGrowth, type Growth } from "@banyancode/tui/home"
 import { StoryFooter } from "./footer"

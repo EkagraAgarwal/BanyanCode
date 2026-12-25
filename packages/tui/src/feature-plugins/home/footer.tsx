@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createEffect, createMemo, createSignal, Match, Show, Switch } from "solid-js"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/renderer"
 import { usePlugin } from "../../plugin/context"
 import { Slot } from "../../plugin/render"
 import { useUpdateNotification } from "../../context/update-notification"

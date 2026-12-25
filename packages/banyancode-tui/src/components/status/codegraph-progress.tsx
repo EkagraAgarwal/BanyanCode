@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { bar } from "../../data/format"
 import type { CodegraphLive } from "../../data/live"
 import { palette } from "../../theme"

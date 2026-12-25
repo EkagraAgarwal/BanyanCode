@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
 import { contextUsage, formatContextUsage } from "../../util/session"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/renderer"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { useInteractivity } from "../../context/interactivity"
 import { useLocal } from "../../context/local"

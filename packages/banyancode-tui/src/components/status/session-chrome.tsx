@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { RGBA } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../terminal"
 import { createMemo, For, onCleanup, onMount, Show, Switch, Match } from "solid-js"
 import type { CodegraphLive, MeshLive, SystemLive } from "../../data/live"
 import { agentsStatus, fitAgentsStatusRow } from "../../data/agents-status"

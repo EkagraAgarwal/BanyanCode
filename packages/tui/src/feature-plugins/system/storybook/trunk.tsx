@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../../util/renderer"
 import { createMemo, createSignal } from "solid-js"
 import { TrunkSurface, type MeshLive, type MeshNode } from "@banyancode/tui/trunk"
 import { StoryFooter } from "./footer"
