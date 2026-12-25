@@ -604,16 +604,20 @@ test.each([false, 0, "", null, "current", undefined])(
     const select = await mountSelect<string | typeof current>(
       tmp.path,
       [
-        // Nine items fill the 24-row list, so an unset current leaves "Current" scrolled out of view.
-        ...Array.from({ length: 9 }, (_, index) => ({ title: `Item-${index}`, value: `item-${index}` })),
+        // Thirteen items fill the 24-row list, so an unset current leaves "Current" scrolled out of view.
+        // Letters, not numbers: the filter "Item-a" would also match "Item-10".
+        ...Array.from({ length: 13 }, (_, index) => ({
+          title: `Item-${String.fromCharCode(97 + index)}`,
+          value: `item-${index}`,
+        })),
         { title: "Current", value: current === undefined ? "current" : current },
       ],
       current,
     )
 
     try {
-      await select.app.mockInput.typeText("Item-0")
-      await select.app.waitForFrame((frame) => frame.includes("Item-0") && !frame.includes("Item-1"))
+      await select.app.mockInput.typeText("Item-a")
+      await select.app.waitForFrame((frame) => frame.includes("Item-a") && !frame.includes("Item-b"))
       select.app.mockInput.pressKey("c", { ctrl: true })
       await select.app.waitForVisualIdle()
       select.app.mockInput.pressEnter()
@@ -655,7 +659,7 @@ test("shows no-match and still closes after a flat filter goes empty", async () 
   }
 })
 
-test("a long list uses the height of a 24-row terminal", async () => {
+test("a long list uses the height of 24-row and 20-row terminals", async () => {
   await using tmp = await tmpdir()
   const options = Array.from({ length: 30 }, (_, index) => ({
     title: `Item ${String(index + 1).padStart(2, "0")}`,
@@ -664,10 +668,18 @@ test("a long list uses the height of a 24-row terminal", async () => {
   const select = await mountSelect(tmp.path, options)
 
   try {
-    const frame = select.app.captureCharFrame()
-    // Half the height minus chrome left 6 rows here; the dialog now fills what its top offset leaves.
-    expect(frame).toContain("Item 09")
-    expect(frame).not.toContain("Item 10")
+    // A quarter-height top offset left 9 rows at 80x24 and 6 at 60x20; the offset now shrinks in short terminals.
+    // The last two rows stay clear for the status bar.
+    const tall = select.app.captureCharFrame()
+    expect(tall).toContain("Item 13")
+    expect(tall).not.toContain("Item 14")
+    expect(tall.split("\n").slice(22).join("").trim()).toBe("")
+    select.app.resize(60, 20)
+    await select.app.renderOnce()
+    const short = select.app.captureCharFrame()
+    expect(short).toContain("Item 10")
+    expect(short).not.toContain("Item 11")
+    expect(short.split("\n").slice(18).join("").trim()).toBe("")
   } finally {
     select.app.renderer.destroy()
   }

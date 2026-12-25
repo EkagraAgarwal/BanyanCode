@@ -285,7 +285,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/test/context/theme.test.tsx` | fix | covers the default and a configured theme winning | — |
 | `packages/tui/test/theme/v2/banyan.test.ts` | hook | covers the `banyan` roles and contrast | — |
 | `packages/tui/test/theme/v2/growth.test.ts` | hook | every built-in theme resolves the `growth` roles | — |
-| `packages/tui/test/cli/tui/dialog-select.test.tsx` | fix | pins the theme a cursor-color test compares against; covers the taller list in a 24-row terminal | — |
+| `packages/tui/test/cli/tui/dialog-select.test.tsx` | fix | pins the theme a cursor-color test compares against; covers the taller list in 24-row and 20-row terminals | — |
 | `packages/tui/test/sidebar-scroll.test.tsx` | hook | covers the gap between sidebar content and its scrollbar | — |
 | `packages/tui/src/component/spinner-frames.ts` | hook | the redesign's `SPROUT` spinner frames | — |
 | `packages/tui/src/component/dialog-config.tsx` | hook | "Chat layout" setting for `session_layout`, showing the classic default | — |
@@ -446,7 +446,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/prompt/history.tsx` | fix | `list()` hands the stored prompts to the history search | — |
 | `packages/tui/test/prompt-history-search.test.tsx` | fix | covers history search order, one-line rows, filtering, restore, escape and the empty state | — |
 | `services/www/src/docs/content/cli/keybinds.mdx` | fix | lists `prompt.history.search` (`<leader>h`) | — |
-| `packages/tui/src/ui/dialog-select.tsx` | fix | in short terminals the list fills the free height (9 rows at 80x24 instead of 6) | — |
+| `packages/tui/src/ui/dialog-select.tsx` | fix | in short terminals the list fills the free height (13 rows at 80x24 and 10 at 60x20; upstream has 6 and 4) | — |
 | `packages/tui/test/prompt/slash-description.test.tsx` | fix | covers the ellipsis on a cut slash-command description at 80 columns | — |
 | `packages/tui/src/context/session-tabs.tsx` | fix | an untitled session's tab shows the short "New session" label, the same as the sidebar and the Sessions view | — |
 | `packages/tui/test/session-untitled-label.test.tsx` | fix | covers the short label for an untitled session in the sidebar and tab strip | — |
@@ -485,7 +485,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/mini/footer.view.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
 | `packages/tui/src/routes/session/form.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
 | `packages/tui/src/routes/session/render-context.tsx` | fix | comment no longer warns against `useTerminalDimensions`, which now shares one listener | — |
-| `packages/tui/src/ui/dialog.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
+| `packages/tui/src/ui/dialog.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer); `dialogTop` shrinks the quarter-height gap above dialogs in terminals under 30 rows (2 rows at 24, 1 at 20) | — |
 | `packages/tui/src/ui/toast.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
 | `packages/tui/src/util/renderer.ts` | fix | holds `useTerminalDimensions`: one shared size signal and resize listener per renderer instead of one per component, which passed the listener limit and printed a MaxListenersExceededWarning on screen | — |
 | `packages/tui/test/util/renderer.test.tsx` | fix | covers the shared `useTerminalDimensions`: one resize listener for many components, values follow a resize | — |
