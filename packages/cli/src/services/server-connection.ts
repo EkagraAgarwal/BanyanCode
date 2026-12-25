@@ -7,7 +7,7 @@ import { Env } from "../env"
 import { ServiceConfig } from "./service-config"
 import { Standalone } from "./standalone"
 import { errorMessage } from "../util/error"
-import { cliName, displayName } from "../brand"
+import { cliName, displayName, envPrefix } from "../brand"
 import { EOL } from "node:os"
 
 export type Args = {
@@ -129,7 +129,7 @@ function connectError(endpoint: Endpoint, cause: unknown) {
   if (isUnauthorizedError(cause)) {
     return new Error(
       endpoint.auth === undefined
-        ? `Server at ${endpoint.url} requires a password; set OPENCODE_PASSWORD`
+        ? `Server at ${endpoint.url} requires a password; set ${envPrefix}PASSWORD`
         : `Server at ${endpoint.url} rejected the password`,
       { cause },
     )

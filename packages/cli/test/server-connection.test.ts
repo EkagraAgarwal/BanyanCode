@@ -2,12 +2,13 @@ import { NodeFileSystem, NodeServices } from "@effect/platform-node"
 import { Global } from "@opencode/util/global"
 import { OPENCODE_VERSION } from "../src/version"
 import { expect, test } from "bun:test"
-import { Console, Effect, FileSystem, Option, Scope } from "effect"
+import { ConfigProvider, Console, Effect, FileSystem, Option, Scope } from "effect"
 import { Command } from "effect/cli"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Commands, PrintLogs, Server, Standalone } from "../src/commands/commands"
+import { EnvMap } from "../src/env-map"
 import { Spec } from "../src/framework/spec"
 import { ServerConnection } from "../src/services/server-connection"
 import { ServiceConfig } from "../src/services/service-config"
@@ -102,6 +103,41 @@ for (const [name, active] of [
     }
   })
 }
+
+test("the password hint for an explicit --server names a variable the CLI reads", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      if (request.headers.get("authorization") !== `Basic ${btoa("opencode:s3cret")}`)
+        return Response.json({ _tag: "UnauthorizedError", message: "Authentication required" }, { status: 401 })
+      return Response.json({ version: OPENCODE_VERSION })
+    },
+  })
+  // Users set the branded names; the CLI entrypoint maps them onto what Env reads.
+  const connect = (env: Record<string, string>) =>
+    Effect.runPromise(
+      ServerConnection.resolve({ server: server.url.toString() }).pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+        Effect.provide(NodeFileSystem.layer),
+        Effect.provide(Global.layerWith({ config: os.tmpdir(), state: os.tmpdir() })),
+        Effect.scoped,
+      ),
+    )
+
+  try {
+    const error = await connect({}).then(
+      () => undefined,
+      (cause: Error) => cause,
+    )
+    const name = error?.message.match(/set (\w+)/)?.[1]
+    expect(name).toBe("BANYANCODE_PASSWORD")
+    const env = { [name ?? ""]: "s3cret" }
+    EnvMap.apply(env)
+    expect((await connect(env)).endpoint.url).toBe(server.url.toString())
+  } finally {
+    await server.stop(true)
+  }
+})
 
 test("service options only require a matching version when requested", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-options-"))
