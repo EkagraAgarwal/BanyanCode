@@ -318,12 +318,13 @@ function useLeaderActive() {
   return () => pending()[0]?.tokenName === "leader"
 }
 
-function useCommands(): Accessor<readonly KeymapCommand[]> {
+/** "registered" also lists commands that an open modal or a disabled flag keeps out of reach. */
+function useCommands(visibility: "reachable" | "registered" = "reachable"): Accessor<readonly KeymapCommand[]> {
   const value = useValue()
   return useKeymapSelector((keymap) =>
     keymap
       .getCommandEntries({
-        visibility: "reachable",
+        visibility,
       })
       .map((entry) => {
         const command = entry.command.opencode ?? {
