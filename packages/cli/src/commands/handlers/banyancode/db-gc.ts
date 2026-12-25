@@ -87,7 +87,7 @@ const familyBytes = (directory: string, name: string) => {
 
 type Reader = { all: (sql: string) => ReadonlyArray<Record<string, unknown>>; close: () => void }
 
-async function openReadonly(file: string): Promise<Reader | undefined> {
+export async function openReadonly(file: string): Promise<Reader | undefined> {
   try {
     if (typeof Bun !== "undefined") {
       const { Database } = await import("bun:sqlite")

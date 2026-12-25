@@ -109,7 +109,7 @@ const resolveManaged = Effect.fnUntraced(function* (options: EnsureOptions, mism
 })
 
 // Undefined `active` means the service could not say whether a session is running; the caller must not replace it.
-const inspect = Effect.fnUntraced(function* (endpoint: Endpoint) {
+export const inspect = Effect.fnUntraced(function* (endpoint: Endpoint) {
   const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
   const request = { signal: AbortSignal.timeout(5_000) }
   const [info, active] = yield* Effect.all(
