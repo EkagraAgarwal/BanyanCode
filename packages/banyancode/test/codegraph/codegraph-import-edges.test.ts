@@ -356,3 +356,139 @@ describe("codegraph freshness ignores build age", () => {
     expect(result.warning).toBeUndefined()
   })
 })
+
+describe("codegraph python import edges", () => {
+  test("absolute, aliased, from and relative imports link project files; stdlib imports link nothing", async () => {
+    await withTemp(async (directory) => {
+      await write(directory, "shop/__init__.py", "")
+      await write(directory, "shop/pricing/__init__.py", "from .rates import VAT\n")
+      await write(directory, "shop/pricing/rates.py", "VAT = 0.2\n")
+      await write(
+        directory,
+        "shop/pricing/discount.py",
+        [
+          "from . import rates",
+          "from ..util import clamp",
+          "",
+          "def discounted(price, pct):",
+          "    return clamp(price * (1 - pct) * (1 + rates.VAT), 0, price * 2)",
+          "",
+        ].join("\n"),
+      )
+      await write(
+        directory,
+        "shop/util.py",
+        [
+          "import os",
+          "import json",
+          "",
+          "def clamp(value, low, high):",
+          "    return max(low, min(high, value))",
+          "",
+        ].join("\n"),
+      )
+      await write(
+        directory,
+        "shop/cart.py",
+        [
+          "import shop.util",
+          "import shop.pricing.discount as disc",
+          "from collections import OrderedDict",
+          "",
+          "def total(prices):",
+          "    return shop.util.clamp(sum(disc.discounted(p, 0.1) for p in prices), 0, 1000)",
+          "",
+        ].join("\n"),
+      )
+      await write(
+        directory,
+        "tests/test_cart.py",
+        [
+          "from shop.cart import total",
+          "from shop.pricing import (",
+          "    rates,",
+          "    discount as d,",
+          ")",
+          "",
+          "def test_total():",
+          "    try:",
+          "        import shop.util as u",
+          "    except ImportError:",
+          "        u = None",
+          "    assert total([10]) > 0",
+          "",
+        ].join("\n"),
+      )
+      await withIndexer(directory, ({ repo, indexer }) =>
+        Effect.gen(function* () {
+          yield* indexer.index({ root: directory, force: true })
+          const graph = yield* readGraph(repo, directory)
+          const imports = graph.relations
+            .filter((r) => r.kind === "imports")
+            .map((r) => `${r.fromPath} -> ${r.toPath}`)
+            .toSorted()
+          expect(imports).toEqual([
+            "shop/cart.py -> shop/pricing/discount.py",
+            "shop/cart.py -> shop/util.py",
+            "shop/pricing/__init__.py -> shop/pricing/rates.py",
+            "shop/pricing/discount.py -> shop/pricing/rates.py",
+            "shop/pricing/discount.py -> shop/util.py",
+            "tests/test_cart.py -> shop/cart.py",
+            "tests/test_cart.py -> shop/pricing/discount.py",
+            "tests/test_cart.py -> shop/pricing/rates.py",
+            "tests/test_cart.py -> shop/util.py",
+          ])
+          const calls = graph.relations
+            .filter((r) => r.kind === "calls")
+            .map((r) => `${r.fromPath}:${r.fromName} -> ${r.toPath}:${r.toName}`)
+            .toSorted()
+          expect(calls).toEqual([
+            "shop/cart.py:total -> shop/pricing/discount.py:discounted",
+            "shop/cart.py:total -> shop/util.py:clamp",
+            "shop/pricing/discount.py:discounted -> shop/util.py:clamp",
+            "tests/test_cart.py:test_total -> shop/cart.py:total",
+          ])
+        }),
+      )
+    })
+  })
+  test("an incremental change links callers in importing files like a full rebuild", async () => {
+    const files: Record<string, string> = {
+      "app/__init__.py": "",
+      "app/util.py": "def clamp(value):\n    return value\n",
+      "app/cart.py": "from .util import clamp, bound\n\ndef total(value):\n    return bound(clamp(value))\n",
+    }
+    const changedUtil = "def clamp(value):\n    return value\n\ndef bound(value):\n    return value\n"
+    await withTemp(async (directory) => {
+      for (const [path, content] of Object.entries(files)) await write(directory, path, content)
+      await withIndexer(directory, ({ repo, indexer }) =>
+        Effect.gen(function* () {
+          yield* indexer.index({ root: directory, force: true })
+          yield* Effect.promise(() => write(directory, "app/util.py", changedUtil))
+          yield* indexer.applyChanges({
+            root: directory,
+            addedOrChanged: [join(directory, "app/util.py")],
+            removed: [],
+          })
+          const incremental = yield* readGraph(repo, directory)
+          expect(
+            incremental.relations.some((r) => r.kind === "calls" && r.fromName === "total" && r.toName === "bound"),
+          ).toBe(true)
+          yield* Effect.promise(() =>
+            withTemp(async (fresh) => {
+              for (const [path, content] of Object.entries({ ...files, "app/util.py": changedUtil }))
+                await write(fresh, path, content)
+              await withIndexer(fresh, ({ repo: freshRepo, indexer: freshIndexer }) =>
+                Effect.gen(function* () {
+                  yield* freshIndexer.index({ root: fresh, force: true })
+                  const full = yield* readGraph(freshRepo, fresh)
+                  expect(incremental.edgeKeys).toEqual(full.edgeKeys)
+                }),
+              )
+            }),
+          )
+        }),
+      )
+    })
+  })
+})

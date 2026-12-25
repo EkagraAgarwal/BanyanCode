@@ -23,6 +23,7 @@ import { resolveNativeIndexerPath, runNativeIndex, type NativeFileResult } from 
 import {
   extractTestFileImports,
   parseImportStatements,
+  parsePythonImports,
   parseReexportStatements,
   stripImportStatements,
 } from "./codegraph-helpers.js"
@@ -1419,6 +1420,39 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
     return resolveWorkspacePackageExports(workspaceMatch.pkg, workspaceMatch.subpath)
   }
 
+  // Python imports name dotted modules, not paths. A module is `a/b.py` or the
+  // package `a/b/__init__.py`. Relative imports start from the importing file's
+  // package; absolute ones from the file's source root (the nearest ancestor that
+  // is not a package, which is how `sys.path` sees a script or a package) or any
+  // directory above it, also trying a `src/` layout. Stdlib and third-party
+  // modules match no project file and give no edge.
+  const pythonModuleFile = (base: string) =>
+    fileByPath.get(`${base}.py`) ?? fileByPath.get(`${base}.pyw`) ?? fileByPath.get(`${base}/__init__.py`)
+  const resolvePythonModule = (sourcePath: string, level: number, module: string) => {
+    const modulePath = module.replaceAll(".", "/")
+    if (level > 0) {
+      const base = Array.from({ length: level - 1 }).reduce<string>(
+        (dir) => path.posix.dirname(dir),
+        path.posix.dirname(sourcePath.replace(/\\/g, "/")),
+      )
+      return modulePath ? pythonModuleFile(`${base}/${modulePath}`) : fileByPath.get(`${base}/__init__.py`)
+    }
+    if (!modulePath) return undefined
+    const roots: string[] = []
+    let dir = path.posix.dirname(sourcePath.replace(/\\/g, "/"))
+    while (fileByPath.has(`${dir}/__init__.py`) && path.posix.dirname(dir) !== dir) dir = path.posix.dirname(dir)
+    for (;;) {
+      roots.push(dir)
+      const parent = path.posix.dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+    return roots
+      .flatMap((root) => [`${root}/${modulePath}`, `${root}/src/${modulePath}`])
+      .map(pythonModuleFile)
+      .find((file) => file !== undefined)
+  }
+
   const fileCodeCache = new Map<string, string | undefined>()
   const loadFileNodeCode = (fileID: string): Effect.Effect<string | undefined> =>
     Effect.gen(function* () {
@@ -1558,6 +1592,29 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
     if (!fileNode?.code || !owner) continue
     const scope = new Set<string>()
     const bindings = new Map<string, string | undefined>()
+    if (PY_LIKE_EXTS.has(path.extname(owner.path).toLowerCase())) {
+      for (const statement of parsePythonImports(fileNode.code)) {
+        // `from pkg import name` links to `pkg/name.py` when `name` is a
+        // submodule, and to `pkg` itself for any other name.
+        const submodules = statement.names.map((part) =>
+          resolvePythonModule(owner.path, statement.level, [statement.module, part.imported].filter(Boolean).join(".")),
+        )
+        const needsModule = statement.names.length === 0 || submodules.some((file) => file === undefined)
+        const moduleFile = needsModule ? resolvePythonModule(owner.path, statement.level, statement.module) : undefined
+        for (const imported of [moduleFile, ...submodules]) {
+          if (!imported) continue
+          addImportFileEdge(fileNode.id, imported)
+          addFileScope(scope, imported.id)
+        }
+        for (const binding of statement.bindings) bindings.set(binding, undefined)
+        for (const part of statement.names) {
+          bindings.set(part.local, part.local === part.imported ? undefined : part.imported)
+        }
+      }
+      importBindingsByFileID.set(fileID, bindings)
+      importScopesByFileID.set(fileID, scope)
+      continue
+    }
     for (const statement of parseImportStatements(fileNode.code)) {
       if (threadOverBudget()) yield* yieldThread
       const importedFiles = deriveModuleCandidates(owner.path, statement.specifier)
