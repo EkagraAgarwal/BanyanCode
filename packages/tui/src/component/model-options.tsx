@@ -2,6 +2,7 @@ import type { ModelInfo } from "@opencode/client"
 import { For, Show } from "solid-js"
 import { useTheme } from "../context/theme"
 import { modelPreferenceKey } from "../model-preference"
+import { isFreeModel } from "../util/rate-limit"
 
 export function prioritizeFavorites<T extends { value: { providerID: string; modelID: string } }>(
   options: T[],
@@ -33,10 +34,6 @@ export function sortModelOptions<
 
     return Number(b.free === true) - Number(a.free === true)
   })
-}
-
-export function isFreeModel(model: { cost: ReadonlyArray<{ input: number }> }) {
-  return model.cost.length > 0 && model.cost.every((cost) => cost.input === 0)
 }
 
 /** The favorite marker. A styled span keeps its color on the highlighted row, where plain trailing text turns secondary. */

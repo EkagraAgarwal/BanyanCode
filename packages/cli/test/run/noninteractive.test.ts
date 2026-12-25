@@ -102,7 +102,7 @@ function retryScheduled(error: string): V2Event {
   }
 }
 
-function executionFailed(message: string): V2Event {
+function executionFailed(message: string, type = "provider.transport"): V2Event {
   return {
     id: "evt_execution_failed",
     created: 3,
@@ -110,7 +110,7 @@ function executionFailed(message: string): V2Event {
     durable: { aggregateID: "ses_1", seq: 3, version: 1 },
     data: {
       sessionID: "ses_1",
-      error: { type: "provider.transport", message },
+      error: { type, message },
     },
   }
 }
@@ -260,6 +260,7 @@ async function run(input: {
     }
   })()
   spyOn(sdk.event, "subscribe").mockImplementation((() => stream) as typeof sdk.event.subscribe)
+  spyOn(sdk.model, "list").mockImplementation(() => ok({ location, data: [] }) as never)
   spyOn(sdk.permission, "list").mockImplementation(() => ok([]) as never)
   spyOn(sdk.session.form, "list").mockImplementation(
     (request) => ok(input.pendingForms?.filter((item) => item.sessionID === request.sessionID) ?? []) as never,
@@ -893,6 +894,21 @@ describe("runNonInteractivePrompt", () => {
     const sdk = await run({ compatibility: "v1", turn: (messageID) => [prompted(messageID), settled()] })
     expect(sdk.experimental.session.wait).not.toHaveBeenCalled()
     expect(sdk.message.list).not.toHaveBeenCalled()
+  })
+
+  test("names the rate limited model and how to switch it", async () => {
+    const output = await capture({
+      turn: (messageID) => [
+        prompted(messageID),
+        stepStarted(),
+        executionFailed("Rate limit reached for requests", "provider.rate-limit"),
+      ],
+    })
+
+    expect(output.stderr).toContain(
+      "Error: \u001b[0mtest/test-model is rate limited. Wait a minute and retry, or rerun with --model <provider/model>.",
+    )
+    expect(output.exitCode).toBe(1)
   })
 
   test("V1 default output flushes step_start before an unrelated execution failure", async () => {

@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { AttentionSoundName } from "@opencode/plugin/tui/context"
+import { rateLimitMessage } from "../../util/rate-limit"
 
 // A run this long probably lost the user's attention even if the terminal still has focus (or can't report it).
 const LONG_RUN_MS = 30_000
@@ -132,17 +133,27 @@ export default Plugin.define({
         }
         errored.add(sessionID)
         if (event.data.error.type !== "provider.free-limit" && event.data.error.type !== "provider.go-limit") {
+          const session = context.data.session.get(sessionID)
+          const message =
+            (session?.model &&
+              rateLimitMessage({
+                error: event.data.error,
+                model: session.model,
+                models: context.data.location.model.list(session.location) ?? [],
+                command: "/models",
+              })) ||
+            event.data.error.message
           notify(context, {
             sessionID,
             message: "Failed",
-            detail: event.data.error.message,
+            detail: message,
             sound: "error",
             long: long(sessionID, event.created),
           })
           context.ui.toast.show({
             sessionID,
             title: "Session failed",
-            message: event.data.error.message,
+            message,
             variant: "error",
           })
         }
