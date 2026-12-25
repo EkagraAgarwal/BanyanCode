@@ -135,7 +135,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/src/acp/error.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/cli/src/acp/service.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/cli/src/acp/translate.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
-| `packages/cli/src/brand.ts` | branding | display name and repo, docs and issue URLs | — |
+| `packages/cli/src/brand.ts` | branding | display name, env prefix, and repo, docs and issue URLs | — |
 | `packages/cli/src/commands/handlers/acp.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/cli/src/commands/handlers/default.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/cli/src/commands/handlers/mcp/auth.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
@@ -414,7 +414,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/src/services/updater.test.ts` | fix | covers refusing older releases and ordering base, prerelease and same-base dev builds | — |
 | `packages/core/src/app.ts` | fix | unreleased builds (`0.0.0-<branch>-<build>`, `local`) report the core package version in the User-Agent, because the OpenCode gateway refuses free models to versions it reads as outdated or cannot parse | — |
 | `packages/core/test/app.test.ts` | fix | covers the User-Agent version for released and unreleased builds | — |
-| `packages/cli/src/services/server-connection.ts` | fix | non-TUI commands replace an outdated background service when it has no session running (`GET /api/session/active`), and otherwise keep it with one stderr warning naming both versions and `service restart` | — |
+| `packages/cli/src/services/server-connection.ts` | fix | non-TUI commands replace an outdated background service when it has no session running (`GET /api/session/active`), and otherwise keep it with one stderr warning naming both versions and `service restart`; the `--server` password hint names `BANYANCODE_PASSWORD`, the name users can set | — |
 | `packages/cli/src/commands/handlers/api.ts` | fix | `api` uses the default stale-service handling instead of ignoring a version mismatch | — |
 | `packages/util/src/head-tail.ts` | fix | `HeadTail.clip` keeps the start and the end of output over the line and byte limits, with one marker line saying how many lines and bytes were left out; the marker counts inside the budget and cuts never split a UTF-8 character | upstream did the same in its own code (#65524, #67159) |
 | `packages/util/src/head-tail.test.ts` | fix | covers a 5,000-line log, a byte-limited log, a single long multi-byte line and the two-page sample path | — |
