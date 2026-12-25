@@ -15,6 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogLayout,
+  dialogTop,
   dialogWidth,
   useDialog,
   type DialogContext,
@@ -262,11 +263,11 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
 
   const dimensions = useTerminalDimensions()
   // Half the terminal leaves short terminals with a handful of rows. There the list fills what the dialog's
-  // quarter-height top offset and its own chrome (about 9 rows) leave, up to where the half rule takes over.
+  // top offset and its own chrome (about 9 rows) leave, up to where the half rule takes over.
   const limit = createMemo(() =>
     Math.max(
       Math.floor(dimensions().height / 2) - 6,
-      Math.min(dimensions().height - Math.ceil(dimensions().height / 4) - 9, 14),
+      Math.min(dimensions().height - Math.ceil(dialogTop(dimensions().height)) - 9, 14),
     ),
   )
   // Under new designs an overflowing list gives its last row to a "…" indicator.

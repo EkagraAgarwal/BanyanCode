@@ -34,6 +34,12 @@ export function dialogWidth(size: DialogSize) {
   return 60
 }
 
+// Dialogs open a quarter of the way down. In terminals under 30 rows that quarter is room the dialog needs,
+// so the gap shrinks to the rows beyond 22, at least 1: 2 rows at 24, 1 at 20, a quarter again from 30.
+export function dialogTop(height: number) {
+  return Math.max(1, Math.min(height / 4, height - 22))
+}
+
 export function Dialog(
   props: ParentProps<{
     size?: DialogSize
@@ -65,7 +71,7 @@ export function Dialog(
         justifyContent={props.centered ? "center" : undefined}
         position="absolute"
         zIndex={3000}
-        paddingTop={props.centered ? 0 : dimensions().height / 4}
+        paddingTop={props.centered ? 0 : dialogTop(dimensions().height)}
         left={0}
         top={0}
         backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
