@@ -11,8 +11,10 @@ import { OpenCode } from "@opencode/client"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
+import { Product } from "@opencode/util/product"
 import { Effect, Option, Schema } from "effect"
 import { cliName, displayName } from "../../../brand"
+import { EnvMap } from "../../../env-map"
 import { Runtime } from "../../../framework/runtime"
 import { PortOwner } from "../../../services/port-owner"
 import { ServerConnection } from "../../../services/server-connection"
@@ -53,6 +55,7 @@ export default Runtime.handler(
       },
       service.check,
       ...configChecks(loaded, models),
+      environmentCheck([...EnvMap.ignored].sort()),
       models === undefined
         ? {
             status: "skip",
@@ -88,6 +91,21 @@ export function modelsCheck(
   if (models.every((model) => model.cost.length > 0 && model.cost.every((cost) => cost.input === 0)))
     return { status: "warn", label: "models", message: `${summary}, all of them free`, fix: login }
   return { status: "ok", label: "models", message: summary }
+}
+
+/** OpenCode variables were removed at startup (see env-map.ts); name the BanyanCode variable each one needs instead. */
+export function environmentCheck(names: ReadonlyArray<string>): Check {
+  if (names.length === 0)
+    return { status: "ok", label: "env", message: `no ignored ${Product.internalEnvPrefix}* variables` }
+  const renamed = names.map((name) => Product.envPrefix + name.slice(Product.internalEnvPrefix.length)).join(", ")
+  if (names.length === 1)
+    return { status: "warn", label: "env", message: `${names[0]} is set but ignored`, fix: `rename it to ${renamed}` }
+  return {
+    status: "warn",
+    label: "env",
+    message: `${names.length} variables are set but ignored: ${names.join(", ")}`,
+    fix: `rename them to ${renamed}`,
+  }
 }
 
 /** One status word, a label column and the message, wrapped to the width with the fix hint indented below it. */

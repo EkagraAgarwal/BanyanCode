@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { modelsCheck, render } from "../../src/commands/handlers/banyancode/doctor"
+import { environmentCheck, modelsCheck, render } from "../../src/commands/handlers/banyancode/doctor"
 
 const free = [{ input: 0, output: 0 }]
 const paid = [{ input: 3, output: 15 }]
@@ -31,6 +31,24 @@ describe("doctor", () => {
 
   test("a model without a price is not counted as free", () => {
     expect(modelsCheck([{ providerID: "local", cost: [] }]).status).toBe("ok")
+  })
+
+  test("no ignored OpenCode variables is ok", () => {
+    expect(environmentCheck([])).toEqual({ status: "ok", label: "env", message: "no ignored OPENCODE_* variables" })
+  })
+
+  test("ignored OpenCode variables warn with their BanyanCode names", () => {
+    expect(environmentCheck(["OPENCODE_CLI_CONFIG_CONTENT"])).toEqual({
+      status: "warn",
+      label: "env",
+      message: "OPENCODE_CLI_CONFIG_CONTENT is set but ignored",
+      fix: "rename it to BANYANCODE_CLI_CONFIG_CONTENT",
+    })
+    expect(environmentCheck(["OPENCODE_CLI_CONFIG_CONTENT", "OPENCODE_SERVER_PASSWORD"])).toMatchObject({
+      status: "warn",
+      message: "2 variables are set but ignored: OPENCODE_CLI_CONFIG_CONTENT, OPENCODE_SERVER_PASSWORD",
+      fix: "rename them to BANYANCODE_CLI_CONFIG_CONTENT, BANYANCODE_SERVER_PASSWORD",
+    })
   })
 
   test("render aligns labels, wraps to the width and indents the fix", () => {
