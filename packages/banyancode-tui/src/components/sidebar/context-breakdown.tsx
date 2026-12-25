@@ -37,7 +37,7 @@ export function tokenSegments(breakdown: TokenBreakdown): Segment[] {
   ]
 }
 
-function segmentColor(theme: Palette, color: SegmentColor) {
+export function segmentColor(theme: Palette, color: SegmentColor) {
   if (color === "accent") return theme.accent
   if (color === "info") return theme.info
   if (color === "success") return theme.success
@@ -66,36 +66,8 @@ export function ContextBreakdownPanel(props: { readonly context: Context; readon
       .filter((part) => part !== undefined)
       .join(" · ")
   })
-  const limit = createMemo(() => {
-    const model = breakdown()?.model
-    if (!model) return undefined
-    const session = props.context.data.session.get(props.sessionID)
-    const models = props.context.data.location.model.list(session?.location ?? props.context.location)
-    const context = models?.find((item) => item.providerID === model.providerID && item.id === model.id)?.limit.context
-    return context && context > 0 ? context : undefined
-  })
-  const percent = createMemo(() => {
-    const total = breakdown()?.total
-    const denominator = limit()
-    if (!total || !denominator) return undefined
-    return Math.round((total / denominator) * 100)
-  })
-  // The bar stretches to the panel's content width, like the System meters, and
-  // reallocates its integer columns whenever the sidebar resizes.
-  const [barWidth, setBarWidth] = createSignal(BAR_WIDTH)
-  const bar = createMemo(() => {
-    const value = breakdown()
-    const width = barWidth()
-    if (!value) return { segments: [] as Array<Segment & { width: number }>, empty: width }
-    const active = tokenSegments(value).filter((segment) => segment.tokens > 0)
-    const widths = allocateBarWidths(active, value.total, limit() ?? value.total, width)
-    const used = widths.reduce((sum, item) => sum + item, 0)
-    return {
-      segments: active.map((segment, index) => ({ ...segment, width: widths[index] ?? 0 })),
-      empty: Math.max(0, width - used),
-    }
-  })
-
+  const limit = createMemo(() => contextWindow(props.context, props.sessionID, breakdown()?.model))
+  const percent = createMemo(() => usedPercent(breakdown()?.total, limit()))
   return (
     <Show when={breakdown()}>
       {(value) => (
@@ -116,47 +88,97 @@ export function ContextBreakdownPanel(props: { readonly context: Context; readon
               </Show>
             </text>
           </box>
-          <box
-            flexDirection="row"
-            width="100%"
-            height={1}
-            onSizeChange={function (this: BoxRenderable) {
-              setBarWidth(this.width)
-            }}
-          >
-            <For each={bar().segments}>
-              {(segment) => (
-                <box
-                  width={segment.width}
-                  flexShrink={0}
-                  height={1}
-                  backgroundColor={segmentColor(theme(), segment.color)}
-                />
-              )}
-            </For>
-            <box width={bar().empty} flexShrink={0} height={1} backgroundColor={theme().surfaceHigh} />
-          </box>
-          <For each={tokenSegments(value()).filter((segment) => segment.tokens > 0)}>
-            {(segment) => (
-              <box flexDirection="row" justifyContent="space-between" width="100%">
-                <box flexDirection="row" gap={1}>
-                  <text fg={segmentColor(theme(), segment.color)}>■</text>
-                  <text fg={theme().text}>{segment.label}</text>
-                </box>
-                <box flexDirection="row" gap={1}>
-                  <text fg={theme().text}>{formatTokensCompact(segment.tokens)}</text>
-                  <text fg={theme().muted}>
-                    {value().total === 0 ? "0.0" : ((segment.tokens / value().total) * 100).toFixed(1)}%
-                  </text>
-                </box>
-              </box>
-            )}
-          </For>
+          <ContextBar theme={theme()} breakdown={value()} limit={limit()} />
+          <ContextLegend theme={theme()} breakdown={value()} />
           <Show when={spend()}>
             <text fg={theme().muted}>{spend()}</text>
           </Show>
         </box>
       )}
     </Show>
+  )
+}
+
+/** The catalog entry of the model that ran the session's last step, from the session's location. */
+export function modelInfo(context: Context, sessionID: string, model: TokenBreakdown["model"]) {
+  if (!model) return undefined
+  const session = context.data.session.get(sessionID)
+  return context.data.location.model
+    .list(session?.location ?? context.location)
+    ?.find((item) => item.providerID === model.providerID && item.id === model.id)
+}
+
+export function contextWindow(context: Context, sessionID: string, model: TokenBreakdown["model"]) {
+  const window = modelInfo(context, sessionID, model)?.limit.context
+  return window && window > 0 ? window : undefined
+}
+
+export function usedPercent(total: number | undefined, limit: number | undefined) {
+  if (!total || !limit) return undefined
+  return Math.round((total / limit) * 100)
+}
+
+/**
+ * One row, one colour per category. It stretches to its container's width and
+ * reallocates its integer columns whenever that width changes.
+ */
+export function ContextBar(props: {
+  readonly theme: Palette
+  readonly breakdown: TokenBreakdown
+  readonly limit: number | undefined
+}) {
+  const [barWidth, setBarWidth] = createSignal(BAR_WIDTH)
+  const bar = createMemo(() => {
+    const width = barWidth()
+    const active = tokenSegments(props.breakdown).filter((segment) => segment.tokens > 0)
+    const widths = allocateBarWidths(active, props.breakdown.total, props.limit ?? props.breakdown.total, width)
+    const used = widths.reduce((sum, item) => sum + item, 0)
+    return {
+      segments: active.map((segment, index) => ({ ...segment, width: widths[index] ?? 0 })),
+      empty: Math.max(0, width - used),
+    }
+  })
+  return (
+    <box
+      flexDirection="row"
+      width="100%"
+      height={1}
+      onSizeChange={function (this: BoxRenderable) {
+        setBarWidth(this.width)
+      }}
+    >
+      <For each={bar().segments}>
+        {(segment) => (
+          <box
+            width={segment.width}
+            flexShrink={0}
+            height={1}
+            backgroundColor={segmentColor(props.theme, segment.color)}
+          />
+        )}
+      </For>
+      <box width={bar().empty} flexShrink={0} height={1} backgroundColor={props.theme.surfaceHigh} />
+    </box>
+  )
+}
+
+export function ContextLegend(props: { readonly theme: Palette; readonly breakdown: TokenBreakdown }) {
+  return (
+    <For each={tokenSegments(props.breakdown).filter((segment) => segment.tokens > 0)}>
+      {(segment) => (
+        <box flexDirection="row" justifyContent="space-between" width="100%">
+          <box flexDirection="row" gap={1}>
+            <text fg={segmentColor(props.theme, segment.color)}>■</text>
+            <text fg={props.theme.text}>{segment.label}</text>
+          </box>
+          <box flexDirection="row" gap={1}>
+            <text fg={props.theme.text}>{formatTokensCompact(segment.tokens)}</text>
+            <text fg={props.theme.muted}>
+              {props.breakdown.total === 0 ? "0.0" : ((segment.tokens / props.breakdown.total) * 100).toFixed(1)}%
+            </text>
+          </box>
+        </box>
+      )}
+    </For>
   )
 }
