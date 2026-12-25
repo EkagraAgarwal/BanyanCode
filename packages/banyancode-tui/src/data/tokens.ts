@@ -137,7 +137,7 @@ export function categorizeTokens(messages: ReadonlyArray<SessionMessageInfo>): T
 }
 
 // Input keys that name what a tool call worked on, most specific first.
-const TARGET_KEYS = ["filePath", "path", "pattern", "command", "url", "query", "description"]
+const TARGET_KEYS = ["filePath", "pattern", "command", "url", "query", "path", "description", "code"]
 
 /**
  * The heaviest tool calls (input plus result, estimated from characters) still

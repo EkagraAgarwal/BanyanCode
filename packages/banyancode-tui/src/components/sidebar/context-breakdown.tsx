@@ -100,15 +100,15 @@ export function ContextBreakdownPanel(props: { readonly context: Context; readon
 }
 
 /** The catalog entry of the model that ran the session's last step, from the session's location. */
-export function modelInfo(context: Context, sessionID: string, model: TokenBreakdown["model"]) {
+export function modelInfo(context: Context, sessionID: string | undefined, model: TokenBreakdown["model"]) {
   if (!model) return undefined
-  const session = context.data.session.get(sessionID)
+  const session = sessionID ? context.data.session.get(sessionID) : undefined
   return context.data.location.model
     .list(session?.location ?? context.location)
     ?.find((item) => item.providerID === model.providerID && item.id === model.id)
 }
 
-export function contextWindow(context: Context, sessionID: string, model: TokenBreakdown["model"]) {
+export function contextWindow(context: Context, sessionID: string | undefined, model: TokenBreakdown["model"]) {
   const window = modelInfo(context, sessionID, model)?.limit.context
   return window && window > 0 ? window : undefined
 }
@@ -162,23 +162,36 @@ export function ContextBar(props: {
   )
 }
 
-export function ContextLegend(props: { readonly theme: Palette; readonly breakdown: TokenBreakdown }) {
+/** One row per category with tokens; `columns` lays the rows out side by side where there is room. */
+export function ContextLegend(props: {
+  readonly theme: Palette
+  readonly breakdown: TokenBreakdown
+  readonly columns?: number
+}) {
+  const columns = () => props.columns ?? 1
   return (
-    <For each={tokenSegments(props.breakdown).filter((segment) => segment.tokens > 0)}>
-      {(segment) => (
-        <box flexDirection="row" justifyContent="space-between" width="100%">
-          <box flexDirection="row" gap={1}>
-            <text fg={segmentColor(props.theme, segment.color)}>■</text>
-            <text fg={props.theme.text}>{segment.label}</text>
+    <box flexDirection="row" flexWrap="wrap" width="100%">
+      <For each={tokenSegments(props.breakdown).filter((segment) => segment.tokens > 0)}>
+        {(segment) => (
+          <box
+            flexDirection="row"
+            justifyContent="space-between"
+            width={`${100 / columns()}%`}
+            paddingRight={columns() > 1 ? 3 : 0}
+          >
+            <box flexDirection="row" gap={1}>
+              <text fg={segmentColor(props.theme, segment.color)}>■</text>
+              <text fg={props.theme.text}>{segment.label}</text>
+            </box>
+            <box flexDirection="row" gap={1}>
+              <text fg={props.theme.text}>{formatTokensCompact(segment.tokens)}</text>
+              <text fg={props.theme.muted}>
+                {props.breakdown.total === 0 ? "0.0" : ((segment.tokens / props.breakdown.total) * 100).toFixed(1)}%
+              </text>
+            </box>
           </box>
-          <box flexDirection="row" gap={1}>
-            <text fg={props.theme.text}>{formatTokensCompact(segment.tokens)}</text>
-            <text fg={props.theme.muted}>
-              {props.breakdown.total === 0 ? "0.0" : ((segment.tokens / props.breakdown.total) * 100).toFixed(1)}%
-            </text>
-          </box>
-        </box>
-      )}
-    </For>
+        )}
+      </For>
+    </box>
   )
 }

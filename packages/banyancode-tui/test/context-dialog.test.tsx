@@ -47,18 +47,22 @@ const history: SessionMessageInfo[] = [
     summary: "earlier work",
   },
   assistant("msg_a2", 1_000, [
-    { name: "read", input: { filePath: "src/big.ts" }, text: "b".repeat(8_000) },
+    { name: "read", input: { filePath: "/work/app/src/big.ts" }, text: "b".repeat(8_000) },
     { name: "bash", input: { command: "bun test\n  --watch" }, text: "t".repeat(400) },
-    { name: "grep", input: { pattern: "TODO" }, text: "g".repeat(2_000) },
+    { name: "grep", input: { pattern: "TODO", path: "/work/app" }, text: "g".repeat(2_000) },
   ]),
 ]
 
 test("largest tool results skip compacted calls, order by size and name their target", () => {
   expect(largestToolResults(history, 2)).toEqual([
-    { id: "tool_msg_a2_0", name: "read", target: "src/big.ts", tokens: 2_000 + 7 },
-    { id: "tool_msg_a2_2", name: "grep", target: "TODO", tokens: 500 + 5 },
+    { id: "tool_msg_a2_0", name: "read", target: "/work/app/src/big.ts", tokens: 2_000 + 9 },
+    { id: "tool_msg_a2_2", name: "grep", target: "TODO", tokens: 500 + 10 },
   ])
-  expect(largestToolResults(history, 5).map((item) => item.target)).toEqual(["src/big.ts", "TODO", "bun test --watch"])
+  expect(largestToolResults(history, 5).map((item) => item.target)).toEqual([
+    "/work/app/src/big.ts",
+    "TODO",
+    "bun test --watch",
+  ])
   expect(largestToolResults([], 5)).toEqual([])
 })
 
@@ -69,7 +73,11 @@ async function frame(messages: SessionMessageInfo[], input: number) {
   const app = await mount(
     () => (
       <ContextDialog
-        context={context({ sessions: [session({ id: "ses_ctx" })], messages: { ses_ctx: tuned }, models: [model] })}
+        context={context({
+          sessions: [session({ id: "ses_ctx", location: { directory: "/work/app" } })],
+          messages: { ses_ctx: tuned },
+          models: [model],
+        })}
         sessionID="ses_ctx"
       />
     ),
@@ -101,4 +109,15 @@ test("context dialog explains an empty session instead of showing zeros", async 
   const empty = await frame([], 0)
   expect(empty).toContain("Nothing in context yet")
   expect(empty).not.toContain("Largest tool results")
+
+  // From the home screen there is no session at all.
+  const app = await mount(() => <ContextDialog context={context({ models: [model] })} sessionID={undefined} />, {
+    width: 80,
+    height: 24,
+  })
+  try {
+    expect(app.captureCharFrame()).toContain("Nothing in context yet")
+  } finally {
+    app.renderer.destroy()
+  }
 })

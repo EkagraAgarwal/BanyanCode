@@ -499,11 +499,11 @@ export default Plugin.define({
           group: "Session",
           palette: true,
           slash: { name: "context" },
-          enabled: () => context.ui.router.current().type === "session",
           run() {
+            // On the home screen there is no session yet; the dialog says so instead of the prompt sending "/context".
             const route = context.ui.router.current()
-            if (route.type !== "session") return
-            context.ui.dialog.show(() => <ContextDialog context={context} sessionID={route.sessionID} />)
+            const sessionID = route.type === "session" ? route.sessionID : undefined
+            context.ui.dialog.show(() => <ContextDialog context={context} sessionID={sessionID} />)
             context.ui.dialog.set({ size: "large" })
           },
         },
