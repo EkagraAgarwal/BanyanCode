@@ -11,6 +11,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { EOL } from "node:os"
 import { readFile } from "node:fs/promises"
 import { nonEmptyToolContent, toolOutputText, type MiniToolPart } from "@opencode/tui/mini/tool"
+import { rateLimitMessage } from "@opencode/tui/util/rate-limit"
 import { UI } from "./ui"
 
 type Model = {
@@ -106,6 +107,17 @@ export async function runNonInteractivePrompt(input: Input) {
   // A step failure followed by a retry is not the run's outcome: the last attempt decides the error and exit code.
   let failedStep: string | undefined
   const retried = new Set<string>()
+  // The model of the latest step, so a rate limit can name the model that hit it.
+  let stepModel: { providerID: string; id: string } | undefined
+
+  const errorText = async (error: { type: string; message: string; retryAfterMs?: number }) => {
+    if (!stepModel || (error.type !== "provider.rate-limit" && error.type !== "provider.quota")) return error.message
+    const models = await input.client.model
+      .list({ location: input.location })
+      .then((result) => result.data)
+      .catch(() => [])
+    return rateLimitMessage({ error, model: stepModel, models, command: "--model" }) ?? error.message
+  }
 
   const emit = (type: string, timestamp: number, data: Record<string, unknown>) => {
     if (input.format !== "json") return false
@@ -285,6 +297,7 @@ export async function runNonInteractivePrompt(input: Input) {
       if (finalizing && !event.type.startsWith("session.execution.")) continue
 
       if (event.type === "session.step.started") {
+        stepModel = event.data.model
         const part = {
           id: partID(event.id),
           sessionID: input.sessionID,
@@ -539,7 +552,7 @@ export async function runNonInteractivePrompt(input: Input) {
         emittedError = true
         failedStep = event.data.assistantMessageID
         process.exitCode = 1
-        if (!emit("error", time, { error: event.data.error })) UI.error(event.data.error.message)
+        if (!emit("error", time, { error: event.data.error })) UI.error(await errorText(event.data.error))
         continue
       }
       if (event.type === "session.retry.scheduled") {
@@ -566,7 +579,7 @@ export async function runNonInteractivePrompt(input: Input) {
         if (!emittedError && !formCancelled) {
           emittedError = true
           process.exitCode = 1
-          if (!emit("error", time, { error: event.data.error })) UI.error(event.data.error.message)
+          if (!emit("error", time, { error: event.data.error })) UI.error(await errorText(event.data.error))
         }
         return
       }

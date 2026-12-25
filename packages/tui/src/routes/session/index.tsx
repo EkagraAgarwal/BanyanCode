@@ -82,6 +82,7 @@ import { Composer } from "./composer"
 import { filetype } from "../../util/filetype"
 import parsers from "../../parsers-config"
 import { errorMessage } from "../../util/error"
+import { rateLimitMessage } from "../../util/rate-limit"
 import { useToast } from "../../ui/toast"
 import stripAnsi from "strip-ansi"
 import { usePromptRef } from "../../context/prompt"
@@ -2054,6 +2055,14 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const tokensPerSecond = createMemo(() => SessionTurn.tokensPerSecond(messages(), props.message, turn()))
   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
   const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
+  const error = () => {
+    const value = props.message.error
+    if (!value) return ""
+    return (
+      rateLimitMessage({ error: value, model: props.message.model, models: ctx.models(), command: "/models" }) ??
+      errorMessage(value)
+    )
+  }
   const limitNotice = useLimitNotice(() => props.message)
   return (
     <>
@@ -2061,7 +2070,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
         <Switch
           fallback={
             <box paddingLeft={3}>
-              <text fg={theme.text.feedback.error.base}>Error: {errorMessage(props.message.error)}</text>
+              <text fg={theme.text.feedback.error.base}>Error: {error()}</text>
             </box>
           }
         >
