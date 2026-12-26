@@ -546,13 +546,9 @@ try {
       if (expectedChannel !== undefined && value.host?.channel !== expectedChannel) {
         throw new Error(`host.channel=${String(value.host?.channel)} (expected ${expectedChannel})`)
       }
-      // Non-stable channels (dev canary) must not open the stable project DB.
-      const stable = ["latest", "beta", "prod"]
-      if (expectedChannel !== undefined && !stable.includes(expectedChannel)) {
-        const name = path.basename(dbPath)
-        if (!name.endsWith(`-${expectedChannel}.db`)) {
-          throw new Error(`dev channel project DB is not channel-isolated: ${dbPath}`)
-        }
+      // Every channel shares one project DB, so the name must not carry the channel.
+      if (!/^banyancode-[0-9a-f]+\.db$/.test(path.basename(dbPath))) {
+        throw new Error(`project DB name depends on more than the project: ${dbPath}`)
       }
       return `plugin=banyancode schema=${schemaVersion} channel=${value.host?.channel} db=${path.basename(dbPath)}`
     })
