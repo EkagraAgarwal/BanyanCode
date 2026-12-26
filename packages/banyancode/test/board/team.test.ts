@@ -95,6 +95,8 @@ describe("team view", () => {
       files: ["src/api.ts", "src/login.ts"],
       total: 2,
     })
+    // Fetched into private refs: the user's own view of the remote stays exactly where it was.
+    expect(git(me, ["branch", "-r"])).not.toContain("alice-login")
     // The snapshot itself keeps my pushed branch; only the reader on that branch hides it.
     expect(Team.others(snapshot, { branch: "other" }).map((branch) => branch.name)).toContain("me-api")
   })
@@ -167,6 +169,71 @@ describe("team view", () => {
     expect(rescanned.branches.map((branch) => branch.name)).not.toContain("alice-form")
     const fetched = (await Team.refresh(where, { scanEvery: 0, fetchEvery: 0 }))!
     expect(fetched.branches.map((branch) => branch.name)).toContain("alice-form")
+  })
+
+  test("a background fetch leaves --force-with-lease able to refuse overwriting a teammate", async () => {
+    const mine = clone("lease-me")
+    push(mine, "Me", "shared", { "shared.ts": "mine\n" })
+    const theirs = clone("lease-them")
+    git(theirs, ["checkout", "--quiet", "shared"])
+    writeFileSync(path.join(theirs, "theirs.ts"), "theirs\n")
+    git(theirs, ["add", "-A"])
+    git(theirs, ["commit", "--quiet", "-m", "theirs"], "Alice")
+    git(theirs, ["push", "--quiet", "origin", "shared"])
+    const snapshot = (await Team.refresh(Board.locate(mine)!, { scanEvery: 0, fetchEvery: 0 }))!
+    expect(snapshot.error).toBeUndefined()
+    expect(snapshot.branches.find((branch) => branch.name === "shared")?.files).toContain("theirs.ts")
+    git(mine, ["commit", "--quiet", "--amend", "-m", "amended"], "Me")
+    expect(() => git(mine, ["push", "--force-with-lease", "origin", "shared"])).toThrow("stale info")
+    // The hint in the warning works although origin/shared is out of date here.
+    const found = Team.overlaps(Team.others(snapshot, { branch: "elsewhere" }), ["theirs.ts"])
+    const text = Team.warning(found, snapshot)
+    const commit = /branch shared .*, commit (\w+)/.exec(text)![1]!
+    const range = /git diff (\w+)\.\.\.<commit>/.exec(text)![1]!
+    expect(git(mine, ["diff", `${range}...${commit}`, "--", "theirs.ts"])).toContain("+theirs")
+  })
+
+  test("my own other branches and squash-merged ones are not teammates' work", async () => {
+    const dir = clone("own")
+    git(dir, ["config", "user.email", "Own@example.com"])
+    push(dir, "Own", "own-first", { "own-first.ts": "1\n" })
+    push(dir, "Own", "own-shared", { "own-shared.ts": "1\n" })
+    writeFileSync(path.join(dir, "from-bob.ts"), "bob\n")
+    git(dir, ["add", "-A"])
+    git(dir, ["commit", "--quiet", "-m", "bob helps"], "Bob")
+    git(dir, ["push", "--quiet", "origin", "own-shared"])
+    push(dir, "Bob", "bob-squashed", { "squashed.ts": "1\n" })
+    git(dir, ["checkout", "--quiet", "main"])
+    git(dir, ["merge", "--quiet", "--squash", "bob-squashed"])
+    git(dir, ["commit", "--quiet", "-m", "squash (#1)"], "Bob")
+    git(dir, ["push", "--quiet", "origin", "main"])
+    const where = Board.locate(dir)!
+    const snapshot = (await Team.refresh(where, { scanEvery: 0, fetchEvery: 0 }))!
+    const names = Team.others(snapshot, where).map((branch) => branch.name)
+    expect(names).not.toContain("own-first")
+    // A branch someone else also commits to stays visible.
+    expect(names).toContain("own-shared")
+    expect(names).toContain("alice-login")
+    expect(names).not.toContain("bob-squashed")
+    expect(Team.render({ snapshot, branch: where.branch })).toContain("1 branch with only your own commits not shown.")
+  })
+
+  test("a deleted remote branch disappears", async () => {
+    const dir = clone("prune")
+    push(dir, "Bob", "bob-gone", { "gone.ts": "1\n" })
+    const where = Board.locate(dir)!
+    const seen = (await Team.refresh(where, { scanEvery: 0, fetchEvery: 0 }))!
+    expect(seen.branches.map((branch) => branch.name)).toContain("bob-gone")
+    git(alice, ["push", "--quiet", "origin", "--delete", "bob-gone"])
+    const after = (await Team.refresh(where, { scanEvery: 0, fetchEvery: 0 }))!
+    expect(after.branches.map((branch) => branch.name)).not.toContain("bob-gone")
+  })
+
+  test("a single-branch clone fetches only its branch", async () => {
+    git(temp, ["clone", "--quiet", "--single-branch", remote, "narrow"])
+    const narrow = (await Team.refresh(Board.locate(path.join(temp, "narrow"))!))!
+    expect(narrow.error).toBeUndefined()
+    expect(narrow.branches).toEqual([])
   })
 
   test("an unreachable remote is recorded and the branches fetched before are still shown", async () => {

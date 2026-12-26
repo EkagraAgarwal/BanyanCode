@@ -908,6 +908,17 @@ export async function runNonInteractivePrompt(input: Input) {
       process.exitCode = 1
       if (!emit("error", Date.now(), { error })) UI.error(error.message)
     }
+    // Background subagents outlive the session's own work, and nothing enforces the cap once this command exits.
+    const leftover =
+      input.maxCost === undefined || projected.started === undefined
+        ? 0
+        : await stopSubagents(input.client, input.sessionID, projected.started)
+    if (leftover > 0 && !capped)
+      UI.println(
+        UI.Style.TEXT_WARNING_BOLD + "!",
+        UI.Style.TEXT_NORMAL +
+          `Stopped ${leftover} background subagent${leftover === 1 ? "" : "s"} still running: --max-cost ends with this command`,
+      )
     const usage =
       input.format === "json" && input.maxCost === undefined
         ? undefined
@@ -960,7 +971,12 @@ async function runUsage(
   projected: { messages: ReadonlyArray<SessionMessageInfo>; started?: number },
 ) {
   if (projected.started === undefined) return
-  const subagents = (await subagentMessages(client, sessionID, projected.started)).filter((list) => list.length > 0)
+  const since = projected.started
+  const subagents = (
+    await Promise.all(
+      (await subagentSessions(client, sessionID, since)).map((child) => messagesSince(client, child, since)),
+    )
+  ).filter((list) => list.length > 0)
   const total = [...projected.messages, ...subagents.flat()].reduce(
     (sum, message) => {
       // Assistant steps and finished compactions carry usage; other messages have no `tokens` field.
@@ -1000,30 +1016,49 @@ function formatCost(value: number) {
 }
 
 /**
- * This run's messages in every subagent session below `parentID`, children of children too, one list per
- * session. A subagent resumed from an earlier run counts only messages created since this run's prompt, so a
- * continued session never counts earlier runs again.
+ * Stops every subagent of this run that is still working and returns how many there were. A stopped background
+ * subagent reports back to its parent, which wakes the parent for another paid step, so this repeats until the
+ * whole tree has stayed idle for a moment.
  */
-async function subagentMessages(
+async function stopSubagents(client: OpenCodeClient, sessionID: string, since: number) {
+  const stopped = new Set<string>()
+  const deadline = Date.now() + 10_000
+  let idle = 0
+  while (idle < 3 && Date.now() < deadline) {
+    const subagents = await subagentSessions(client, sessionID, since)
+    const active = await client.session.active()
+    const running = [sessionID, ...subagents].filter((id) => id in active)
+    if (running.length === 0 && stopped.size === 0) return 0
+    await Promise.all(running.map((id) => client.session.interrupt({ sessionID: id }).catch(() => {})))
+    running.filter((id) => id !== sessionID).forEach((id) => stopped.add(id))
+    idle = running.length === 0 ? idle + 1 : 0
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return stopped.size
+}
+
+/** Every subagent session below `parentID` this run touched, children of children too. */
+async function subagentSessions(
   client: OpenCodeClient,
   parentID: string,
   since: number,
   cursor?: string,
-): Promise<SessionMessageInfo[][]> {
+): Promise<string[]> {
   const page = await client.session.list(cursor ? { cursor, limit: 100 } : { parentID, limit: 100 })
   // Every new message touches its session, so a session untouched since the prompt has nothing new below it either.
   const touched = await Promise.all(
     page.data
       .filter((child) => child.time.updated >= since)
-      .map(async (child) => [
-        await messagesSince(client, child.id, since),
-        ...(await subagentMessages(client, child.id, since)),
-      ]),
+      .map(async (child) => [child.id, ...(await subagentSessions(client, child.id, since))]),
   )
-  const rest = page.cursor.next ? await subagentMessages(client, parentID, since, page.cursor.next) : []
+  const rest = page.cursor.next ? await subagentSessions(client, parentID, since, page.cursor.next) : []
   return [...touched.flat(), ...rest]
 }
 
+/**
+ * A subagent resumed from an earlier run counts only messages created since this run's prompt, so a continued
+ * session never counts earlier runs again.
+ */
 async function messagesSince(
   client: OpenCodeClient,
   sessionID: string,

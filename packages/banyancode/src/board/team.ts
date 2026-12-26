@@ -9,7 +9,10 @@ import { ago, line, type Location } from "./board.js"
  * What teammates on other machines are changing, derived from git alone: the
  * branches they already push to the shared remote. No server, no account and
  * nothing new leaves the machine; the only network use is a rate-limited
- * `git fetch` of the remote the repository already has.
+ * `git fetch` of the remote the repository already has. It writes to private
+ * refs (`refs/banyancode/<remote>/*`), never to the user's `origin/*` branches:
+ * moving those in the background would make `git push --force-with-lease`
+ * overwrite a teammate's commits the user has not seen.
  *
  * One snapshot per repository is cached in the board directory (`team.json`),
  * so every BanyanCode process, MCP server, TUI and `banyancode team` call on
@@ -43,6 +46,10 @@ export interface Branch {
   /** Files changed since the merge-base with the base branch, at most MAX_FILES. */
   readonly files: ReadonlyArray<string>
   readonly total: number
+  /** Author emails of the commits not on the base branch. */
+  readonly emails?: ReadonlyArray<string>
+  /** Every one of those commits is by this repository's own git user. */
+  readonly own?: boolean
 }
 
 export interface Snapshot {
@@ -107,9 +114,11 @@ export async function refresh(
   return next
 }
 
-/** Recent branches of teammates: every snapshot branch except the one this worktree is on. */
+/** Recent branches of teammates: every snapshot branch except the user's own and the one this worktree is on. */
 export function others(snapshot: Snapshot, where: Pick<Location, "branch">, now = Date.now()) {
-  return snapshot.branches.filter((branch) => branch.name !== where.branch && now - branch.at <= RECENT_MS)
+  return snapshot.branches.filter(
+    (branch) => branch.own !== true && branch.name !== where.branch && now - branch.at <= RECENT_MS,
+  )
 }
 
 /** Teammate branches that also change any of `paths` (worktree-relative). */
@@ -147,10 +156,11 @@ export function warning(
     "",
     "",
     "<team-warning>",
-    `${lead} A teammate's pushed branch, not merged into ${snapshot.base} yet, also changes this file, so a merge conflict is likely. Keep your change focused; to see theirs, run \`git diff ${snapshot.remote}/${snapshot.base}...${snapshot.remote}/<branch> -- <file>\`.`,
+    `${lead} A teammate's pushed branch, not merged into ${snapshot.base} yet, also changes this file, so a merge conflict is likely. Keep your change focused; to see theirs, run \`git diff ${snapshot.baseTip.slice(0, 12)}...<commit> -- <file>\`.`,
     UNTRUSTED,
     ...[...byBranch.values()].map(
-      (group) => `- ${group.map((overlap) => overlap.path).join(", ")}: branch ${describe(group[0]!.branch, now)}`,
+      (group) =>
+        `- ${group.map((overlap) => overlap.path).join(", ")}: branch ${describe(group[0]!.branch, now)}, commit ${group[0]!.branch.tip.slice(0, 12)}`,
     ),
     "</team-warning>",
   ].join("\n")
@@ -171,11 +181,14 @@ export function render(input: {
   const branches = others(snapshot, input, now)
   const mine = input.mine ?? new Set<string>()
   const days = Math.round(RECENT_MS / 86_400_000)
+  const own = snapshot.branches.filter((branch) => branch.own === true && now - branch.at <= RECENT_MS).length
   const shared = overlaps(branches, mine)
   return [
     `Teammate branches on ${snapshot.remote} with commits in the last ${days} days, compared with ${snapshot.base} (${freshness(snapshot, now)}):`,
     ...(input.untrusted ? [UNTRUSTED] : []),
     ...(branches.length === 0 ? ["- none"] : branches.flatMap((branch) => listing(branch, mine, now))),
+    // Said out loud, since people sharing one git identity would otherwise see an empty team.
+    ...(own === 0 ? [] : [`${own} branch${own === 1 ? "" : "es"} with only your own commits not shown.`]),
     ...(input.mine === undefined
       ? []
       : shared.length === 0
@@ -196,7 +209,7 @@ export function render(input: {
 
 /** "alice-login (Alice, 20m ago)". */
 export function describe(branch: Branch, now = Date.now()) {
-  return `${branch.name} (${branch.author}, ${ago(now - branch.at)})`
+  return `${line(branch.name, 120)} (${branch.author}, ${ago(now - branch.at)})`
 }
 
 function listing(branch: Branch, mine: ReadonlySet<string>, now: number) {
@@ -209,7 +222,7 @@ function listing(branch: Branch, mine: ReadonlySet<string>, now: number) {
   const more = branch.total - shown.length
   return [
     `- ${describe(branch, now)}: ${branch.total} file${branch.total === 1 ? "" : "s"}${shared.length > 0 ? `, ${shared.length} also changed by you (!)` : ""}`,
-    ...shown.map((file) => `    ${file}`),
+    ...shown.map((file) => `    ${file.slice(0, 2)}${line(file.slice(2), 200)}`),
     ...(more > 0 ? [`      and ${more} more`] : []),
   ]
 }
@@ -238,13 +251,16 @@ async function pickRemote(worktree: string) {
 /** One fetch at a time per repository, across processes; a held lock means someone else is fetching now. */
 async function fetchLocked(where: Location, remote: string) {
   mkdirSync(where.dir, { recursive: true })
+  const refspecs = await privateRefspecs(where.worktree, remote)
+  if (refspecs.length === 0) return undefined
   const lock = path.join(where.dir, "team.fetch.lock")
   if (!takeLock(lock)) return undefined
   held.add(lock)
   const at = Date.now()
   const result = await run(
     where.worktree,
-    // No tags, no FETCH_HEAD and no auto-gc: only the remote-tracking branches a plain fetch would update.
+    // No tags, no FETCH_HEAD and no auto-gc. The empty refmap keeps git from also updating the
+    // remote-tracking branches, which it does by default even for explicit refspecs.
     [
       "-c",
       "gc.auto=0",
@@ -255,7 +271,10 @@ async function fetchLocked(where: Location, remote: string) {
       "--no-tags",
       "--no-write-fetch-head",
       "--no-recurse-submodules",
+      "--prune",
+      "--refmap=",
       remote,
+      ...refspecs,
     ],
     FETCH_TIMEOUT_MS,
   )
@@ -263,6 +282,22 @@ async function fetchLocked(where: Location, remote: string) {
   held.delete(lock)
   return { at, ...(result.error === undefined ? {} : { error: result.error }) }
 }
+
+/**
+ * The remote's configured refspecs, pointed at our private refs instead of the remote-tracking
+ * branches, so a single-branch or narrowed clone still downloads only what its owner chose.
+ */
+async function privateRefspecs(worktree: string, remote: string) {
+  const tracking = `refs/remotes/${remote}/`
+  const configured = (await git(worktree, ["config", "--get-all", `remote.${remote}.fetch`])).split("\n").filter(Boolean)
+  const mapped = configured.flatMap((spec) => {
+    const [source, target] = spec.replace(/^\+/, "").split(":")
+    return target?.startsWith(tracking) ? [`+${source}:${privateRefs(remote)}${target.slice(tracking.length)}`] : []
+  })
+  return mapped.length === 0 ? [] : [...mapped, ...configured.filter((spec) => spec.startsWith("^"))]
+}
+
+const privateRefs = (remote: string) => `refs/banyancode/${remote}/`
 
 function takeLock(lock: string) {
   const age = statAge(lock)
@@ -282,39 +317,38 @@ async function scan(
   previous: Snapshot | undefined,
 ): Promise<Omit<Snapshot, "attempted" | "fetched" | "error"> | undefined> {
   const now = Date.now()
-  const refs = (
-    await git(worktree, [
-      "for-each-ref",
-      "--format=%(refname:lstrip=3)%00%(symref:lstrip=3)%00%(objectname)%00%(committerdate:unix)%00%(authorname)",
-      `refs/remotes/${remote}/`,
-    ])
-  )
-    .split("\n")
-    .filter(Boolean)
-    .map((row) => row.split("\0"))
-    .map(([name = "", symref = "", tip = "", time = "0", author = ""]) => ({
-      name,
-      symref,
-      tip,
-      at: Number(time) * 1000,
-      author,
-    }))
+  const [fetched, tracking, head, email] = await Promise.all([
+    listRefs(worktree, privateRefs(remote)),
+    listRefs(worktree, `refs/remotes/${remote}/`),
+    git(worktree, ["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`]),
+    git(worktree, ["config", "user.email"]),
+  ])
+  // Before the first successful fetch of our own, the branches the user fetched are the best there is.
+  const refs = fetched.length === 0 ? tracking : fetched
   const base =
-    refs.find((ref) => ref.name === "HEAD" && ref.symref !== "")?.symref ??
+    head.trim().slice(`refs/remotes/${remote}/`.length) ||
     BASE_NAMES.find((name) => refs.some((ref) => ref.name === name))
   const baseTip = refs.find((ref) => ref.name === base)?.tip
   if (base === undefined || baseTip === undefined) return undefined
+  const me = email.trim().toLowerCase()
+  const baseTree = (await git(worktree, ["rev-parse", `${baseTip}^{tree}`])).trim()
   const recent = refs
-    .filter((ref) => ref.name !== "HEAD" && ref.name !== base && ref.symref === "" && now - ref.at <= RECENT_MS)
+    .filter((ref) => ref.name !== "HEAD" && ref.name !== base && now - ref.at <= RECENT_MS)
     .toSorted((a, b) => b.at - a.at)
     .slice(0, MAX_BRANCHES)
   const known = new Map((previous?.baseTip === baseTip ? previous.branches : []).map((branch) => [branch.name, branch]))
   const branches = await mapLimit(recent, DIFF_CONCURRENCY, async (ref): Promise<Branch> => {
     const same = known.get(ref.name)
-    if (same !== undefined && same.tip === ref.tip) return same
-    const files = nulSplit(
-      await git(worktree, ["diff", "--name-only", "--no-renames", "-z", `${baseTip}...${ref.tip}`]),
-    )
+    if (same?.emails !== undefined && same.tip === ref.tip) return { ...same, own: isOwn(same.emails, me) }
+    const [diff, log, merged] = await Promise.all([
+      git(worktree, ["diff", "--name-only", "--no-renames", "-z", `${baseTip}...${ref.tip}`]),
+      git(worktree, ["log", "--no-merges", "--format=%ae", `${baseTip}..${ref.tip}`]),
+      // A squash-merged branch keeps its own commits, but merging it again would change nothing.
+      // Git before 2.38 has no --write-tree; there the branch just stays listed.
+      git(worktree, ["merge-tree", "--write-tree", baseTip, ref.tip]),
+    ])
+    const files = baseTree !== "" && merged.trim() === baseTree ? [] : nulSplit(diff)
+    const emails = [...new Set(log.toLowerCase().split("\n").filter(Boolean))]
     return {
       name: ref.name,
       tip: ref.tip,
@@ -322,10 +356,34 @@ async function scan(
       at: ref.at,
       files: files.slice(0, MAX_FILES),
       total: files.length,
+      emails,
+      own: isOwn(emails, me),
     }
   })
   // A branch already merged, or never committed to, changes nothing.
   return { remote, base, baseTip, scanned: now, branches: branches.filter((branch) => branch.total > 0) }
+}
+
+const isOwn = (emails: ReadonlyArray<string>, me: string) =>
+  me !== "" && emails.length > 0 && emails.every((email) => email === me)
+
+async function listRefs(worktree: string, prefix: string) {
+  return (
+    await git(worktree, [
+      "for-each-ref",
+      "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)",
+      prefix,
+    ])
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((row) => row.split("\0"))
+    .map(([name = "", tip = "", time = "0", author = ""]) => ({
+      name: name.slice(prefix.length),
+      tip,
+      at: Number(time) * 1000,
+      author,
+    }))
 }
 
 async function mapLimit<T, R>(items: ReadonlyArray<T>, limit: number, task: (item: T) => Promise<R>) {
@@ -366,7 +424,7 @@ function run(cwd: string, args: ReadonlyArray<string>, timeout: number) {
       // Detached gives git (and ssh under it) no controlling terminal, so a passphrase or
       // host-key prompt fails instead of writing into the TUI; credential helpers still work.
       detached: true,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never" },
     })
     if (child.pid !== undefined) running.add(child.pid)
     const out: Buffer[] = []
