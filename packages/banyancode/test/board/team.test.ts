@@ -216,7 +216,12 @@ describe("team view", () => {
     expect(names).toContain("alice-login")
     expect(names).not.toContain("bob-squashed")
     expect(Team.render({ snapshot, branch: where.branch })).toContain("1 branch with only your own commits not shown.")
-  })
+    // More of my own newer branches than the scan keeps must not crowd out a teammate's.
+    git(dir, ["push", "--quiet", "origin", ...Array.from({ length: 25 }, (_, i) => `own-first:refs/heads/own-${i}`)])
+    const crowded = (await Team.refresh(where, { scanEvery: 0, fetchEvery: 0 }))!
+    expect(Team.others(crowded, where).map((branch) => branch.name)).toContain("alice-login")
+    git(dir, ["push", "--quiet", "origin", "--delete", ...Array.from({ length: 25 }, (_, i) => `own-${i}`)])
+  }, 20_000)
 
   test("a deleted remote branch disappears", async () => {
     const dir = clone("prune")

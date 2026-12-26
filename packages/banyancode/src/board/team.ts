@@ -334,7 +334,8 @@ async function scan(
   const baseTree = (await git(worktree, ["rev-parse", `${baseTip}^{tree}`])).trim()
   const recent = refs
     .filter((ref) => ref.name !== "HEAD" && ref.name !== base && now - ref.at <= RECENT_MS)
-    .toSorted((a, b) => b.at - a.at)
+    // Branches whose last commit is mine go last, so a pile of my own never crowds out a teammate's.
+    .toSorted((a, b) => Number(a.email === me) - Number(b.email === me) || b.at - a.at)
     .slice(0, MAX_BRANCHES)
   const known = new Map((previous?.baseTip === baseTip ? previous.branches : []).map((branch) => [branch.name, branch]))
   const branches = await mapLimit(recent, DIFF_CONCURRENCY, async (ref): Promise<Branch> => {
@@ -371,18 +372,19 @@ async function listRefs(worktree: string, prefix: string) {
   return (
     await git(worktree, [
       "for-each-ref",
-      "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)",
+      "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)%00%(authoremail)",
       prefix,
     ])
   )
     .split("\n")
     .filter(Boolean)
     .map((row) => row.split("\0"))
-    .map(([name = "", tip = "", time = "0", author = ""]) => ({
+    .map(([name = "", tip = "", time = "0", author = "", email = ""]) => ({
       name: name.slice(prefix.length),
       tip,
       at: Number(time) * 1000,
       author,
+      email: email.replace(/^<|>$/g, "").toLowerCase(),
     }))
 }
 
