@@ -29,7 +29,10 @@ export function ContextDialog(props: { readonly context: Context; readonly sessi
     )?.directory
     if (!directory) return target
     if (target === directory) return "."
-    return target.startsWith(`${directory}/`) ? target.slice(directory.length + 1) : target
+    // Windows paths separate with a backslash.
+    return target.startsWith(directory) && /^[\\/]/.test(target.slice(directory.length))
+      ? target.slice(directory.length + 1)
+      : target
   }
   const window = createMemo(() => {
     const max = limit()

@@ -236,6 +236,8 @@ async function run(input: {
   wait?: () => Promise<void>
   terminalDelay?: number
   maxCost?: number
+  active?: () => string[]
+  interrupted?: (sessionID: string) => void
 }) {
   const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
   const values: V2Event[] = [{ id: "evt_connected", type: "server.connected", data: {} }]
@@ -305,7 +307,11 @@ async function run(input: {
       }) as never,
   )
   // The server drops the rest of the turn and settles the execution as interrupted.
-  spyOn(sdk.session, "interrupt").mockImplementation(() => {
+  spyOn(sdk.session, "active").mockImplementation(
+    () => ok(Object.fromEntries((input.active?.() ?? []).map((id) => [id, { type: "running" }]))) as never,
+  )
+  spyOn(sdk.session, "interrupt").mockImplementation((request) => {
+    input.interrupted?.(request.sessionID)
     values.splice(0, values.length, settled("interrupted"))
     wake?.()
     return ok(undefined) as never
@@ -554,11 +560,15 @@ describe("runNonInteractivePrompt", () => {
       child?: boolean
       final?: boolean
       answer?: boolean
+      active?: () => string[]
+      interrupted?: (sessionID: string) => void
     }) => {
       const cost = input.cost ?? 0.3
       return capture({
         format: input.format,
         maxCost: input.maxCost,
+        active: input.active,
+        interrupted: input.interrupted,
         turn: (messageID) => [
           prompted(messageID),
           ...(input.child ? [ended("ses_child", "msg_child", cost)] : []),
@@ -652,6 +662,43 @@ describe("runNonInteractivePrompt", () => {
       const json = await capped({ maxCost: 0.8, answer: true, format: "json" })
       expect(json.stdout).not.toContain('"error"')
       expect(json.exitCode).toBe(0)
+    })
+
+    test("stops background subagents, and the parent their stop wakes, before returning", async () => {
+      const working = new Set(["ses_child", "ses_elsewhere"])
+      const stops: string[] = []
+      const background = (maxCost?: number) =>
+        capped({
+          maxCost,
+          cost: 0.2,
+          child: true,
+          active: () => [...working],
+          interrupted: (sessionID) => {
+            stops.push(sessionID)
+            // The server tells the parent its subagent was stopped, which wakes it.
+            if (sessionID === "ses_child" && working.has(sessionID)) working.add("ses_1")
+            if (sessionID === "ses_1" && !working.has("ses_1")) return
+            working.delete(sessionID)
+          },
+        })
+      const output = await background(0.5)
+      expect(output.stderr).toContain("spending cap of $0.50 reached")
+      expect(output.stderr).not.toContain("still running")
+      expect([...working]).toEqual(["ses_elsewhere"])
+      expect(stops).toEqual(["ses_1", "ses_child", "ses_1"])
+
+      // Under the cap the run succeeds, but nothing would enforce the cap on what it leaves behind.
+      working.add("ses_child")
+      const under = await background(5)
+      expect(under.stderr).toContain("Stopped 1 background subagent still running")
+      expect(under.exitCode).toBe(0)
+      expect([...working]).toEqual(["ses_elsewhere"])
+
+      // Without a cap, background work is left alone.
+      working.add("ses_child")
+      stops.length = 0
+      await background()
+      expect(stops).toEqual([])
     })
 
     test("warns once when the model reports no price", async () => {

@@ -210,7 +210,7 @@ const infoFields = {
     description: "Share presence, file claims and notes with other coding agents in this git repo on this machine (default true). Takes effect on restart.",
   }),
   banyancode_team: Schema.optional(Schema.Boolean).annotate({
-    description: "Show teammates' recently pushed branches and warn on edits to files they also change; fetches the git remote at most every 5 minutes (default true). Takes effect on restart.",
+    description: "Show teammates' recently pushed branches and warn on edits to files they also change; fetches the git remote at most every 5 minutes, without moving your origin/* branches (default true). Takes effect on restart.",
   }),
   banyancode_telemetry: Schema.optional(Schema.Literals(["on", "off"])),
   banyancode_agent_telemetry: Schema.optional(Schema.Literals(["on", "off"])),

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
+import path from "node:path"
 import { promisify } from "node:util"
 import { isHomeOrAbove } from "@banyancode/plugin/codegraph/identity"
 import { statusFromMeta } from "@banyancode/plugin/codegraph/readiness"
@@ -135,7 +136,7 @@ function wrap(text: string, width: number) {
   }, [])
 }
 
-const short = (file: string) => (file.startsWith(homedir() + "/") ? "~" + file.slice(homedir().length) : file)
+const short = (file: string) => (file.startsWith(homedir() + path.sep) ? "~" + file.slice(homedir().length) : file)
 
 const checkService = Effect.fnUntraced(function* () {
   const config = yield* ServiceConfig.read()
