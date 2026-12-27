@@ -129,7 +129,7 @@ Every subagent draws from the same toolbelt, organized by job, called only when 
 
 | Tool | Purpose |
 |---|---|
-| `read` | Read file or directory contents, with line numbers and offset/limit |
+| `read` | Read a file or directory, with line numbers and offset/limit. Word, PowerPoint and Excel files come back as text, and so do PDFs when the model cannot view them |
 | `write` | Write or overwrite a file |
 | `edit` | Exact string replacement (`oldString` → `newString`) |
 | `glob` | Fast file pattern matching (e.g. `**/*.ts`) |
