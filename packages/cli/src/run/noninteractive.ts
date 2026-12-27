@@ -112,6 +112,17 @@ export async function runNonInteractivePrompt(input: Input) {
   const headers = new Map<string, string>()
   // The model of the latest step, so a rate limit can name the model that hit it.
   let stepModel: { providerID: string; id: string } | undefined
+  // Held until the failed step has printed, so the lines read in the order things happened.
+  let movedModel: { providerID: string; id: string; reason: string } | undefined
+  const reportMovedModel = () => {
+    if (!movedModel) return false
+    UI.println(
+      UI.Style.TEXT_WARNING_BOLD + "Switched model" + UI.Style.TEXT_NORMAL,
+      `to ${movedModel.providerID}/${movedModel.id}: ${movedModel.reason}`,
+    )
+    movedModel = undefined
+    return true
+  }
 
   const errorText = async (error: { type: string; message: string; retryAfterMs?: number }) => {
     if (!stepModel || (error.type !== "provider.rate-limit" && error.type !== "provider.quota")) return error.message
@@ -306,6 +317,8 @@ export async function runNonInteractivePrompt(input: Input) {
 
       if (event.type === "session.step.started") {
         stepModel = event.data.model
+        // A failed compaction leaves no retry, so the first step on the new model reports the switch.
+        if (movedModel?.providerID === stepModel.providerID && movedModel.id === stepModel.id) reportMovedModel()
         const part = {
           id: partID(event.id),
           sessionID: input.sessionID,
@@ -560,6 +573,16 @@ export async function runNonInteractivePrompt(input: Input) {
         if (!emit("error", time, { error: event.data.error })) UI.error(await errorText(event.data.error))
         continue
       }
+      // Only a switch BanyanCode made on its own carries a reason (`banyancode_fallback_models`).
+      if (event.type === "session.model.selected" && typeof event.metadata?.reason === "string") {
+        if (input.format !== "json")
+          movedModel = {
+            providerID: event.data.model.providerID,
+            id: event.data.model.id,
+            reason: event.metadata.reason,
+          }
+        continue
+      }
       if (event.type === "session.retry.scheduled") {
         const reported = failedStep === event.data.assistantMessageID
         retried.add(event.data.assistantMessageID)
@@ -571,6 +594,8 @@ export async function runNonInteractivePrompt(input: Input) {
         const retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
         if (input.compatibility !== "v1" && emit("retry", time, retry)) continue
         if (input.format === "json") continue
+        // The switch says why, and the retry follows at once.
+        if (reportMovedModel()) continue
         const seconds = Math.max(0, Math.ceil((event.data.at - time) / 1_000))
         UI.println(
           UI.Style.TEXT_WARNING_BOLD + "Retrying" + UI.Style.TEXT_NORMAL,

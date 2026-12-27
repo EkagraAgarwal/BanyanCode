@@ -136,6 +136,8 @@ export interface SessionRetry {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** A `compaction` retry resends the same request, so it stays on `model` even when the Session has moved to another. */
+  readonly kind?: Extract<SessionRequestKind, "primary" | "compaction">
   readonly error: SessionError.Error
   readonly attempt: number
   decision: SessionRetryDecision

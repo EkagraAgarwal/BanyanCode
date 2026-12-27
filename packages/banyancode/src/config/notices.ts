@@ -159,6 +159,10 @@ const RENAMED_PROVIDERS: Readonly<Record<string, string>> = {
 export const modelSettings = (file: string, raw: Record<string, unknown>) =>
   [
     { key: "model", value: raw.model },
+    ...(Array.isArray(raw.banyancode_fallback_models) ? raw.banyancode_fallback_models : []).map((value) => ({
+      key: "banyancode_fallback_models",
+      value: value as unknown,
+    })),
     ...["agent", "agents"].flatMap((section) =>
       Object.entries(isRecord(raw[section]) ? raw[section] : {}).map(([name, value]) => ({
         key: `${section}.${name}.model`,
@@ -193,7 +197,11 @@ export const modelNotices = (
         message: [
           `is "${setting.model}", which is not available.`,
           suggestion ? `Did you mean "${suggestion}"?` : "Unknown model, or its provider is not connected.",
-          fallback ? `BanyanCode uses ${fallback === suggestion ? "it" : fallback} for now.` : "No other model is available.",
+          setting.key === "banyancode_fallback_models"
+            ? "It is skipped for now."
+            : fallback
+              ? `BanyanCode uses ${fallback === suggestion ? "it" : fallback} for now.`
+              : "No other model is available.",
           ...(suggestion ? [] : ["Run `banyancode models` to list the available models."]),
         ].join(" "),
       }

@@ -235,6 +235,10 @@ const infoFields = {
   banyancode_telegram_bot_token: Schema.optional(Schema.String),
   banyancode_telegram_webhook_secret: Schema.optional(Schema.String),
   banyancode_telegram_default_session: Schema.optional(Schema.String),
+  banyancode_fallback_models: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "Models, as provider/model, a session moves to when its own model reaches a usage limit, runs out of balance or keeps failing. The first available one that has not failed recently is used, and the step continues there. Also applies to subagents and delegated tasks. Off by default, because another model changes cost and where your code is sent.",
+  }),
   banyancode_max_subagents: Schema.optional(Schema.Number),
   banyancode_local_providers: Schema.optional(Schema.Record(Schema.String, LocalProvider)).annotate({
     description:

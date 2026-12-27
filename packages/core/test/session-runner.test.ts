@@ -3666,6 +3666,58 @@ describe("SessionRunnerLLM", () => {
     )
   })
 
+  scenario("repeats a step on the model a retry hook switched to", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.gen(function* () {
+        expect(event.kind).toBe("primary")
+        yield* s.session
+          .switchModel({
+            sessionID,
+            model: { id: ID.make("replacement"), providerID: Provider.ID.make("fake") },
+            reason: "fake/model is out of quota",
+          })
+          .pipe(Effect.orDie)
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(Stream.fail(rateLimited()), TestLLM.text("Answer", "answer"))
+    yield* s.runPrompt("Question")
+
+    expect(s.requests.map((request) => request.system[1]?.text)).toEqual([fakeIdentity, replacementIdentity])
+    expect((yield* s.context).filter((message) => message.type !== "system")).toMatchObject([
+      { type: "user", text: "Question" },
+      { type: "model-switched", model: { id: "replacement" }, metadata: { reason: "fake/model is out of quota" } },
+      { type: "assistant", model: { id: "replacement" }, content: [{ type: "text", text: "Answer" }] },
+    ])
+  })
+
+  scenario("starts the step over when a retry hook moves the session during a failed compaction", function* (s) {
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "text-before-moved-compaction", 3_950))
+    yield* s.runPrompt("Earlier question ".repeat(180))
+
+    s.currentModel = compactModel
+    s.requests.length = 0
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.gen(function* () {
+        expect(event.kind).toBe("compaction")
+        yield* s.session
+          .switchModel({ sessionID, model: { id: ID.make("replacement"), providerID: Provider.ID.make("fake") } })
+          .pipe(Effect.orDie)
+        event.decision = { retry: false }
+      }),
+    )
+    yield* s.llm.push(Stream.fail(rateLimited()), TestLLM.text("Answer", "answer-after-move"))
+    yield* s.runPrompt("Recent exact request ".repeat(180))
+
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.system[1]?.text).toBe(replacementIdentity)
+    expect(yield* s.context).toContainEqual(
+      expect.objectContaining({ type: "assistant", content: [expect.objectContaining({ text: "Answer" })] }),
+    )
+  })
+
   scenario("forces one compaction and retries after provider context overflow", function* (s) {
     yield* setupOverflowRecovery(s)
     yield* s.llm.push(

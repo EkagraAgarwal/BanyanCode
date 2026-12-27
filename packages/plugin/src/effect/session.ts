@@ -136,6 +136,8 @@ export interface SessionRetry {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** A `compaction` retry resends the same request, so it stays on `model` even when the Session has moved to another. */
+  readonly kind?: Extract<SessionRequestKind, "primary" | "compaction">
   readonly error: SessionError.Error
   readonly attempt: number
   decision: SessionRetryDecision
@@ -227,7 +229,6 @@ export type SessionDomain = Omit<
     | "get"
     | "remove"
     | "switchAgent"
-    | "switchModel"
     | "prompt"
     | "generate"
     | "command"
@@ -243,6 +244,12 @@ export type SessionDomain = Omit<
   "generate"
 > &
   Pick<ExperimentalSessionApi<unknown>, "wait" | "instructions"> & {
+    /** Switches the model like the Session API. `reason` is kept on the recorded switch and shown with it. */
+    readonly switchModel: (input: {
+      readonly sessionID: Session.ID
+      readonly model: Model.Ref
+      readonly reason?: string
+    }) => Effect.Effect<void, unknown>
     /**
      * Generates text from Session context like the Session API, with an optional model override: the BanyanCode goal
      * reviewer asks with `banyancode_goal_evaluator_model` instead of the Session's model.

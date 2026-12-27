@@ -884,6 +884,34 @@ describe("runNonInteractivePrompt", () => {
     expect(output.exitCode).toBe(0)
   })
 
+  test("a model fallback says which model took over and why, instead of a retry", async () => {
+    const output = await capture({
+      turn: (messageID) => [
+        prompted(messageID),
+        stepStarted(),
+        {
+          id: "evt_model_selected",
+          created: 2,
+          type: "session.model.selected",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          metadata: { reason: "test/test-model is out of quota" },
+          data: {
+            sessionID: "ses_1",
+            model: { providerID: "other", id: "backup" },
+            previous: { providerID: "test", id: "test-model" },
+          },
+        },
+        retryScheduled("Insufficient balance"),
+        settled(),
+      ],
+      messages: (messageID) => [{ id: messageID, type: "user", text: "hello", time: { created: 1 } }],
+    })
+
+    expect(output.stderr).toContain("Switched model\u001b[0m to other/backup: test/test-model is out of quota")
+    expect(output.stderr).not.toContain("Retrying")
+    expect(output.exitCode).toBe(0)
+  })
+
   test("a retried step prints its header once", async () => {
     const output = await capture({
       turn: (messageID) => [
