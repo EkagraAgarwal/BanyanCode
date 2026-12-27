@@ -21,19 +21,22 @@ beforeEach(() => {
   received.length = 0
 })
 
-const sessions: Record<string, { parentID?: string; title?: string; metadata?: Record<string, string>; directory?: string }> =
-  {
-    main: { title: "Fix login" },
-    child: { parentID: "main" },
-    delegated: { title: "Task", metadata: { origin: "banyan-mcp" } },
-    verifier: { title: "Check", metadata: { banyancode_guard: "1" } },
-    elsewhere: { title: "Other", directory: "/work/other" },
-  }
+const sessions: Record<
+  string,
+  { parentID?: string; title?: string; metadata?: Record<string, string>; directory?: string }
+> = {
+  main: { title: "Fix login" },
+  child: { parentID: "main" },
+  delegated: { title: "Task", metadata: { origin: "banyan-mcp" } },
+  verifier: { title: "Check", metadata: { banyancode_guard: "1" } },
+  elsewhere: { title: "Other", directory: "/work/other" },
+}
 
 type Emit = (type: string, data: Record<string, unknown>) => Effect.Effect<void>
 
-/** Runs `script` against the registered module and returns the messages that arrived. */
-const run = (
+/** Runs `script` against the registered module and compares the messages that arrived. */
+const expectMessages = (
+  expected: string[],
   script: (emit: Emit) => Effect.Effect<void>,
   config: { banyancode_notify?: Notify } = { banyancode_notify: { url, min_seconds: 60 } },
 ) =>
@@ -55,16 +58,21 @@ const run = (
     yield* script((type, data) =>
       Queue.offer(events, { type, data }).pipe(Effect.andThen(TestClock.adjust("1 millis")), Effect.asVoid),
     )
-    // The receiver runs in real time, outside the test clock.
-    yield* Effect.promise(() => fetch(url, { method: "POST", body: JSON.stringify({ title: "end", body: "" }) }))
-    return received.slice(0, -1)
+    // The receiver runs in real time, outside the test clock, and requests can overtake each other.
+    yield* Effect.promise(async () => {
+      const deadline = Date.now() + 5_000
+      while (received.length < expected.length && Date.now() < deadline) await Bun.sleep(5)
+      // Leaves time for a message that should not have been sent.
+      await Bun.sleep(100)
+    })
+    expect(received.toSorted()).toEqual(expected.toSorted())
   }).pipe(Effect.scoped, Effect.provide(TestClock.layer()), Effect.runPromise)
 
 const started = (sessionID: string) => ["session.execution.started", { sessionID }] as const
 const succeeded = (sessionID: string) => ["session.execution.succeeded", { sessionID }] as const
 
 test("reports a long run and keeps quiet about a short one", async () => {
-  const messages = await run((emit) =>
+  await expectMessages(["Finished: Fix login | shop | after 5 min"], (emit) =>
     Effect.gen(function* () {
       yield* emit(...started("main"))
       yield* TestClock.adjust("59 seconds")
@@ -74,11 +82,10 @@ test("reports a long run and keeps quiet about a short one", async () => {
       yield* emit(...succeeded("main"))
     }),
   )
-  expect(messages).toEqual(["Finished: Fix login | shop | after 5 min"])
 })
 
 test("waits for background subagents and counts their time", async () => {
-  const messages = await run((emit) =>
+  await expectMessages(["Finished: Fix login | shop | after 1 h 30 min"], (emit) =>
     Effect.gen(function* () {
       yield* emit(...started("main"))
       yield* emit(...started("child"))
@@ -89,11 +96,10 @@ test("waits for background subagents and counts their time", async () => {
       yield* emit(...succeeded("main"))
     }),
   )
-  expect(messages).toEqual(["Finished: Fix login | shop | after 1 h 30 min"])
 })
 
 test("reports failures, but not what the user stopped", async () => {
-  const messages = await run((emit) =>
+  await expectMessages(["Failed: Fix login | shop | Usage limit reached"], (emit) =>
     Effect.gen(function* () {
       yield* emit(...started("main"))
       yield* TestClock.adjust("2 minutes")
@@ -103,11 +109,10 @@ test("reports failures, but not what the user stopped", async () => {
       yield* emit("session.execution.failed", { sessionID: "main", error: { message: "Usage limit reached" } })
     }),
   )
-  expect(messages).toEqual(["Failed: Fix login | shop | Usage limit reached"])
 })
 
 test("asks for attention only when a question stays unanswered", async () => {
-  const messages = await run((emit) =>
+  await expectMessages(["Needs permission: Fix login | shop", "Has a question: Fix login | shop"], (emit) =>
     Effect.gen(function* () {
       yield* emit("permission.asked", { sessionID: "main", id: "answered" })
       yield* TestClock.adjust("20 seconds")
@@ -123,7 +128,6 @@ test("asks for attention only when a question stays unanswered", async () => {
       yield* TestClock.adjust("31 seconds")
     }),
   )
-  expect(messages).toEqual(["Needs permission: Fix login | shop", "Has a question: Fix login | shop"])
 })
 
 test("says nothing for delegated tasks, guard checks, other projects, or without an address", async () => {
@@ -136,7 +140,6 @@ test("says nothing for delegated tasks, guard checks, other projects, or without
         yield* emit(...succeeded(name))
       }
     })
-  expect(await run(script(["delegated", "verifier", "elsewhere"]))).toEqual([])
-  received.length = 0
-  expect(await run(script(["main"]), {})).toEqual([])
+  await expectMessages([], script(["delegated", "verifier", "elsewhere"]))
+  await expectMessages([], script(["main"]), {})
 })
