@@ -16,6 +16,7 @@ import {
 } from "./config/index.js"
 import { register as registerContext } from "./context/index.js"
 import { register as registerDebug } from "./debug/index.js"
+import { register as registerFallback } from "./fallback/index.js"
 import { register as registerGateway } from "./gateway/index.js"
 import { register as registerGuard } from "./guard/index.js"
 import { empty as emptyCodegraphPort, make as makeCodegraphPort } from "./integration/codegraph-port.js"
@@ -239,6 +240,7 @@ export default Plugin.define({
     yield* isolated("debug", registerDebug(ctx))
     yield* isolated("look", registerLook(ctx))
     yield* isolated("board", registerBoard(ctx, { config }))
+    yield* isolated("fallback", registerFallback(ctx, { config }))
     yield* isolated("agents", registerAgents(ctx, { config }))
     // Observation masking runs on the `context` draft only; stored history keeps
     // every tool result. Independent of the system-prompt hooks, so order is free.

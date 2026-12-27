@@ -2130,8 +2130,11 @@ function SessionSwitchMessageV2(props: { message: SessionMessageInfo }) {
         return `Switched agent from ${Locale.titlecase(props.message.previous)} to ${agent}`
       return `Switched agent to ${agent}`
     }
-    if (props.message.type === "model-switched")
-      return switchLabel(props.message.model, ctx.models(), props.message.previous)
+    if (props.message.type === "model-switched") {
+      const reason = stringValue(props.message.metadata?.reason)
+      const label = switchLabel(props.message.model, ctx.models(), props.message.previous)
+      return reason ? `${label}: ${reason}` : label
+    }
     return ""
   }
   return (

@@ -280,6 +280,21 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_team` | `true` | Show teammates' recently pushed branches and warn on edits to files they also change. Runs `git fetch` of the existing remote at most every 5 minutes, into private refs that leave your `origin/*` branches alone. |
 | `banyancode_codegraph_watch_enabled` | `true` | Update the code graph as files change. |
 | `banyancode_smart_search` | off | Improve plain-language code search with online models. See below. |
+| `banyancode_fallback_models` | off | Models to continue with when a model hits its usage limit. See below. |
+
+### Fallback models
+
+A usage limit normally ends the session, which is worst for a long task or a subagent nobody is watching. List the models to continue with, best first:
+
+```json
+{
+  "banyancode_fallback_models": ["opencode/deepseek-v4.1-flash-free", "local/my-model"]
+}
+```
+
+When the current model reaches a usage limit or runs out of balance, the session switches to the first model in the list that is available and has not failed recently, and repeats the failed step there. A rate limit or an outage counts after four failed attempts in a row, or when the provider asks to wait longer than a minute. The switch and its reason are shown in the session. It stays on that model until you change it with `/models`; new sessions start with your usual model.
+
+It is off until you list models, because another model can cost money and is sent your code. `provider/model#variant` picks a variant.
 
 ### Smart code search
 

@@ -19,6 +19,7 @@ interface Input {
   readonly error: SessionError.Error
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  readonly kind?: PluginHooks.Domains["session"]["retry"]["kind"]
   readonly hook: (event: PluginHooks.Domains["session"]["retry"]) => Effect.Effect<void>
   readonly retry: boolean
 }
@@ -40,6 +41,7 @@ export const policy = (sessionID: SessionSchema.ID) =>
           sessionID,
           agent: input.agent,
           model: input.model,
+          kind: input.kind,
           error: input.error,
           attempt: next.attempt,
           decision: next.retry ? { retry: true, delay: next.delay } : { retry: false },

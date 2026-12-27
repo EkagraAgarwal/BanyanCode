@@ -263,7 +263,12 @@ const layer = Layer.effect(
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
-        if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
+        if (compacted.status === "failed") {
+          // A retry hook can move the Session off a model that ran out of quota; the step then starts over there.
+          const model = (yield* store.get(sessionID))?.model
+          if (model && (model.providerID !== loaded.model.ref.providerID || model.id !== loaded.model.ref.id)) continue
+          return yield* new StepFailedError({ error: compacted.error })
+        }
         if (compacted.status === "completed") {
           assistantMessageID = SessionMessage.ID.create()
           continue
@@ -383,6 +388,7 @@ const layer = Layer.effect(
               error,
               agent: loaded.agent.id,
               model: loaded.model.ref,
+              kind: "primary",
               hook: prepared.retry,
               retry: proposed,
             }),

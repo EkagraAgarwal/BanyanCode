@@ -271,6 +271,24 @@ describe("banyancode config", () => {
     )
   })
 
+  test("a fallback model that is not available is reported as skipped", async () => {
+    await withTemp(async (directory) => {
+      const file = join(directory, "banyancode.json")
+      await writeFile(file, JSON.stringify({ banyancode_fallback_models: ["opencode/big-pickle", "acme/nothing"] }))
+      const loaded = await load({ directory, projectRoot: directory, globalDir: join(directory, "global") })
+      expect(loaded.config.banyancode_fallback_models).toEqual(["opencode/big-pickle", "acme/nothing"])
+      expect(modelNotices(loaded.models ?? [], ["opencode/big-pickle"], "opencode/big-pickle")).toEqual([
+        {
+          file,
+          key: "banyancode_fallback_models",
+          kind: "model",
+          message:
+            'is "acme/nothing", which is not available. Unknown model, or its provider is not connected. It is skipped for now. Run `banyancode models` to list the available models.',
+        },
+      ])
+    })
+  })
+
   test("telemetry off in any file wins, and a value that cannot be read counts as off", async () => {
     await withTemp(async (directory) => {
       const globalDir = join(directory, "global")

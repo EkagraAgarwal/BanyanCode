@@ -177,6 +177,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/component/session-frame.tsx` | hook | the v1 layout: header, docked left sidebar, right inspector, footer, tabs over the transcript; the Trunk layout docks a rail in the left column, caps the transcript and slides a panels overlay over the right edge, selected by `session_layout`; a main panel that asks to bleed hides both side columns and their rails without touching the persisted layout | — |
 | `packages/tui/src/context/panel.tsx` | hook | a panel can present in place of the transcript and ask to bleed (take the whole main area); the Trunk panels overlay is separate presentation state | — |
 | `packages/tui/src/routes/session/index.tsx` | hook | takes the element drawn over the transcript; tool settle, diff reveal, token bloom and live subagent rows; drops its reading gutter for a bleeding main panel, hands that flag to the prompt, and draws the gateway provenance marker beside read/grep/glob | — |
+| `packages/tui/src/routes/session/index.tsx` | hook | a model switch with a recorded reason shows it | — |
 | `packages/tui/src/util/tool-gateway.ts` | hook | repository-gateway provenance markers (`⇢ to`, `↩ reason`, `+symbols`) read from tool metadata, so a swap is visible and survives a reload | — |
 | `packages/tui/src/mini/tool.ts` | hook | appends the gateway marker to the read/grep/glob row description in the block view | — |
 | `packages/tui/test/util/tool-gateway.test.ts` | hook | covers every gateway marker route and the byte formatting | — |
@@ -231,7 +232,9 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/server/package.json` | hook | longer test timeout while source transpiles | — |
 | `packages/core/src/plugin/host.ts` | hook | wire `session.background` into the plugin Context (v1 `banyancode.mesh.background`) | — |
 | `packages/plugin/src/effect/session.ts` | hook | expose `background` on the plugin SessionDomain | — |
+| `packages/plugin/src/effect/session.ts` | hook | the `retry` hook says whether the request is the step or a compaction (`kind`); `switchModel` takes a `reason` (`banyancode_fallback_models`) | — |
 | `packages/plugin/src/promise/session.ts` | hook | mirror the `background` SessionDomain addition for promise plugins | — |
+| `packages/plugin/src/promise/session.ts` | hook | mirror the `retry` hook's `kind` for promise plugins | — |
 | `packages/plugin/src/promise/adapter.ts` | hook | wire `background` from the promise host into the SessionDomain | — |
 | `packages/core/test/plugin/host.ts` | fix | test host session mock follows the `background` SessionDomain addition | — |
 | `packages/core/test/config/policy.test.ts` | fix | prove an organization deny still wins after an earlier allow hook | — |
@@ -269,6 +272,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/schema/src/goal.ts` | hook | `Goal.Settings` and `configure`/`review`/`settle` RPC methods | — |
 | `packages/core/src/plugin/goal.ts` | hook | goal loop honours pushed settings (rounds, wall clock, blocked retry, evaluator model) and serves review and settle | — |
 | `packages/core/src/session.ts` | hook | optional `model` on `Session.generate` | — |
+| `packages/core/src/session.ts` | hook | optional `reason` on `Session.switchModel` | — |
+| `packages/core/src/session/session.ts` | hook | `switchModel` keeps its optional `reason` in the event and message metadata | — |
 | `packages/core/src/session/generate.ts` | hook | resolves the explicit generate model | — |
 | `packages/core/test/plugin/goal-settings.test.ts` | hook | proves each goal setting changes behaviour | — |
 | `packages/core/test/session-generate.test.ts` | fix | proves the generate model override reaches the provider | — |
@@ -394,6 +399,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/src/plugin/system-prompt/meta.txt` | fix | backport: Muse prompt guidance appended, not replacing the default prompt | [#66711](https://github.com/anomalyco/opencode/pull/66711), [#70347](https://github.com/anomalyco/opencode/pull/70347) |
 | `packages/core/src/provider.ts` | fix | backport: 10-minute header timeout for DeepSeek and Gemini | [#67243](https://github.com/anomalyco/opencode/pull/67243) |
 | `packages/core/src/session/compaction.ts` | fix | backport: the retained tail stays within keep.tokens | [#65768](https://github.com/anomalyco/opencode/pull/65768) |
+| `packages/core/src/session/compaction.ts` | hook | tags its retries `compaction` for the `retry` hook | — |
 | `packages/core/test/config/compaction.test.ts` | fix | backport: the retained tail stays within keep.tokens | [#65768](https://github.com/anomalyco/opencode/pull/65768) |
 | `packages/core/test/instruction-state.test.ts` | fix | backport: a pure reorder of instructions mid-session no longer breaks the prompt cache | [#60918](https://github.com/anomalyco/opencode/pull/60918) |
 | `packages/core/test/model-resolver.test.ts` | fix | backport: 10-minute header timeout for DeepSeek and Gemini | [#67243](https://github.com/anomalyco/opencode/pull/67243) |
@@ -406,6 +412,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/util/src/execute-output.test.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/util/src/execute-output.ts` | fix | backport: compact Code Mode JSON for the model, indented again for people | [#63258](https://github.com/anomalyco/opencode/pull/63258) |
 | `packages/cli/src/run/noninteractive.ts` | fix | `run` prints "Retrying in Ns (attempt k)" and a `retry` JSON event, and prints a step's `> agent · model` header once, not again on each retry; a retried step failure no longer decides the error or exit code, the last attempt does; non-JSON `run` ends with one stderr line of the run's tokens, cache hits and cost, including subagent sessions (children of children too); `run --max-cost <dollars>` interrupts the run once that total reaches the cap (checked after each model step), prints `Stopped: spending cap ...` (a `spending_cap` JSON error event) and exits 1; a step without tool calls is the final answer and is never interrupted, so a run that crossed the cap only on that step gets a stderr warning and keeps exit 0; a rate limited or out-of-quota error names the model and suggests `--model` (another OpenCode free model when one is free) | — |
+| `packages/cli/src/run/noninteractive.ts` | hook | prints "Switched model to X: reason" for a model fallback instead of a retry line | — |
 | `packages/cli/src/run/run.ts` | hook | passes `run --max-cost` through to the non-interactive runner | — |
 | `packages/cli/test/run/noninteractive.test.ts` | fix | covers a retried step failure, its header printed once, and the error after the last retry, and the usage line | — |
 | `packages/core/src/session/projector.ts` | fix | the message adapter returns the latest assistant, completed or not, so a failed step's retry can be cleared | — |
@@ -426,9 +433,12 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/session-step.test.ts` | fix | backport: `Completed` carries `emptyStop` | [#73539](https://github.com/anomalyco/opencode/pull/73539) |
 | `packages/core/src/session/runner/repeat.ts` | fix | a tool call identical to the previous ones (name and sorted-key input) whose result is also unchanged gets a short note from the 3rd call on; the streak is read from durable history, so user input or any different call resets it | — |
 | `packages/core/src/session/runner/llm.ts` | hook | passes the repeated-call streak from the loaded history to the step | — |
+| `packages/core/src/session/runner/llm.ts` | hook | tags step retries `primary`; a step whose compaction failed starts over when a retry hook moved the session to another model | — |
+| `packages/core/src/session/runner/retry.ts` | hook | passes `kind` to the `retry` hook | — |
 | `packages/core/src/session/runner/step.ts` | hook | appends the repeated-call note to a local tool's result or error after truncation | — |
 | `packages/core/test/session-runner-repeat.test.ts` | fix | repeated-call note: third repeat, changed result, interleaved call, user input, gateway raw-text repeat, failing call | — |
 | `packages/core/test/session-runner.test.ts` | fix | the third identical echo call carries the note in storage and in the next request | — |
+| `packages/core/test/session-runner.test.ts` | hook | covers a retry hook that switches the model of a step and of a failed compaction | — |
 | `packages/tui/src/component/dialog-model.tsx` | fix | picking a model closes the picker and keeps the remembered or default variant (toast points to `/variants`) instead of opening a second "Select variant" list | — |
 | `packages/tui/test/component/dialog-model.test.tsx` | fix | covers picking a model with variants: picker closes, no variant list, variant stays default | — |
 | `packages/tui/test/command-selection.test.tsx` | fix | sets the variant with the cycle key now that the model picker no longer opens the variant list | — |
