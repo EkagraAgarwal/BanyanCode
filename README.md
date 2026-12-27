@@ -278,6 +278,7 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_disable_websearch` | `false` | Turn off the free DuckDuckGo web search. |
 | `banyancode_board` | `true` | Share presence, file claims and notes with other coding agents in this git repo on this machine. |
 | `banyancode_team` | `true` | Show teammates' recently pushed branches and warn on edits to files they also change. Runs `git fetch` of the existing remote at most every 5 minutes, into private refs that leave your `origin/*` branches alone. |
+| `banyancode_notify` | off | Message your phone when a long run ends or a question waits. See below. |
 | `banyancode_codegraph_watch_enabled` | `true` | Update the code graph as files change. |
 | `banyancode_smart_search` | off | Improve plain-language code search with online models. See below. |
 
@@ -303,6 +304,27 @@ It is off by default. In our tests it ranked files better, but agents did not fi
 Add `"read_sections": true` to use the decision model for large files too. When an agent opens a code file longer than 800 lines, it gets the file's outline plus the parts it most likely needs. The model is sent the task, the agent's last message and the file's symbol names, but not the source.
 
 Set either model to `false` to use only the other one. When a model does not answer, search uses the local ranking.
+
+### Messages to your phone
+
+Set `banyancode_notify` in your global `banyancode.json` (`~/.config/banyancode/`) to hear about long runs when you are away from the computer:
+
+```json
+{
+  "banyancode_notify": { "url": "https://ntfy.sh/<a name nobody can guess>", "min_seconds": 120 }
+}
+```
+
+You get a message when a run of at least `min_seconds` finishes, fails or stops, and when a permission request or question has waited 30 seconds for an answer. Runs you stop yourself, subagents, and tasks another agent delegated stay quiet. Run `banyancode notify` to send a test message.
+
+| Service | Address |
+|---|---|
+| [ntfy](https://ntfy.sh) app, no account needed | `https://ntfy.sh/<topic>` |
+| Telegram | `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>` |
+| Discord or Slack | The webhook address of the channel |
+| Anything else | A web address that accepts a POST with `title`, `body` and `text` as JSON |
+
+A message has the session title, the project folder's name, and the duration or error. It goes only to the address you set. A project's own config cannot set it, so a cloned repository cannot send your session titles anywhere.
 
 ---
 
