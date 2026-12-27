@@ -264,6 +264,11 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/src/instructions/builtins.ts` | hook | marks the date and environment dynamic so they trail every static system part and a daily or per-project change keeps the cached prefix | — |
 | `packages/core/test/instructions/index.test.ts` | hook | pins stable-first composition and rendered volatility | — |
 | `packages/core/test/instructions/builtins.test.ts` | hook | pins the dynamic date and environment | — |
+| `packages/core/src/ripgrep.ts` | fix | lines and paths that are not valid UTF-8 (base64 `bytes` in rg's JSON) no longer fail the whole search; `glob` and `grep` report each result as it is found, with `--line-buffered` so none wait in rg's buffer | — |
+| `packages/core/src/tool/plugin/grep.ts` | fix | a search that hits the 30s limit returns the matches found so far with a note instead of failing | — |
+| `packages/core/src/tool/plugin/glob.ts` | fix | a search that hits the 30s limit returns the files found so far with a note instead of failing | — |
+| `packages/core/test/ripgrep.test.ts` | fix | covers Latin-1 lines and results reported as they are found | — |
+| `packages/core/test/tool-search.test.ts` | fix | covers partial results and the empty case when a search times out | — |
 | `packages/core/test/session-runner.test.ts` | hook | proves v2 keeps the cached prefix across a thinking change (`banyancode_reasoning_configuration_update`) | — |
 | `packages/core/test/preload.ts` | hook | core tests don't start the plugin's background codegraph build | — |
 | `packages/schema/src/goal.ts` | hook | `Goal.Settings` and `configure`/`review`/`settle` RPC methods | — |
