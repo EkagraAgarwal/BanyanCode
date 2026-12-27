@@ -197,11 +197,15 @@ export const register = (
               const shared =
                 pushed === undefined || pushed.branches.length === 0
                   ? ""
-                  : Team.render({
-                      snapshot: pushed.snapshot,
-                      branch: Board.locate(where.worktree)?.branch,
-                      mine: yield* Effect.promise(() => Team.mine(where, pushed.snapshot)),
-                      untrusted: true,
+                  : yield* Effect.promise(async () => {
+                      const mine = await Team.mine(where, pushed.snapshot)
+                      return Team.render({
+                        snapshot: pushed.snapshot,
+                        branch: Board.locate(where.worktree)?.branch,
+                        mine,
+                        conflicts: await Team.conflicts(where, pushed.branches, mine),
+                        untrusted: true,
+                      })
                     })
               return yield* Effect.try({
                 try: () => {
