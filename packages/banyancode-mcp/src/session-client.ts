@@ -10,7 +10,7 @@
 // event subscriptions are opened per discovered directory because the event
 // stream is location-filtered too.
 
-import { OpenCode } from "@opencode/client"
+import { isSessionNotFoundError, OpenCode } from "@opencode/client"
 import type {
   FileDiffInfo,
   FormInfo,
@@ -94,6 +94,7 @@ export type SessionPort = {
   updateMetadata(input: { sessionID: string; metadata: Record<string, string> }): Promise<void>
   prompt(input: { sessionID: string; text: string; delivery?: "steer" | "queue"; resume?: boolean }): Promise<void>
   interrupt(input: { sessionID: string }): Promise<void>
+  /** Undefined when the session was deleted; rejects when the server cannot be reached. */
   getSession(input: { sessionID: string }): Promise<SessionSummary | undefined>
   activeSessionIDs(): Promise<Set<string>>
   listSessions(input?: { limit?: number }): Promise<SessionSummary[]>
@@ -392,8 +393,10 @@ export function createSessionPort(options: SessionPortOptions): SessionPort {
         const summary = toSummary(await client_(input.sessionID).session.get({ sessionID: input.sessionID }))
         learn(input.sessionID, summary.location)
         return summary
-      } catch {
-        return undefined
+      } catch (error) {
+        // Only the server can say that a session is gone. While it restarts, nothing is known.
+        if (isSessionNotFoundError(error)) return undefined
+        throw error
       }
     },
     async activeSessionIDs() {

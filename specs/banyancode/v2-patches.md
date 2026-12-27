@@ -150,6 +150,9 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/src/services/remote-tunnel.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/cli/src/services/retained-image.ts` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/cli/src/services/service-config.ts` | branding | BanyanCode text; own default port (stock OpenCode uses 0xc0de) and dev/next isolated from the stable service | — |
+| `packages/cli/src/services/service-config.ts` | fix | Windows starts the service through `serve --service --launch`, so killing the process tree of the command that started it leaves the service running | — |
+| `packages/cli/src/services/service-launcher.ts` | fix | the short-lived launcher | — |
+| `packages/cli/src/commands/handlers/serve.ts` | fix | runs the launcher for `--launch` | — |
 | `packages/cli/src/services/update-preflight.tsx` | branding | user-visible text, commands and URLs say BanyanCode | — |
 | `packages/cli/src/services/updater.ts` | branding | upgrades resolve and install npm banyancode; upstream-only WinGet path removed | — |
 | `packages/cli/test/acp/error.test.ts` | fix | test expectation follows the BanyanCode text and names | — |
@@ -247,6 +250,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/client/src/service-probe.ts` | branding | the default service registration is BanyanCode's; a stock OpenCode registration holds that server's password | — |
 | `packages/client/test/service.test.ts` | branding | pins the default registration path | — |
 | `packages/cli/src/commands/commands.ts` | hook | BanyanCode subcommand specs: codegraph, goal, repository, websearch-free, tools, telemetry, db, doctor, mcp serve/doctor/profiles/install, stats --heatmap | — |
+| `packages/cli/src/commands/commands.ts` | fix | hidden `serve --launch`, see `service-launcher.ts` | — |
 | `packages/cli/src/index.ts` | hook | maps the BanyanCode subcommand handlers and runs first-run init | — |
 | `packages/cli/src/commands/handlers/stats.ts` | hook | v1 `--heatmap` flag | — |
 | `packages/cli/src/commands/handlers/banyancode/**` | hook | BanyanCode CLI subcommands | — |
@@ -369,6 +373,10 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/ai/test/provider/step-outcome.test.ts` | hook | Anthropic fallback, sticky routing and refusal outcome fixtures | — |
 | `packages/client/src/effect/api/api.ts` | hook | regenerated for the optional step outcome | — |
 | `packages/client/src/promise/generated/types.ts` | hook | regenerated for the optional step outcome | — |
+| `packages/client/src/service-timing.ts` | fix | a service that does not answer is replaced after 8 unanswered probes instead of 3: replacing one on a busy computer interrupted every session in it | — |
+| `packages/client/src/effect/service.ts` | fix | reads the probe limit from the timing | — |
+| `packages/client/src/promise/service.ts` | fix | reads the probe limit from the timing | — |
+| `packages/client/test/fixture/service-timing.ts` | fix | keeps 3 probes for the tests | — |
 | `packages/core/src/aisdk.ts` | hook | records the AI SDK `response-metadata.modelId` as the served model | — |
 | `packages/core/src/session/message-updater.ts` | hook | projects the step outcome onto the assistant message; clears the retry of a failed partial step when the continuation step starts or the execution ends | — |
 | `packages/core/src/session/runner/publish-llm-event.ts` | hook | publishes the step outcome on Step.Ended / Step.Failed | — |
