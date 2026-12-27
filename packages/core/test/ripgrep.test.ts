@@ -186,6 +186,32 @@ describe("Ripgrep", () => {
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ),
   )
+
+  it.live("greps lines that are not valid UTF-8 and reports matches as they are found", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* Effect.promise(() =>
+        Promise.all([
+          Bun.write(path.join(tmp.path, "latin1.txt"), Buffer.from("needle caf\xe9\n", "latin1")),
+          Bun.write(path.join(tmp.path, "utf8.txt"), "needle café\n"),
+        ]),
+      )
+      const ripgrep = yield* Ripgrep.Service
+      const observed: string[] = []
+      const matches = yield* ripgrep.grep({
+        cwd: tmp.path,
+        pattern: "needle",
+        limit: 10,
+        onMatch: (match) => Effect.sync(() => void observed.push(match.entry.path)),
+      })
+
+      expect(Object.fromEntries(matches.map((match) => [match.entry.path, match.text]))).toEqual({
+        "latin1.txt": "needle caf\ufffd\n",
+        "utf8.txt": "needle café\n",
+      })
+      expect(observed).toEqual(matches.map((match) => match.entry.path))
+    }),
+  )
 })
 
 describe("RipgrepBinary.verify", () => {

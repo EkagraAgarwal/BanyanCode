@@ -278,6 +278,7 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_disable_websearch` | `false` | Turn off the free DuckDuckGo web search. |
 | `banyancode_board` | `true` | Share presence, file claims and notes with other coding agents in this git repo on this machine. |
 | `banyancode_team` | `true` | Show teammates' recently pushed branches and warn on edits to files they also change. Runs `git fetch` of the existing remote at most every 5 minutes, into private refs that leave your `origin/*` branches alone. |
+| `banyancode_notify` | off | Message your phone when a long run ends or a question waits. See below. |
 | `banyancode_codegraph_watch_enabled` | `true` | Update the code graph as files change. |
 | `banyancode_smart_search` | off | Improve plain-language code search with online models. See below. |
 | `banyancode_fallback_models` | off | Models to continue with when a model hits its usage limit. See below. |
@@ -319,6 +320,27 @@ Add `"read_sections": true` to use the decision model for large files too. When 
 
 Set either model to `false` to use only the other one. When a model does not answer, search uses the local ranking.
 
+### Messages to your phone
+
+Set `banyancode_notify` in your global `banyancode.json` (`~/.config/banyancode/`) to hear about long runs when you are away from the computer:
+
+```json
+{
+  "banyancode_notify": { "url": "https://ntfy.sh/<a name nobody can guess>", "min_seconds": 120 }
+}
+```
+
+You get a message when a run of at least `min_seconds` finishes, fails or stops, and when a permission request or question has waited 30 seconds for an answer. Runs you stop yourself, subagents, and tasks another agent delegated stay quiet. Run `banyancode notify` to send a test message.
+
+| Service | Address |
+|---|---|
+| [ntfy](https://ntfy.sh) app, no account needed | `https://ntfy.sh/<topic>` |
+| Telegram | `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>` |
+| Discord or Slack | The webhook address of the channel |
+| Anything else | A web address that accepts a POST with `title`, `body` and `text` as JSON |
+
+A message has the session title, the project folder's name, and the duration or error. It goes only to the address you set. A project's own config cannot set it, so a cloned repository cannot send your session titles anywhere.
+
 ---
 
 ## Data & Privacy
@@ -334,7 +356,7 @@ To keep paths out of the code graph, list them in `.banyancode/ignore` in the pr
 
 The agent board lives in the repository's git directory (`.git/banyancode-board/`), so every worktree and every process on this machine sees it. It is never sent anywhere.
 
-**Teammates on other machines.** For a team where each person works on their own branch of one GitHub (or any git) remote, BanyanCode reads what the others already pushed: every remote branch with commits in the last 3 days, its last author and age, and the files it changes against the main branch. `banyancode team` prints that list and marks the files you change too (committed, uncommitted or new); it needs no server, so anyone can run it, and so can Claude Code or Codex. Through `banyancode mcp serve` the same view is the `banyan_team` tool, and `banyan_claim` warns about such files. In BanyanCode, an edit to a file a teammate's branch also changes gets a one-time warning (never a block), and the AGENTS view lists the branches. There is no server or account and nothing is uploaded: the only network use is `git fetch` of your existing remote, at most every 5 minutes, without tags. It writes to `refs/banyancode/<remote>/`, never to your `origin/*` branches, so `git push --force-with-lease` keeps protecting commits you have not fetched. Branches where every commit is yours (by git email) and branches already merged, squash merges included, are left out. Turn it off with `"banyancode_team": false`. Limits: it sees only pushed commits, a single-branch or shallow clone sees no other branches, and notes on the board stay on one machine.
+**Teammates on other machines.** For a team where each person works on their own branch of one GitHub (or any git) remote, BanyanCode reads what the others already pushed: every remote branch with commits in the last 3 days, its last author and age, and the files it changes against the main branch. `banyancode team` prints that list and marks the files you change too (committed, uncommitted or new). For those branches it also says which files would conflict if you merged them right now, which git works out in memory without touching your checkout (Git 2.38 or newer). It needs no server, so anyone can run it, and so can Claude Code or Codex. Through `banyancode mcp serve` the same view is the `banyan_team` tool, and `banyan_claim` warns about such files. In BanyanCode, an edit to a file a teammate's branch also changes gets a one-time warning (never a block), and the AGENTS view lists the branches. There is no server or account and nothing is uploaded: the only network use is `git fetch` of your existing remote, at most every 5 minutes, without tags. It writes to `refs/banyancode/<remote>/`, never to your `origin/*` branches, so `git push --force-with-lease` keeps protecting commits you have not fetched. Branches where every commit is yours (by git email) and branches already merged, squash merges included, are left out. Turn it off with `"banyancode_team": false`. Limits: it sees only pushed commits, a single-branch or shallow clone sees no other branches, and notes on the board stay on one machine.
 
 **Telemetry.** Release builds send an anonymous ping on first run and a weekly heartbeat. It carries a random install ID, the version and channel, OS, CPU architecture, install method and whether it runs in CI; no prompts, code, paths, project names or models. Turn it off with `banyancode telemetry off` (writes `"banyancode_telemetry": "off"` to your global `banyancode.json`), or set `BANYANCODE_TELEMETRY=off` or `DO_NOT_TRACK=1`. `banyancode telemetry status` shows the current setting. Agent-efficiency events (`banyancode telemetry agent-report`) are stored locally and never sent.
 

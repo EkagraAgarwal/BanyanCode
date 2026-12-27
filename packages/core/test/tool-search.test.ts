@@ -1,7 +1,8 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -11,7 +12,7 @@ import { Location } from "@opencode/core/location"
 import { FileAccess } from "@opencode/core/file-access"
 import { Permission } from "@opencode/core/permission"
 import { Ripgrep } from "@opencode/core/ripgrep"
-import { AbsolutePath } from "@opencode/core/schema"
+import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { GlobTool } from "@opencode/core/tool/plugin/glob"
 import { GrepTool } from "@opencode/core/tool/plugin/grep"
@@ -38,6 +39,7 @@ const withTools = <A, E, R>(
   directory: string,
   body: (registry: Tool.Interface) => Effect.Effect<A, E, R>,
   assertions?: Permission.AssertInput[],
+  ripgrep?: Ripgrep.Interface,
 ) =>
   Effect.gen(function* () {
     const registry = yield* Tool.Service
@@ -56,6 +58,7 @@ const withTools = <A, E, R>(
               }),
           }),
         ),
+        ...(ripgrep ? [Ripgrep.node.replace(Layer.succeed(Ripgrep.Service, Ripgrep.Service.of(ripgrep)))] : []),
       ]),
     ),
   )
@@ -104,6 +107,54 @@ describe("search tools", () => {
         }),
       )
     }
+  }
+
+  for (const found of [true, false]) {
+    it.effect(`${found ? "keeps what was found" : "fails with nothing found"} when a search times out`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const entry = FileSystem.Entry.make({ path: RelativePath.make("a.txt"), type: "file" })
+        const started = yield* Deferred.make<void>()
+        const hang = (report: Effect.Effect<void> | undefined) =>
+          (found && report ? report : Effect.void).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Effect.never),
+          )
+        const ripgrep = {
+          find: () => Effect.succeed([]),
+          glob: (input: Ripgrep.GlobInput) => hang(input.onEntry?.(entry)),
+          grep: (input: Ripgrep.GrepInput) =>
+            hang(
+              input.onMatch?.(FileSystem.Match.make({ entry, line: 3, offset: 0, text: "needle\n", submatches: [] })),
+            ),
+        }
+        for (const name of ["glob", "grep"] as const) {
+          const result = yield* withTools(
+            tmp.path,
+            (registry) =>
+              Effect.gen(function* () {
+                const fiber = yield* executeTool(registry, call(name, { pattern: "a" })).pipe(
+                  Effect.forkChild({ startImmediately: true }),
+                )
+                yield* Deferred.await(started)
+                yield* Effect.yieldNow
+                yield* TestClock.adjust(FileSystem.DEFAULT_SEARCH_TIMEOUT_MS)
+                return yield* Fiber.join(fiber)
+              }),
+            undefined,
+            ripgrep,
+          )
+          if (!found) {
+            expect(result).toMatchObject({ status: "error" })
+            continue
+          }
+          expect(result).toMatchObject({ status: "completed", metadata: { truncated: true } })
+          const text = result.content?.[0]?.type === "text" ? result.content[0].text : ""
+          expect(text).toContain("a.txt")
+          expect(text).toContain("The search was stopped after 30 seconds")
+        }
+      }),
+    )
   }
 
   it.live("bounds omitted glob and grep limits", () =>

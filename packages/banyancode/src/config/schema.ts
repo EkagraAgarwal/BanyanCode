@@ -200,6 +200,21 @@ const SubagentDefinition = Schema.Struct({
   filePath: Schema.String,
 })
 
+const isWebAddress = (value: string) =>
+  URL.canParse(value) && ["http:", "https:"].includes(new URL(value).protocol)
+
+const NotifyAddress = Schema.String.check(Schema.makeFilter(isWebAddress))
+
+export const Notify = Schema.Union([
+  NotifyAddress,
+  Schema.Struct({
+    url: NotifyAddress,
+    min_seconds: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 86_400 }))),
+  }),
+])
+
+export type Notify = typeof Notify.Type
+
 const infoFields = {
   $schema: Schema.optional(Schema.String),
   banyancode_openai_compatible_endpoints: Schema.optional(Schema.Array(OpenAICompatibleEndpoint)),
@@ -267,6 +282,10 @@ const infoFields = {
   banyancode_tool_result_clear: Schema.optional(ToolResultClear).annotate({
     description:
       "Replace stale tool results with a one-line stub before each model request. The most recent `keep` results (default 8) and at least `keep_chars` characters (default 60000) always survive. Once live tool-result characters exceed `trigger_chars` (default 240000), the cleared boundary moves only when that would free at least `clear_at_least_chars` (default 120000), which limits cache breaks. Results of tools named in `exclude` (default subagent, delegate_local, shared_memory, question), errors and results under 1000 characters are never cleared. Lean-profile agents use keep 4, keep_chars 0, trigger_chars 12000 and clear_at_least_chars 6000. If only `trigger_chars` is set, the other two default to half and a quarter of it, capped at the normal defaults. `batch` is accepted but ignored. Set `enabled: false` to turn it off.",
+  }),
+  banyancode_notify: Schema.optional(Notify).annotate({
+    description:
+      "Where to send a message when a run of at least `min_seconds` (default 120) ends, or a permission request or question stays unanswered for 30 seconds: an ntfy topic, a Telegram, Discord or Slack webhook, or any URL that accepts a JSON POST. Read only from the global config. Unset by default.",
   }),
   banyancode_smart_search: Schema.optional(SmartSearch).annotate({
     description:

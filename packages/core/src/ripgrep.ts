@@ -20,16 +20,21 @@ const ERROR_BYTES = 8 * 1024
 const MAX_SUBMATCHES = 100
 const MAX_LINE_CHARS = 2_000
 
+// ripgrep reports a path or line that is not valid UTF-8, such as Latin-1 text, as base64 bytes instead of text.
+const RawText = Schema.Union([Schema.Struct({ text: Schema.String }), Schema.Struct({ bytes: Schema.String })])
+const textOf = (raw: typeof RawText.Type) =>
+  "text" in raw ? raw.text : Buffer.from(raw.bytes, "base64").toString("utf8")
+
 const RawMatch = Schema.Struct({
   type: Schema.Literal("match"),
   data: Schema.Struct({
-    path: Schema.Struct({ text: Schema.String }),
-    lines: Schema.Struct({ text: Schema.String }),
+    path: RawText,
+    lines: RawText,
     line_number: PositiveInt,
     absolute_offset: NonNegativeInt,
     submatches: Schema.Array(
       Schema.Struct({
-        match: Schema.Struct({ text: Schema.String }),
+        match: RawText,
         start: NonNegativeInt,
         end: NonNegativeInt,
       }),
@@ -37,8 +42,6 @@ const RawMatch = Schema.Struct({
   }),
 })
 const decodeJsonRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
-
-type RawMatchData = (typeof RawMatch.Type)["data"]
 
 export class Error extends Schema.TaggedError<Error>()("Ripgrep.Error", {
   message: Schema.String,
@@ -68,6 +71,8 @@ export interface GlobInput {
   readonly hidden?: boolean
   readonly follow?: boolean
   readonly signal?: AbortSignal
+  /** Receives every result as it is found, so a caller that stops waiting keeps what there is. */
+  readonly onEntry?: (entry: Entry) => Effect.Effect<void>
 }
 
 export interface GrepInput {
@@ -79,6 +84,8 @@ export interface GrepInput {
   readonly caseSensitive?: boolean
   readonly limit: number
   readonly signal?: AbortSignal
+  /** Receives every result as it is found, so a caller that stops waiting keeps what there is. */
+  readonly onMatch?: (match: Match) => Effect.Effect<void>
 }
 
 export interface Interface {
@@ -164,13 +171,14 @@ const layer = Layer.effect(
 
     return Service.of({
       glob: (input) =>
-        run<string>({
+        run<Entry>({
           cwd: input.cwd,
           limit: input.limit,
           signal: input.signal,
           args: [
             "--no-config",
             "--files",
+            "--line-buffered",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
             `--glob=${input.pattern}`,
@@ -179,18 +187,10 @@ const layer = Layer.effect(
             "--glob=!**/.git/**",
             ".",
           ],
-          parse: (line) => Effect.succeed(normalizePath(line)),
-        }).pipe(
-          Effect.map((result) =>
-            result.map((relative) =>
-              Entry.make({
-                path: RelativePath.make(relative),
-                type: "file",
-              }),
-            ),
-          ),
-          Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause))),
-        ),
+          parse: (line) =>
+            Effect.succeed(Entry.make({ path: RelativePath.make(normalizePath(line)), type: "file" })),
+          onItem: input.onEntry,
+        }).pipe(Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause)))),
       find: (input) =>
         run<Entry>({
           cwd: input.cwd,
@@ -218,11 +218,13 @@ const layer = Layer.effect(
           onItem: input.onEntry,
         }).pipe(Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause)))),
       grep: (input) =>
-        run<RawMatchData>({
+        run<Match>({
           ...input,
+          onItem: input.onMatch,
           args: [
             "--no-config",
             "--json",
+            "--line-buffered",
             "--hidden",
             "--no-messages",
             ...(input.literal ? ["--fixed-strings"] : []),
@@ -240,41 +242,31 @@ const layer = Layer.effect(
                 if (!json || typeof json !== "object" || !("type" in json) || json.type !== "match")
                   return Effect.undefined
                 return Schema.decodeUnknownEffect(RawMatch)(json).pipe(
-                  Effect.map((match) => ({
-                    ...match.data,
-                    lines: {
+                  Effect.map((match) => {
+                    const text = textOf(match.data.lines)
+                    return Match.make({
+                      entry: Entry.make({
+                        path: RelativePath.make(normalizePath(textOf(match.data.path))),
+                        type: "file",
+                      }),
+                      line: match.data.line_number,
+                      offset: match.data.absolute_offset,
                       text:
-                        match.data.lines.text.length > MAX_LINE_CHARS
-                          ? Buffer.from(match.data.lines.text.slice(0, MAX_LINE_CHARS), "utf8").toString() + "..."
-                          : match.data.lines.text,
-                    },
-                    path: { text: normalizePath(match.data.path.text) },
-                    submatches: match.data.submatches.slice(0, MAX_SUBMATCHES),
-                  })),
+                        text.length > MAX_LINE_CHARS
+                          ? Buffer.from(text.slice(0, MAX_LINE_CHARS), "utf8").toString() + "..."
+                          : text,
+                      submatches: match.data.submatches.slice(0, MAX_SUBMATCHES).map((submatch) => ({
+                        text: textOf(submatch.match),
+                        start: submatch.start,
+                        end: submatch.end,
+                      })),
+                    })
+                  }),
                   Effect.mapError((cause) => failure("Invalid ripgrep match output", cause)),
                 )
               }),
             ),
-        }).pipe(
-          Effect.map((result) =>
-            result.map((match) =>
-              Match.make({
-                entry: Entry.make({
-                  path: RelativePath.make(match.path.text),
-                  type: "file",
-                }),
-                line: match.line_number,
-                offset: match.absolute_offset,
-                text: match.lines.text,
-                submatches: match.submatches.map((submatch) => ({
-                  text: submatch.match.text,
-                  start: submatch.start,
-                  end: submatch.end,
-                })),
-              }),
-            ),
-          ),
-        ),
+        }),
     })
   }),
 )

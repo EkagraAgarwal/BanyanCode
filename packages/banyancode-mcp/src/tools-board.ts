@@ -172,7 +172,7 @@ export function registerBoardTools(mcp: McpServer, deps: BoardToolsDeps) {
     TeamToolName,
     {
       title: "Teammate branches",
-      description: `What teammates on other machines are changing: recent branches they pushed to the git remote, their author and age, the files each changes against the main branch, and which of those you change too. Fetches the remote at most every few minutes; nothing is sent. Read it when starting work and before a merge. ${Team.UNTRUSTED}`,
+      description: `What teammates on other machines are changing: recent branches they pushed to the git remote, their author and age, the files each changes against the main branch, which of those you change too, and whether merging them now would conflict. Fetches the remote at most every few minutes; nothing is sent. Read it when starting work and before a merge. ${Team.UNTRUSTED}`,
       inputSchema: TeamInput,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
@@ -185,10 +185,15 @@ export function registerBoardTools(mcp: McpServer, deps: BoardToolsDeps) {
         }
       const snapshot = await Team.refresh(location)
       const mine = snapshot === undefined ? undefined : await Team.mine(location, snapshot)
+      const conflicts =
+        snapshot === undefined || mine === undefined
+          ? undefined
+          : await Team.conflicts(location, Team.others(snapshot, location), mine)
       const text = Team.render({
         snapshot,
         ...(location.branch ? { branch: location.branch } : {}),
         ...(mine ? { mine } : {}),
+        ...(conflicts ? { conflicts } : {}),
         untrusted: true,
       })
       return { content: [{ type: "text" as const, text }] }

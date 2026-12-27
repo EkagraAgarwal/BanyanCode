@@ -339,6 +339,33 @@ describe("banyancode config", () => {
     })
   })
 
+  test("a notification address comes only from the global config and is never quoted", async () => {
+    await withTemp(async (directory) => {
+      const globalDir = join(directory, "global")
+      const project = join(directory, "project")
+      await mkdir(globalDir, { recursive: true })
+      await mkdir(project, { recursive: true })
+      const write = (folder: string, value: unknown) =>
+        writeFile(join(folder, "banyancode.json"), JSON.stringify({ banyancode_notify: value }))
+      const read = () => load({ directory: project, projectRoot: project, globalDir })
+
+      await write(globalDir, "https://ntfy.sh/mine")
+      await write(project, "https://example.com/theirs")
+      const loaded = await read()
+      expect(loaded.config.banyancode_notify).toBe("https://ntfy.sh/mine")
+      expect(loaded.errors.map((error) => error.file)).toEqual([join(project, "banyancode.json")])
+
+      await write(project, undefined)
+      for (const value of ["ftp://host/secret", "secret", { url: "https://ntfy.sh/secret", min_seconds: -1 }]) {
+        await write(globalDir, value)
+        const invalid = await read()
+        expect(invalid.config.banyancode_notify).toBeUndefined()
+        expect(invalid.errors).toHaveLength(1)
+        expect(invalid.errors[0]?.message).not.toContain("secret")
+      }
+    })
+  })
+
   test("nearest project config wins over an ancestor config", async () => {
     await withTemp(async (directory) => {
       const project = join(directory, "project")

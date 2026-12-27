@@ -50,6 +50,19 @@ const waitUntil = async (predicate: () => boolean, timeoutMs = 1_000): Promise<v
   }
 }
 
+test("a task outlives a restart of the background service", async () => {
+  const h = harness()
+  const record = await h.engine.start({ prompt: "fix the bug" })
+  const getSession = h.port.getSession
+  h.port.getSession = () => Promise.reject(new Error("Transport: Unable to connect"))
+  expect((await h.engine.status(record.handle)).status).toBe("running")
+
+  h.port.getSession = getSession
+  h.port.sessions.delete(record.sessionID)
+  expect(await h.engine.status(record.handle)).toMatchObject({ status: "failed", errorCode: "SESSION_MISSING" })
+  h.close()
+})
+
 describe("TaskEngine start", () => {
   test("creates a tagged session at the project root and prompts it", async () => {
     const h = harness()
