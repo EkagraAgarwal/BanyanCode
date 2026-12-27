@@ -31,12 +31,17 @@ export const Output = Schema.Array(FileSystem.Entry)
 type EncodedOutput = typeof Output.Encoded
 
 /** Format raw search results into the concise line-oriented output models expect. */
-export const toModelContent = (entries: EncodedOutput, truncated = false) => {
+export const toModelContent = (entries: EncodedOutput, truncated = false, timedOut = false) => {
   const lines = entries.length === 0 ? ["No files found"] : entries.map((item) => item.path)
   if (truncated)
     lines.push(
       "",
       `(Results are truncated: showing first ${entries.length} results. Consider using a more specific path or pattern.)`,
+    )
+  if (timedOut)
+    lines.push(
+      "",
+      `(The search was stopped after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds: these are the files found until then, and there may be more. Use a more specific path or pattern to search the rest.)`,
     )
   return lines.join("\n")
 }
@@ -90,41 +95,48 @@ export const Plugin = {
                 )
               const root = target.absolute
               const limit = input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT
-              const entries = yield* ripgrep
+              const found: FileSystem.Entry[] = []
+              const search = yield* ripgrep
                 .glob({
                   cwd: root,
                   pattern: input.pattern,
                   hidden: input.hidden,
                   limit: limit + 1,
+                  onEntry: (entry) => Effect.sync(() => void found.push(entry)),
                 })
                 .pipe(
+                  Effect.map((entries) => ({ entries, timedOut: false })),
                   Effect.timeoutOrElse({
                     duration: FileSystem.DEFAULT_SEARCH_TIMEOUT_MS,
                     orElse: () =>
-                      Effect.fail(
-                        new ToolFailure({
-                          message: `Search timed out after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds. Consider using a more specific path or pattern.`,
-                        }),
-                      ),
+                      found.length > 0
+                        ? Effect.succeed({ entries: found, timedOut: true })
+                        : Effect.fail(
+                            new ToolFailure({
+                              message: `Search timed out after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds without finding a file. Consider using a more specific path or pattern.`,
+                            }),
+                          ),
                   }),
-                  Effect.map((result) =>
-                    result.map((entry) =>
-                      FileSystem.Entry.make({
-                        ...entry,
-                        path: RelativePath.make(path.relative(location.directory, path.resolve(root, entry.path))),
-                      }),
-                    ),
-                  ),
                 )
-              return { entries: entries.slice(0, limit), truncated: entries.length > limit }
+              return {
+                entries: search.entries.slice(0, limit).map((entry) =>
+                  FileSystem.Entry.make({
+                    ...entry,
+                    path: RelativePath.make(path.relative(location.directory, path.resolve(root, entry.path))),
+                  }),
+                ),
+                truncated: search.entries.length > limit,
+                timedOut: search.timedOut,
+              }
             }).pipe(
               Effect.map((result) => ({
                 output: result.entries,
                 content: toModelContent(
                   result.entries.map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
                   result.truncated,
+                  result.timedOut,
                 ),
-                metadata: { count: result.entries.length, truncated: result.truncated },
+                metadata: { count: result.entries.length, truncated: result.truncated || result.timedOut },
               })),
               Effect.mapError((error) =>
                 error instanceof ToolFailure

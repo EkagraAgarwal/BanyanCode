@@ -41,7 +41,7 @@ export const Output = Schema.Array(FileSystem.Match)
 type EncodedOutput = typeof Output.Encoded
 
 /** Format raw search matches into concise model content. */
-export const toModelContent = (matches: EncodedOutput, truncated = false) => {
+export const toModelContent = (matches: EncodedOutput, truncated = false, timedOut = false) => {
   const lines = matches.length === 0 ? ["No matches found"] : [`Found ${matches.length} matches`]
   let current = ""
   for (const match of matches) {
@@ -56,6 +56,11 @@ export const toModelContent = (matches: EncodedOutput, truncated = false) => {
     lines.push(
       "",
       `(Results are truncated: showing first ${matches.length} results. Consider using a more specific path or pattern.)`,
+    )
+  if (timedOut)
+    lines.push(
+      "",
+      `(The search was stopped after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds: these are the matches found until then, and there may be more. Use a more specific path or pattern to search the rest.)`,
     )
   return lines.join("\n")
 }
@@ -108,7 +113,8 @@ export const Plugin = {
               )
               const cwd = type === "directory" ? root : path.dirname(root)
               const limit = input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT
-              const matches = yield* ripgrep
+              const found: FileSystem.Match[] = []
+              const search = yield* ripgrep
                 .grep({
                   cwd,
                   pattern: input.pattern,
@@ -117,32 +123,35 @@ export const Plugin = {
                   literal: input.literal,
                   caseSensitive: input.caseSensitive,
                   limit: limit + 1,
+                  onMatch: (match) => Effect.sync(() => void found.push(match)),
                 })
                 .pipe(
+                  Effect.map((matches) => ({ matches, timedOut: false })),
                   Effect.timeoutOrElse({
                     duration: FileSystem.DEFAULT_SEARCH_TIMEOUT_MS,
                     orElse: () =>
-                      Effect.fail(
-                        new ToolFailure({
-                          message: `Search timed out after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds. Consider using a more specific path or pattern.`,
-                        }),
-                      ),
-                  }),
-                  Effect.map((result) =>
-                    result.map((match) =>
-                      FileSystem.Match.make({
-                        ...match,
-                        entry: FileSystem.Entry.make({
-                          ...match.entry,
-                          path: RelativePath.make(
-                            path.relative(location.directory, path.resolve(cwd, match.entry.path)),
+                      found.length > 0
+                        ? Effect.succeed({ matches: found, timedOut: true })
+                        : Effect.fail(
+                            new ToolFailure({
+                              message: `Search timed out after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds without finding a match. Consider using a more specific path or pattern.`,
+                            }),
                           ),
-                        }),
-                      }),
-                    ),
-                  ),
+                  }),
                 )
-              return { matches: matches.slice(0, limit), truncated: matches.length > limit }
+              return {
+                matches: search.matches.slice(0, limit).map((match) =>
+                  FileSystem.Match.make({
+                    ...match,
+                    entry: FileSystem.Entry.make({
+                      ...match.entry,
+                      path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, match.entry.path))),
+                    }),
+                  }),
+                ),
+                truncated: search.matches.length > limit,
+                timedOut: search.timedOut,
+              }
             }).pipe(
               Effect.map((result) => ({
                 output: result.matches,
@@ -152,8 +161,12 @@ export const Plugin = {
                     entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
                   })),
                   result.truncated,
+                  result.timedOut,
                 ),
-                metadata: { matches: result.matches.length, truncated: result.truncated },
+                metadata: {
+                  matches: result.matches.length,
+                  truncated: result.truncated || result.timedOut,
+                },
               })),
               Effect.mapError((error) =>
                 error instanceof ToolFailure
