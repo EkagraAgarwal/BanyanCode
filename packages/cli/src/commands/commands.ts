@@ -979,6 +979,9 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         ),
       },
     }),
+    Spec.make("notify", {
+      description: "Send a test message to the address set as banyancode_notify",
+    }),
     Spec.make("doctor", {
       description: "Check the install, background service, config, models and current project, without changing them",
     }),

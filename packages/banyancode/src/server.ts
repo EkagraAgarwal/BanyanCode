@@ -28,6 +28,7 @@ import { register as registerIntel } from "./intel/index.js"
 import { register as registerLook } from "./look/index.js"
 import { register as registerLsp } from "./lsp/index.js"
 import { register as registerMesh } from "./mesh/index.js"
+import { register as registerNotify } from "./notify/index.js"
 import { makeLocalSlotScheduler } from "./mesh/local-slots.js"
 import { Definition, Status } from "./rpc.js"
 import { Storage } from "./storage/index.js"
@@ -242,6 +243,7 @@ export default Plugin.define({
     yield* isolated("documents", registerDocuments(ctx))
     yield* isolated("board", registerBoard(ctx, { config }))
     yield* isolated("agents", registerAgents(ctx, { config }))
+    yield* isolated("notify", registerNotify(ctx, { config }))
     // Observation masking runs on the `context` draft only; stored history keeps
     // every tool result. Independent of the system-prompt hooks, so order is free.
     yield* isolated("context", registerContext(ctx, deps))

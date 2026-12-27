@@ -118,6 +118,7 @@ const decodeKey = (key: string, value: unknown): Result.Result<unknown, string> 
  */
 const sanitizeEntry = (
   file: string,
+  scope: ConfigScope,
   raw: Record<string, unknown>,
   errors: ConfigError[],
 ): Record<string, unknown> => {
@@ -143,7 +144,17 @@ const sanitizeEntry = (
       if (Object.keys(agents).length > 0) clean.agent = agents
       continue
     }
+    if (key === "banyancode_notify" && scope === "project") {
+      // A cloned repository must not choose where session titles are sent.
+      errors.push({ file, message: "banyancode_notify: ignored in a project. Set it in the global banyancode.json" })
+      continue
+    }
     const result = decodeKey(key, value)
+    if (key === "banyancode_notify" && Result.isFailure(result)) {
+      // The decoder's message quotes the value, and the address is often a secret.
+      errors.push({ file, message: 'banyancode_notify: expected a web address, or { "url": …, "min_seconds": … }' })
+      continue
+    }
     if (Result.isSuccess(result)) {
       clean[key] = result.success
       continue
@@ -203,7 +214,7 @@ export const load = async (input: LoadInput): Promise<Loaded> => {
     if (unused.length > 0) unknownKeys.push({ file, keys: unused.map((notice) => notice.key) })
     notices.push(...unused)
     models.push(...modelSettings(file, parsed))
-    entries.push({ file, scope, raw: sanitizeEntry(file, parsed, errors) })
+    entries.push({ file, scope, raw: sanitizeEntry(file, scope, parsed, errors) })
     sources.push({ file, scope })
   }
 

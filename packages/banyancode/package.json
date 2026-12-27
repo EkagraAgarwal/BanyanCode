@@ -18,6 +18,7 @@
     "./config": "./src/config/index.ts",
     "./codegraph/identity": "./src/codegraph/workspace-identity.ts",
     "./codegraph/readiness": "./src/codegraph/codegraph-readiness.ts",
+    "./notify": "./src/notify/push.ts",
     "./look/browser": "./src/look/browser.ts",
     "./storage": "./src/storage/index.ts",
     "./grammar": "./src/grammar.ts",
