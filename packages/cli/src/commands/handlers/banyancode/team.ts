@@ -21,8 +21,17 @@ export default Runtime.handler(
       Team.refresh(where, input.offline ? { scanEvery: 0, fetch: false } : { scanEvery: 0, fetchEvery: 60_000 }),
     )
     const mine = snapshot === undefined ? undefined : yield* Effect.promise(() => Team.mine(where, snapshot))
+    const conflicts =
+      snapshot === undefined || mine === undefined
+        ? undefined
+        : yield* Effect.promise(() => Team.conflicts(where, Team.others(snapshot, where), mine))
     process.stdout.write(
-      Team.render({ snapshot, ...(where.branch ? { branch: where.branch } : {}), ...(mine ? { mine } : {}) }) + EOL,
+      Team.render({
+        snapshot,
+        ...(where.branch ? { branch: where.branch } : {}),
+        ...(mine ? { mine } : {}),
+        ...(conflicts ? { conflicts } : {}),
+      }) + EOL,
     )
   }),
 )
