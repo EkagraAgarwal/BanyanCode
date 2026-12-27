@@ -4,7 +4,10 @@ import { collectFiles } from "./files"
 import { nativeIndexerRunnable, sidecarFileName, verifyNativeIndexer, type CliTarget } from "./native-indexer"
 
 const forbidden = [
-  "@napi-rs/canvas",
+  // The package and its platform binaries. The PDF reader names the package in an error message, which is fine.
+  '"@napi-rs/canvas"',
+  "'@napi-rs/canvas'",
+  "@napi-rs/canvas-",
   "@fontsource/commit-mono",
   "@fontsource/noto-sans",
   "SimulationPng",
