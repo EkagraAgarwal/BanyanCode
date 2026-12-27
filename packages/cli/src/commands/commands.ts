@@ -715,6 +715,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           Flag.atLeast(0),
         ),
         service: Flag.Boolean("service").pipe(Flag.withDefault(false)),
+        launch: Flag.Boolean("launch").pipe(Flag.withDefault(false), Flag.withHidden),
         stdio: Flag.Boolean("stdio").pipe(Flag.withDefault(false)),
       },
     }),

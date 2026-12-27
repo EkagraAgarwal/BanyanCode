@@ -127,6 +127,36 @@ describe("team view", () => {
     rmSync(path.join(me, "notes.md"))
   })
 
+  test("says which teammate branch would conflict with my committed, uncommitted and untracked work", async () => {
+    const where = Board.locate(me)!
+    const snapshot = Team.cached(where)!
+    const others = Team.others(snapshot, where)
+    const predict = async () => {
+      const mine = await Team.mine(where, snapshot)
+      const conflicts = await Team.conflicts(where, others, mine)
+      return { conflicts: Object.fromEntries(conflicts), text: Team.render({ snapshot, mine, conflicts }) }
+    }
+    // me-api committed another value for the line alice-login changed.
+    const committed = await predict()
+    expect(committed.conflicts).toEqual({ "alice-login": ["src/api.ts"] })
+    expect(committed.text).toContain("Merging alice-login into your work now would conflict in src/api.ts.")
+
+    // The same change Bob pushed merges cleanly although both touch the file; a new file of ours in Alice's way does not.
+    writeFileSync(path.join(me, "src", "db.ts"), "export const db = 2\n")
+    writeFileSync(path.join(me, "src", "login.ts"), "my login\n")
+    const before = git(me, ["status", "--porcelain"])
+    const dirty = await predict()
+    expect(dirty.conflicts).toEqual({ "alice-login": ["src/api.ts", "src/login.ts"], "bob-db": [] })
+    expect(dirty.text).toContain("Merging bob-db into your work now would be clean.")
+    expect(git(me, ["status", "--porcelain"])).toBe(before)
+    expect(git(me, ["stash", "list"])).toBe("")
+
+    writeFileSync(path.join(me, "src", "db.ts"), "export const db = 9\n")
+    expect((await predict()).conflicts["bob-db"]).toEqual(["src/db.ts"])
+    git(me, ["checkout", "--quiet", "--", "src/db.ts"])
+    rmSync(path.join(me, "src", "login.ts"))
+  })
+
   test("the overlap line lists files in path order, whatever the branch order", () => {
     const now = Date.UTC(2026, 0, 2)
     const branch = (name: string, file: string, at: number) => ({
