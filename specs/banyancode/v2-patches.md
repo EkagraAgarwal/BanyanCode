@@ -316,6 +316,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/script/native-indexer.ts` | hook | builds and stages the `banyan-indexer` sidecar per target | — |
 | `packages/cli/script/pack.ts` | hook | packs the `banyan-indexer` sidecar into each platform package | — |
 | `packages/cli/script/verify-artifact.ts` | hook | checks the sidecar exists and runs in a built artifact | — |
+| `packages/cli/script/verify-artifact.ts` | fix | looks for the drawing package and its binaries, not for its name in the PDF reader's error message | — |
 | `packages/tui/src/config/keybind.ts` | hook | `agent.mode.toggle`, Tab between build and plan | — |
 | `packages/tui/src/config/v1/keybind.ts` | hook | v1 alias for `agent.mode.toggle` | — |
 | `packages/tui/src/context/local.tsx` | hook | `agent.toggleMode()` behind the Tab binding | — |
