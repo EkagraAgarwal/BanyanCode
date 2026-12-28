@@ -7,6 +7,7 @@
 //! * [`events`]: the reconnecting server event stream.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`demo`]: a scripted session that needs no server and no model.
+//! * [`stress`]: made-up sessions of any size, for timings and tests.
 
 pub mod api;
 pub mod demo;
@@ -16,6 +17,7 @@ pub mod model;
 pub mod pty;
 pub mod runtime;
 pub mod store;
+pub mod stress;
 
 pub use api::{Api, ApiError};
 pub use discovery::Endpoint;
