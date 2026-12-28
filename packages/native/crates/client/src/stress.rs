@@ -359,7 +359,7 @@ fn tool(rng: &mut Rng, files: usize) -> (&'static str, Value, String, Value) {
         }
         6 | 7 => {
             let diff = diff(rng, &path);
-            let input = json!({ "path": path, "oldText": code(rng, 2), "newText": code(rng, 4) });
+            let input = json!({ "newText": code(rng, 4), "oldText": code(rng, 2), "path": path });
             let metadata = json!({
                 "path": path, "diff": diff.patch, "additions": diff.additions, "deletions": diff.deletions,
             });
