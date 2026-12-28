@@ -5,3 +5,4 @@ use super::Feature;
 pub const FEATURES: &[Feature] = &[
     super::radar::FEATURE,
 ];
+pub const FEATURES: &[Feature] = &[super::pulse::FEATURE];

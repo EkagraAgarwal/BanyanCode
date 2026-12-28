@@ -9,6 +9,7 @@
 
 mod acts;
 mod radar;
+mod pulse;
 mod registry;
 
 use std::collections::{BTreeMap, HashSet};
