@@ -92,21 +92,47 @@ struct Tip {
     radius: f32,
 }
 
-/// What a limb's cubes depend on.
+/// What a limb's cubes depend on. Its state only colours them, but a finished limb also grows a prop.
 #[derive(PartialEq)]
 struct Origin {
     id: String,
     parent: Option<usize>,
     born: f32,
-    ended: Option<f32>,
-    state: Growth,
+    propped: Option<f32>,
 }
 
-/// What the grid was built from: every limb and every tool call.
-#[derive(Default, PartialEq)]
-struct Source {
+impl Origin {
+    fn of(limb: &Limb) -> Self {
+        Self { id: limb.id.clone(), parent: limb.parent, born: limb.born, propped: propped(limb) }
+    }
+
+    fn matches(&self, limb: &Limb) -> bool {
+        self.id == limb.id && self.parent == limb.parent && self.born == limb.born && self.propped == propped(limb)
+    }
+}
+
+/// When the limb dropped its aerial root, if it did.
+fn propped(limb: &Limb) -> Option<f32> {
+    limb.ended.filter(|_| limb.depth == 1 && limb.state == Growth::Done)
+}
+
+/// Whether two tool calls make the same cube. A call that just ended looks no different.
+fn same_call(a: &Leaf, b: &Leaf) -> bool {
+    a.key == b.key
+        && (a.limb, a.twig, a.along, a.offset, a.role, a.born) == (b.limb, b.twig, b.along, b.offset, b.role, b.born)
+}
+
+/// The grid as it was with the last tool call on it and no island yet, and the way back from there. A new
+/// call then only adds its own cube, because where a call goes depends on nothing that came after it.
+#[derive(Default)]
+struct Stage {
     limbs: Vec<Origin>,
     calls: Vec<Leaf>,
+    /// Every cube. The index follows from their places.
+    cubes: Vec<Cube>,
+    /// For each call the slot it took and the foliage it replaced. None when it found no place.
+    steps: Vec<Option<(u32, Option<Cube>)>>,
+    tips: Vec<Vec<Tip>>,
 }
 
 const fn cell(x: i32, y: i32, z: i32) -> usize {
@@ -156,7 +182,7 @@ pub struct Voxels {
     occ: Vec<u8>,
     facets_buf: Vec<Facet>,
     sizes: Vec<f32>,
-    built: Source,
+    built: Stage,
     order: (i8, i8, i8),
     rebuild_at: Option<f32>,
     ripple_span: f32,
@@ -171,7 +197,7 @@ impl Default for Voxels {
             occ: Vec::new(),
             facets_buf: Vec::new(),
             sizes: Vec::new(),
-            built: Source::default(),
+            built: Stage::default(),
             order: (0, 0, 0),
             rebuild_at: None,
             ripple_span: 0.0,
@@ -193,15 +219,14 @@ impl Voxels {
     }
 
     fn matches(&self, tree: &Tree) -> bool {
-        self.built.calls == tree.leaves
-            && self.built.limbs.len() == tree.limbs.len()
-            && self.built.limbs.iter().zip(&tree.limbs).all(|(known, limb)| {
-                known.id == limb.id
-                    && known.parent == limb.parent
-                    && known.born == limb.born
-                    && known.ended == limb.ended
-                    && known.state == limb.state
-            })
+        self.same_limbs(tree)
+            && self.built.calls.len() == tree.leaves.len()
+            && self.built.calls.iter().zip(&tree.leaves).all(|(known, leaf)| same_call(known, leaf))
+    }
+
+    fn same_limbs(&self, tree: &Tree) -> bool {
+        self.built.limbs.len() == tree.limbs.len()
+            && self.built.limbs.iter().zip(&tree.limbs).all(|(known, limb)| known.matches(limb))
     }
 }
 
@@ -210,16 +235,13 @@ impl Voxels {
         // New cubes come out unsorted; forget the last painter signs so the
         // next facets() call sorts them even at the same angles.
         self.order = (0, 0, 0);
-        self.all.clear();
+        let same_limbs = self.same_limbs(tree);
+        let mut built = std::mem::take(&mut self.built);
+        self.load(if same_limbs { &built.cubes } else { &[] });
         self.cubes.clear();
         self.ripple_span = 0.0;
-        if self.index.len() != GRID {
-            self.index.resize(GRID, -1);
-        } else {
-            self.index.fill(-1);
-        }
         if tree.limbs.is_empty() {
-            self.built = source(tree);
+            self.built = Stage { calls: tree.leaves.clone(), ..Stage::default() };
             return;
         }
         if self.rebuild_at.is_none() {
@@ -227,16 +249,54 @@ impl Voxels {
             // caller restarts it with rebuild() (e.g. toggling the style on).
             self.rebuild_at = Some(clean(tree.opened, 0.0));
         }
-        self.wood(tree);
-        self.roots(tree);
-        let tips = self.clumps(tree);
-        self.calls(tree, &tips);
+        if !same_limbs {
+            self.wood(tree);
+            self.roots(tree);
+            built = Stage { limbs: tree.limbs.iter().map(Origin::of).collect(), ..Stage::default() };
+            built.tips = self.clumps(tree);
+        }
+        self.calls(tree, &mut built);
         self.island(tree);
-        self.repair_calls(tree, &tips);
-        self.finish(tree);
+        self.repair_calls(tree, &built.tips);
+        self.finish();
+        self.built = built;
     }
 
-    fn finish(&mut self, tree: &Tree) {
+    /// Replaces the whole grid with `cubes`, each in its own cell.
+    fn load(&mut self, cubes: &[Cube]) {
+        if self.index.len() != GRID {
+            self.index.resize(GRID, -1);
+        }
+        for cube in &self.all {
+            self.index[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = -1;
+        }
+        self.all.clear();
+        self.all.extend_from_slice(cubes);
+        for (slot, cube) in cubes.iter().enumerate() {
+            self.index[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = slot as i32;
+        }
+    }
+
+    /// Takes back every call from the first one that changed, then places the rest.
+    fn calls(&mut self, tree: &Tree, built: &mut Stage) {
+        let kept = built.calls.iter().zip(&tree.leaves).take_while(|(known, leaf)| same_call(known, leaf)).count();
+        while built.steps.len() > kept {
+            let Some((slot, before)) = built.steps.pop().flatten() else { continue };
+            if let Some(foliage) = before {
+                self.all[slot as usize] = foliage;
+            } else if let Some(call) = self.all.pop() {
+                self.index[cell(call.x as i32, call.y as i32, call.z as i32)] = -1;
+            }
+        }
+        for (index, leaf) in tree.leaves.iter().enumerate().skip(kept) {
+            built.steps.push(self.try_place(tree, &built.tips, leaf, index));
+        }
+        built.calls.truncate(kept);
+        built.calls.extend_from_slice(&tree.leaves[kept..]);
+        built.cubes.clone_from(&self.all);
+    }
+
+    fn finish(&mut self) {
         self.cubes.clear();
         self.ripple_span = 0.0;
         for cube in &self.all {
@@ -248,7 +308,6 @@ impl Voxels {
                 self.cubes.push(*cube);
             }
         }
-        self.built = source(tree);
     }
 
     fn exposed(&self, cube: Cube) -> bool {
@@ -514,12 +573,6 @@ fn random_dir(rng: &mut Rng) -> V3 {
 }
 
 impl Voxels {
-    fn calls(&mut self, tree: &Tree, tips: &[Vec<Tip>]) {
-        for (index, leaf) in tree.leaves.iter().enumerate() {
-            self.try_place(tree, tips, leaf, index);
-        }
-    }
-
     fn tip_for<'a>(tree: &Tree, tips: &'a [Vec<Tip>], leaf: &Leaf) -> Option<&'a Tip> {
         let mine = tips.get(leaf.limb)?;
         let limb = tree.limbs.get(leaf.limb)?;
@@ -532,24 +585,19 @@ impl Voxels {
         })
     }
 
-    fn try_place(&mut self, tree: &Tree, tips: &[Vec<Tip>], leaf: &Leaf, index: usize) -> bool {
-        let Some(tip) = Self::tip_for(tree, tips, leaf).map(|tip| (tip.centre, tip.radius)) else {
-            return false;
-        };
+    /// Puts a call's cube on the grid. Returns the slot it took and the foliage it replaced.
+    fn try_place(&mut self, tree: &Tree, tips: &[Vec<Tip>], leaf: &Leaf, index: usize) -> Option<(u32, Option<Cube>)> {
+        let tip = Self::tip_for(tree, tips, leaf).map(|tip| (tip.centre, tip.radius))?;
         let mut rng = Rng::from_text(&leaf.key);
         for _ in 0..24 {
             let dir = random_dir(&mut rng);
             if let Some((x, y, z)) = self.ray_candidate(tip.0, tip.1, dir) {
-                self.place_call(x, y, z, leaf, index);
-                return true;
+                return Some(self.place_call(x, y, z, leaf, index));
             }
         }
         let dir = random_dir(&mut rng);
-        if let Some((x, y, z)) = self.fallback_cell(tip.0, tip.1, dir) {
-            self.place_call(x, y, z, leaf, index);
-            return true;
-        }
-        false
+        let (x, y, z) = self.fallback_cell(tip.0, tip.1, dir)?;
+        Some(self.place_call(x, y, z, leaf, index))
     }
 
     fn exposed_cube(&self, cube: Cube) -> bool {
@@ -586,7 +634,7 @@ impl Voxels {
                 }
                 let Some(removed) = self.take_cube(x, y, z) else { continue };
                 let placed = match tree.leaves.get(cube.leaf as usize) {
-                    Some(leaf) => self.try_place(tree, tips, leaf, cube.leaf as usize),
+                    Some(leaf) => self.try_place(tree, tips, leaf, cube.leaf as usize).is_some(),
                     None => false,
                 };
                 if !placed {
@@ -614,7 +662,10 @@ impl Voxels {
         Some(cube)
     }
 
-    fn place_call(&mut self, x: i32, y: i32, z: i32, leaf: &Leaf, index: usize) {
+    fn place_call(&mut self, x: i32, y: i32, z: i32, leaf: &Leaf, index: usize) -> (u32, Option<Cube>) {
+        let slot = self.index[cell(x, y, z)];
+        let before = usize::try_from(slot).ok().map(|slot| self.all[slot]);
+        let slot = u32::try_from(slot).unwrap_or(self.all.len() as u32);
         self.set_cube(Cube {
             x: x as u8,
             y: y as u8,
@@ -630,6 +681,7 @@ impl Voxels {
             tip: false,
             prio: 3,
         });
+        (slot, before)
     }
 
     /// First free cell just past the surface on this ray with a free axis
@@ -740,17 +792,6 @@ pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f3
     camera.zoom.snap((before * factor).clamp(least, most));
     let grown = camera.zoom.value / before.max(0.001);
     pan(camera, (at - camera.viewport * 0.5) * (1.0 - grown));
-}
-
-fn source(tree: &Tree) -> Source {
-    let limb = |limb: &Limb| Origin {
-        id: limb.id.clone(),
-        parent: limb.parent,
-        born: limb.born,
-        ended: limb.ended,
-        state: limb.state,
-    };
-    Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
 }
 
 impl Voxels {

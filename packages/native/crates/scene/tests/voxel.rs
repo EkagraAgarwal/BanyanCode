@@ -1,4 +1,5 @@
 use banyan_scene::camera::Camera;
+use banyan_scene::math::Rng;
 use banyan_scene::tree::{Growth, LeafInput, LimbInput, Role, Tree, Voxels};
 use banyan_scene::{v2, v3};
 
@@ -125,6 +126,65 @@ fn old_limbs_keep_their_place_when_a_limb_is_added() {
     let last = *last;
     let hit = voxels.hit(centroid(last.corners)).expect("last facet centroid must hit");
     assert_eq!(corner_bits(hit), corner_bits(&last));
+}
+
+#[test]
+fn a_grid_that_followed_every_change_matches_a_fresh_one() {
+    for seed in 0..5 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |limit: usize| (rng.next_u64() % limit as u64) as usize;
+        let (mut known, mut calls) = (limbs(3, Growth::Growing), leaves(40, 3));
+        let mut tree = Tree::new(0.0);
+        let mut voxels = Voxels::default();
+        let mut next = calls.len();
+        for step in 0..40 {
+            match pick(8) {
+                0 if known.len() < 14 => {
+                    let mut fresh = limbs(known.len() + 1, Growth::Growing).pop().expect("a limb");
+                    fresh.parent = Some(pick(known.len()));
+                    fresh.born = step as f32;
+                    known.push(fresh);
+                }
+                1 => {
+                    let limb = pick(known.len());
+                    known[limb].state = [Growth::Done, Growth::Failed, Growth::Waiting, Growth::Growing][pick(4)];
+                    known[limb].ended = (pick(2) == 0).then_some(step as f32);
+                }
+                2 if !calls.is_empty() => {
+                    let call = pick(calls.len());
+                    calls[call].failed ^= true;
+                }
+                3 if !calls.is_empty() => {
+                    let call = pick(calls.len());
+                    calls[call].live ^= true;
+                }
+                4 => calls.truncate(calls.len() - pick(5).min(calls.len())),
+                5 => drop(calls.drain(..pick(3).min(calls.len()))),
+                _ => {
+                    for _ in 0..=pick(6) {
+                        let mut fresh = leaves(1, 1).remove(0);
+                        // One in thirteen names a limb that is not there.
+                        fresh.limb = pick(known.len() * 13 / 12 + 1);
+                        fresh.key = format!("call_{next}");
+                        fresh.born = step as f32;
+                        next += 1;
+                        calls.push(fresh);
+                    }
+                }
+            }
+            tree.sync(&known, &calls);
+            let view = camera(pick(7) as f32, 0.2);
+            let mut fresh = Voxels::default();
+            for (now, motion) in [(step as f32 + 0.3, true), (90.0, false)] {
+                let faces = |voxels: &mut Voxels| -> Vec<_> {
+                    let frame = voxels.facets(&tree, now, &view, motion);
+                    frame.facets.iter().map(|face| (corner_bits(face), face.tone, face.limb, face.leaf)).collect()
+                };
+                assert!(faces(&mut voxels) == faces(&mut fresh), "seed {seed} step {step} motion {motion}");
+            }
+            assert_eq!(voxels.extent(), fresh.extent());
+        }
+    }
 }
 
 #[test]
