@@ -15,6 +15,7 @@ pub mod api;
 pub mod demo;
 pub mod discovery;
 pub mod events;
+pub mod find;
 pub mod index;
 pub mod link;
 pub mod model;

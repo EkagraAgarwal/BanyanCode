@@ -1,5 +1,6 @@
 //! The chat beside the stage: transcript, asks and composer for the shown session.
 
+pub mod above;
 mod asks;
 mod composer;
 mod parts;
@@ -311,6 +312,7 @@ impl Render for Chat {
             .size_full()
             .min_h_0()
             .children(header)
+            .children(above::shown(cx))
             .child(transcript)
             .children(bars)
             .children(crate::views::find::left_off::bar(parts::clock, cx))

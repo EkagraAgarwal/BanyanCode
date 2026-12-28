@@ -36,7 +36,7 @@ mod jump;
 //
 // goto
 //
-// find
+mod find;
 //
 // steps
 //
@@ -79,7 +79,7 @@ pub const FEATURES: &[Feature] = &[
     //
     // goto
     //
-    // find
+    find::FEATURE,
     //
     // steps
     //
