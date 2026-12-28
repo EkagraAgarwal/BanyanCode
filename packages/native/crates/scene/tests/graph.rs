@@ -559,3 +559,70 @@ fn dump_svg_snapshot() {
     assert!(std::fs::metadata(&path).expect("svg metadata").len() > 0);
     println!("svg written to {}", path.display());
 }
+
+fn random_repo(rng: &mut Rng, count: usize) -> (Vec<FileInput>, Vec<EdgeInput>) {
+    let mut pick = |limit: usize| (rng.next_u64() % limit.max(1) as u64) as usize;
+    let files = (0..count)
+        .map(|ix| {
+            let folder = ["", "src/", "src/core/", "src/core/io/", "lib/", "lib/ui/parts/", "a/b/c/d/e/"][pick(7)];
+            file(&format!("{folder}f{ix}.rs"), pick(50) as u32)
+        })
+        .collect();
+    let edges = (0..count * 4).map(|_| edge(pick(count) as u32, pick(count) as u32, pick(4) as f32)).collect();
+    (files, edges)
+}
+
+#[test]
+fn detail_and_hit_match_a_plain_search_of_everything() {
+    for seed in 0..12 {
+        let mut rng = Rng::new(seed);
+        let (files, edges) = random_repo(&mut rng, 40 + seed as usize * 60);
+        let graph = Graph::layout(files, edges, 2);
+        let (low, high) = graph.bounds();
+        let busier = |a: &u32, b: &u32| {
+            let key = |ix: u32| {
+                let node = &graph.nodes[ix as usize];
+                (node.degree_in + node.degree_out, node.radius)
+            };
+            key(*b).partial_cmp(&key(*a)).expect("no NaN").then(a.cmp(b))
+        };
+        for _ in 0..30 {
+            let mut corner = || v2(rng.range(low.x - 1.0, high.x + 1.0), rng.range(low.y - 1.0, high.y + 1.0));
+            let (a, b) = (corner(), corner());
+            let budget = 1 + (rng.unit() * 900.0) as usize;
+            let detail = graph.detail(a, b, 900.0, budget);
+            let mut shown: Vec<u32> = (0..graph.nodes.len() as u32)
+                .filter(|ix| {
+                    let node = &graph.nodes[*ix as usize];
+                    let inside = |at: f32, a: f32, b: f32| at >= a.min(b) - node.radius && at <= a.max(b) + node.radius;
+                    inside(node.at.x, a.x, b.x) && inside(node.at.y, a.y, b.y)
+                })
+                .collect();
+            shown.sort_by(busier);
+            shown.truncate((budget / 2).max(1));
+            assert_eq!(detail.nodes, shown, "seed {seed}");
+            let mut inner: Vec<u32> = (0..graph.edges.len() as u32)
+                .filter(|ix| {
+                    let edge = graph.edges[*ix as usize];
+                    shown.contains(&edge.from) && shown.contains(&edge.to)
+                })
+                .collect();
+            inner.sort_by(|a, b| {
+                graph.edges[*b as usize].weight.total_cmp(&graph.edges[*a as usize].weight).then(a.cmp(b))
+            });
+            assert!(inner.starts_with(&detail.edges), "seed {seed}: the heaviest edges come first");
+            assert!(total(&detail) <= budget);
+            assert!(detail.edges.len() == inner.len() || total(&detail) == budget, "seed {seed}: room was left");
+
+            let reach = rng.range(0.0, 3.0);
+            let away = |ix: &u32| {
+                let at = graph.nodes[*ix as usize].at;
+                (at.x - a.x) * (at.x - a.x) + (at.y - a.y) * (at.y - a.y)
+            };
+            let nearest = (0..graph.nodes.len() as u32)
+                .filter(|ix| away(ix) <= reach * reach)
+                .min_by(|a, b| away(a).total_cmp(&away(b)).then(a.cmp(b)));
+            assert_eq!(graph.hit(a, reach), nearest, "seed {seed} at {a:?} within {reach}");
+        }
+    }
+}

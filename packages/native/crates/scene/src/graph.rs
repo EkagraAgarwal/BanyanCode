@@ -73,18 +73,78 @@ pub struct Graph {
     pub clusters: Vec<Cluster>,
     pub edges: Vec<Edge>,
     adj: Vec<Vec<(u32, bool)>>,
-    out_adj: Vec<Vec<u32>>,
+    /// The first edge that starts at each file.
+    edge_start: Vec<u32>,
     in_adj: Vec<Vec<u32>>,
     path_map: HashMap<String, u32>,
     path_map_lower: HashMap<String, u32>,
     lower_paths: Vec<String>,
-    grid: HashMap<(i32, i32), Vec<u32>>,
+    grid: FlatGrid,
     grid_cell: f32,
     edge_order: Vec<u32>,
+    /// Where each edge stands in `edge_order`.
+    edge_rank: Vec<u32>,
+    /// Every file, the busiest first, and where each one stands in that order.
+    node_order: Vec<u32>,
+    node_rank: Vec<u32>,
     cluster_order: Vec<u32>,
     median_radius: f32,
     max_radius: f32,
     box_bounds: (V3, V3),
+}
+
+/// Items by cell, sorted, so the cells of a view can be walked without asking for the empty ones.
+#[derive(Clone, Debug, PartialEq)]
+struct FlatGrid {
+    /// Cells that hold something and where their items start in `items`.
+    cells: Vec<((i32, i32), u32)>,
+    items: Vec<u32>,
+}
+
+impl FlatGrid {
+    fn new(keys: impl Iterator<Item = (i32, i32)>) -> Self {
+        let mut placed: Vec<((i32, i32), u32)> = keys.zip(0u32..).collect();
+        placed.sort_unstable();
+        let mut cells: Vec<((i32, i32), u32)> = Vec::new();
+        for (start, (key, _)) in placed.iter().enumerate() {
+            if cells.last().is_none_or(|(known, _)| known != key) {
+                cells.push((*key, start as u32));
+            }
+        }
+        Self { cells, items: placed.into_iter().map(|(_, item)| item).collect() }
+    }
+
+    /// The items of every cell from `low` to `high`, both included, a cell at a time.
+    fn within(&self, low: (i32, i32), high: (i32, i32)) -> impl Iterator<Item = &[u32]> {
+        let after = |key: (i32, i32)| self.cells.partition_point(|(known, _)| *known < key);
+        let mut ix = after(low);
+        std::iter::from_fn(move || {
+            loop {
+                let ((x, y), start) = *self.cells.get(ix)?;
+                if x > high.0 || low.1 > high.1 {
+                    return None;
+                }
+                if y < low.1 {
+                    ix = after((x, low.1));
+                } else if y > high.1 {
+                    ix = after((x + 1, low.1));
+                } else {
+                    ix += 1;
+                    let end = self.cells.get(ix).map_or(self.items.len(), |(_, end)| *end as usize);
+                    return Some(&self.items[start as usize..end]);
+                }
+            }
+        })
+    }
+}
+
+/// The place of every item of an order.
+fn rank_of(order: &[u32]) -> Vec<u32> {
+    let mut rank = vec![0; order.len()];
+    for (place, ix) in order.iter().enumerate() {
+        rank[*ix as usize] = place as u32;
+    }
+    rank
 }
 
 const GOLDEN: f32 = 2.3999632;
@@ -1245,14 +1305,10 @@ impl Graph {
             let spacing = if spacing.is_finite() && spacing > 0.0 { spacing } else { 0.5 };
             (spacing * 1.5).clamp(0.34, 2.0)
         };
-        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        if n > 0 {
-            grid.reserve(n * 2);
-        }
-        for (ix, node) in nodes.iter().enumerate() {
-            let key = (cell_of(node.at.x, grid_cell), cell_of(node.at.y, grid_cell));
-            grid.entry(key).or_default().push(ix as u32);
-        }
+        let grid =
+            FlatGrid::new(nodes.iter().map(|node| (cell_of(node.at.x, grid_cell), cell_of(node.at.y, grid_cell))));
+        let edge_start =
+            degree_out.iter().scan(0, |next, count| Some(std::mem::replace(next, *next + count))).collect();
         let mut edge_order: Vec<u32> = (0..graph_edges.len() as u32).collect();
         edge_order.sort_by(|a, b| {
             let (ea, eb) = (&graph_edges[*a as usize], &graph_edges[*b as usize]);
@@ -1260,6 +1316,14 @@ impl Graph {
                 .partial_cmp(&ea.weight)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| (ea.from, ea.to).cmp(&(eb.from, eb.to)))
+                .then_with(|| a.cmp(b))
+        });
+        let mut node_order: Vec<u32> = (0..n as u32).collect();
+        node_order.sort_unstable_by(|a, b| {
+            let (na, nb) = (&nodes[*a as usize], &nodes[*b as usize]);
+            (nb.degree_in + nb.degree_out)
+                .cmp(&(na.degree_in + na.degree_out))
+                .then_with(|| nb.radius.partial_cmp(&na.radius).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| a.cmp(b))
         });
         let mut cluster_order: Vec<u32> = (0..cluster_count as u32).collect();
@@ -1284,14 +1348,17 @@ impl Graph {
             clusters,
             edges: graph_edges,
             adj,
-            out_adj,
+            edge_start,
             in_adj,
             path_map,
             path_map_lower,
             lower_paths,
             grid,
             grid_cell,
+            edge_rank: rank_of(&edge_order),
             edge_order,
+            node_rank: rank_of(&node_order),
+            node_order,
             cluster_order,
             median_radius,
             max_radius,
@@ -1440,25 +1507,9 @@ impl Graph {
                 *best = Some((dist2, ix));
             }
         };
-        if reach.is_finite() {
-            let (x0, x1) = (cell_of(at.x - reach, self.grid_cell), cell_of(at.x + reach, self.grid_cell));
-            let (y0, y1) = (cell_of(at.y - reach, self.grid_cell), cell_of(at.y + reach, self.grid_cell));
-            let cells = (x1 as i64 - x0 as i64 + 1) * (y1 as i64 - y0 as i64 + 1);
-            if cells <= 262_144 {
-                for cx in x0..=x1 {
-                    for cy in y0..=y1 {
-                        if let Some(members) = self.grid.get(&(cx, cy)) {
-                            for ix in members.iter() {
-                                consider(*ix, &mut best);
-                            }
-                        }
-                    }
-                }
-                return best.map(|entry| entry.1);
-            }
-        }
-        for members in self.grid.values() {
-            for ix in members.iter() {
+        let cell = |x: f32, y: f32| (cell_of(x, self.grid_cell), cell_of(y, self.grid_cell));
+        for members in self.grid.within(cell(at.x - reach, at.y - reach), cell(at.x + reach, at.y + reach)) {
+            for ix in members {
                 consider(*ix, &mut best);
             }
         }
@@ -1514,63 +1565,25 @@ impl Graph {
         let screen_w = (((high.x - low.x) as f64) * f64::from(ppu)).clamp(0.0, 200_000.0);
         let screen_h = (((high.y - low.y) as f64) * f64::from(ppu)).clamp(0.0, 200_000.0);
         let expand = self.max_radius;
-        let (x0, x1) = (cell_of(low.x - expand, self.grid_cell), cell_of(high.x + expand, self.grid_cell));
-        let (y0, y1) = (cell_of(low.y - expand, self.grid_cell), cell_of(high.y + expand, self.grid_cell));
-        let cells = (x1 as i64 - x0 as i64 + 1) * (y1 as i64 - y0 as i64 + 1);
-        // Hashing every cell in a whole-graph view costs more than walking
-        // the occupied buckets, so pick whichever side is smaller.
-        let use_lookups = cells <= 262_144 && cells as usize <= self.grid.len() / 2;
-        let in_view_count = if use_lookups {
-            let mut count = 0usize;
-            for cx in x0..=x1 {
-                for cy in y0..=y1 {
-                    if let Some(members) = self.grid.get(&(cx, cy)) {
-                        count += members.len();
-                    }
-                }
-            }
-            count
-        } else {
-            self.grid
-                .iter()
-                .filter(|((cx, cy), _)| *cx >= x0 && *cx <= x1 && *cy >= y0 && *cy <= y1)
-                .map(|(_, members)| members.len())
-                .sum()
-        };
+        let cell = |x: f32, y: f32| (cell_of(x, self.grid_cell), cell_of(y, self.grid_cell));
+        let (first, last) = (cell(low.x - expand, low.y - expand), cell(high.x + expand, high.y + expand));
+        let in_view_count: usize = self.grid.within(first, last).map(<[u32]>::len).sum();
         let diameter_px = 2.0 * f64::from(self.median_radius) * f64::from(ppu);
         let spacing_px =
             if in_view_count == 0 { f64::INFINITY } else { (screen_w * screen_h / in_view_count as f64).sqrt() };
         let zoomed_out = in_view_count > 0 && !self.clusters.is_empty() && (diameter_px < 6.0 || spacing_px < 12.0);
+        // Places in `node_order`, so picking the busiest compares plain numbers.
         let mut candidates: Vec<u32> = Vec::new();
         if !zoomed_out {
-            let consider = |ix: u32, out: &mut Vec<u32>| {
-                let node = &self.nodes[ix as usize];
-                if node.at.x >= low.x - node.radius
+            let shows = |ix: &u32| {
+                let node = &self.nodes[*ix as usize];
+                node.at.x >= low.x - node.radius
                     && node.at.x <= high.x + node.radius
                     && node.at.y >= low.y - node.radius
                     && node.at.y <= high.y + node.radius
-                {
-                    out.push(ix);
-                }
             };
-            if use_lookups {
-                for cx in x0..=x1 {
-                    for cy in y0..=y1 {
-                        if let Some(members) = self.grid.get(&(cx, cy)) {
-                            for ix in members.iter() {
-                                consider(*ix, &mut candidates);
-                            }
-                        }
-                    }
-                }
-            } else {
-                for ((cx, cy), members) in self.grid.iter() {
-                    if *cx >= x0 && *cx <= x1 && *cy >= y0 && *cy <= y1 {
-                        for ix in members.iter() {
-                            consider(*ix, &mut candidates);
-                        }
-                    }
-                }
+            for members in self.grid.within(first, last) {
+                candidates.extend(members.iter().filter(|ix| shows(ix)).map(|ix| self.node_rank[*ix as usize]));
             }
         }
         let cell_px = 14.0f64.max((screen_w / 320.0).ceil()).max((screen_h / 320.0).ceil());
@@ -1621,27 +1634,31 @@ impl Graph {
         }
         let node_cap = (budget / 2).max(1);
         if candidates.len() > node_cap {
-            candidates.select_nth_unstable_by(node_cap - 1, |a, b| self.importance_cmp(*a, *b));
+            candidates.select_nth_unstable(node_cap - 1);
             candidates.truncate(node_cap);
         }
-        candidates.sort_by(|a, b| self.importance_cmp(*a, *b));
-        let selected = candidates;
+        candidates.sort_unstable();
+        let selected: Vec<u32> = candidates.into_iter().map(|rank| self.node_order[rank as usize]).collect();
         let mut selected_set = vec![false; self.nodes.len()];
         for ix in selected.iter() {
             selected_set[*ix as usize] = true;
         }
         let remaining = budget.saturating_sub(selected.len());
         let edge_cap_initial = remaining * 2 / 3;
-        let mut edges: Vec<u32> = Vec::new();
-        let mut scan = 0usize;
-        while scan < self.edge_order.len() && edges.len() < edge_cap_initial {
-            let eix = self.edge_order[scan];
-            scan += 1;
-            let edge = &self.edges[eix as usize];
-            if selected_set[edge.from as usize] && selected_set[edge.to as usize] {
-                edges.push(eix);
+        // Edges are sorted by where they start, so the ones between selected files are found from those files.
+        let mut inner: Vec<u32> = Vec::new();
+        for ix in selected.iter() {
+            let first = self.edge_start[*ix as usize] as usize;
+            let count = self.nodes[*ix as usize].degree_out as usize;
+            for (edge, rank) in self.edges[first..first + count].iter().zip(&self.edge_rank[first..]) {
+                if selected_set[edge.to as usize] {
+                    inner.push(*rank);
+                }
             }
         }
+        inner.sort_unstable();
+        let mut inner = inner.into_iter().map(|rank| self.edge_order[rank as usize]);
+        let mut edges: Vec<u32> = inner.by_ref().take(edge_cap_initial).collect();
         // Labels share what is left after nodes and the first edges: the
         // busiest files get labelled first, then cluster names, then the
         // remaining files. Phasing it this way keeps either kind of label
@@ -1692,25 +1709,9 @@ impl Graph {
                 node_labels.push(ix);
             }
         }
-        while scan < self.edge_order.len()
-            && selected.len() + edges.len() + node_labels.len() + cluster_labels.len() < budget
-        {
-            let eix = self.edge_order[scan];
-            scan += 1;
-            let edge = &self.edges[eix as usize];
-            if selected_set[edge.from as usize] && selected_set[edge.to as usize] {
-                edges.push(eix);
-            }
-        }
+        let taken = selected.len() + edges.len() + node_labels.len() + cluster_labels.len();
+        edges.extend(inner.take(budget.saturating_sub(taken)));
         Detail { nodes: selected, edges, node_labels, cluster_labels }
-    }
-
-    fn importance_cmp(&self, a: u32, b: u32) -> std::cmp::Ordering {
-        let (na, nb) = (&self.nodes[a as usize], &self.nodes[b as usize]);
-        (nb.degree_in + nb.degree_out)
-            .cmp(&(na.degree_in + na.degree_out))
-            .then_with(|| nb.radius.partial_cmp(&na.radius).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| a.cmp(&b))
     }
 }
 
