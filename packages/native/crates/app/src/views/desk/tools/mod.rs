@@ -11,6 +11,7 @@ pub mod test_map;
 pub mod split;
 pub mod reader;
 pub mod copies;
+pub mod summary;
 
 use gpui_kit::{AnyView, App, Entity, Window};
 
@@ -35,4 +36,5 @@ pub const TOOLS: &[&Tool] = &[
     &split::TOOL,
     &reader::TOOL,
     &copies::TOOL,
+    &summary::TOOL,
 ];
