@@ -3,7 +3,7 @@
 use banyan_client::{Change, Id, RunState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, FocusHandle, KeyBinding, Role, SharedString, StyleRefinement, Subscription,
@@ -90,6 +90,12 @@ impl Shell {
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, window, cx| theme::install(window, cx)),
+            // Hiding a panel takes the keyboard with it when it was in there, and then no shortcut works.
+            cx.on_focus_lost(window, |shell, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    shell.focus.focus(window, cx);
+                }
+            }),
         ];
         // Clicking a notification brings the window back with that session open.
         let (weak, handle) = (state.downgrade(), window.window_handle());

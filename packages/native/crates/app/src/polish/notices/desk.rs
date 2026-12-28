@@ -9,11 +9,12 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{IconName, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Context, FocusHandle, KeyBinding, KeyDownEvent, SharedString,
+    Animation, AnimationExt, AnyElement, App, Context, ElementId, FocusHandle, KeyBinding, KeyDownEvent, SharedString,
     Subscription, Task, Window, actions, deferred, div, ease_out_quint, px,
 };
 
-use super::QUIET;
+use super::undo::{Undo, What};
+use super::{QUIET, UNDO};
 use super::log::{Log, Tone};
 use super::queue::Queue;
 use crate::settings::Settings;
@@ -23,17 +24,26 @@ use crate::theme::Palette;
 actions!(notices, [ReadNotices]);
 
 const STAY: u64 = 6000;
+/// An undo is a second thought, so it gets a little longer.
+const STAY_UNDO: u64 = 9000;
+/// A dragged colour changes on every step. This much quiet means the drag is over.
+const SETTLE: Duration = Duration::from_millis(700);
 const WIDTH: f32 = 340.0;
 const LINES: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Key {
     Said(u64),
+    Undo(What),
 }
 
 pub struct Desk {
     log: Log,
     queue: Queue<Key>,
+    undos: Vec<Undo>,
+    /// The settings as last seen here, to tell what a change changed.
+    seen: Settings,
+    settling: Option<(What, Task<()>)>,
     start: Instant,
     focus: FocusHandle,
     /// Where the keyboard was before it came here.
@@ -63,10 +73,14 @@ impl Desk {
                 let hovered = desk.hovered;
                 desk.hold(cx, hovered);
             }),
+            cx.observe_global::<Settings>(|desk, cx| desk.compare(cx)),
         ];
         Self {
             log: Log::default(),
             queue: Queue::default(),
+            undos: Vec::new(),
+            seen: Settings::get(cx).clone(),
+            settling: None,
             start: Instant::now(),
             focus,
             back: None,
@@ -85,6 +99,62 @@ impl Desk {
         }
         let error = self.log.get(id).is_some_and(|entry| entry.tone == Tone::Error);
         self.show(Key::Said(id), (!error).then_some(STAY), cx);
+    }
+
+    /// Offers a way back when the settings changed in a way that is worth one.
+    fn compare(&mut self, cx: &mut Context<Self>) {
+        let now = Settings::get(cx).clone();
+        if now == self.seen {
+            return;
+        }
+        let before = std::mem::replace(&mut self.seen, now);
+        self.queue.advance(self.now());
+        let settling = self.settling.as_ref().map(|(what, _)| *what);
+        let (queue, seen) = (&self.queue, &self.seen);
+        self.undos.retain(|undo| {
+            undo.holds(seen) && (queue.shows(&Key::Undo(undo.what)) || settling == Some(undo.what))
+        });
+        let gone: Vec<Key> = queue
+            .keys()
+            .copied()
+            .filter(|key| matches!(key, Key::Undo(what) if !self.undos.iter().any(|undo| undo.what == *what)))
+            .collect();
+        for key in gone {
+            self.queue.close(&key, self.now());
+        }
+        self.wait(cx);
+        if !UNDO.on(cx) {
+            return;
+        }
+        let Some(undo) = Undo::between(&before, &self.seen) else { return };
+        let (what, in_steps) = (undo.what, undo.in_steps());
+        // While its notice shows, more of the same goes back to where the user started.
+        if !self.undos.iter().any(|known| known.what == what) {
+            self.undos.push(undo);
+        }
+        if !in_steps || self.queue.shows(&Key::Undo(what)) {
+            return self.show(Key::Undo(what), Some(STAY_UNDO), cx);
+        }
+        let quiet = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            this.update(cx, |desk, cx| {
+                desk.settling = None;
+                if desk.undos.iter().any(|undo| undo.what == what) {
+                    desk.show(Key::Undo(what), Some(STAY_UNDO), cx);
+                }
+            })
+            .ok();
+        });
+        self.settling = Some((what, quiet));
+    }
+
+    fn undo(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(Key::Undo(what), window, cx);
+        let Some(ix) = self.undos.iter().position(|undo| undo.what == what) else { return };
+        let undo = self.undos.remove(ix);
+        Settings::change(cx, |settings| undo.put_back(settings));
+        // Taking a change back is not a new change.
+        self.seen = Settings::get(cx).clone();
     }
 
     fn now(&self) -> u64 {
@@ -147,10 +217,19 @@ impl Desk {
     }
 
     fn note(&self, key: Key, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Key::Said(id) = key;
-        let entry = self.log.get(id)?;
-        let tone = if entry.tone == Tone::Error { p.coral } else { p.muted };
+        let (id, text, times, tone, undo): (ElementId, SharedString, u32, Tone, Option<What>) = match key {
+            Key::Said(id) => {
+                let entry = self.log.get(id).filter(|_| QUIET.on(cx))?;
+                (("said", id).into(), entry.text.clone().into(), entry.times, entry.tone, None)
+            }
+            Key::Undo(what) => {
+                let undo = self.undos.iter().find(|undo| undo.what == what)?;
+                (format!("undo-{what:?}").into(), undo.says(&self.seen).into(), 1, Tone::Plain, Some(what))
+            }
+        };
+        let tone = if tone == Tone::Error { p.coral } else { p.muted };
         let note = h_flex()
+            .id(id)
             .items_start()
             .w_full()
             .gap_2()
@@ -170,13 +249,21 @@ impl Desk {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(LiveRegion::new(("notice-text", id), entry.text.clone()).line_clamp(LINES).py(px(1.)))
-                    .when(entry.times > 1, |body| {
-                        body.child(div().text_xs().text_color(p.faint).child(format!("{} times", entry.times)))
+                    .child(LiveRegion::new("text", text).line_clamp(LINES).py(px(1.)))
+                    .when(times > 1, |body| {
+                        body.child(div().text_xs().text_color(p.faint).child(format!("{times} times")))
                     }),
             )
+            .when_some(undo, |note, what| {
+                note.child(
+                    Button::new("undo")
+                        .xsmall()
+                        .label("Undo")
+                        .on_click(cx.listener(move |desk, _, window, cx| desk.undo(what, window, cx))),
+                )
+            })
             .child(
-                Button::new(("close-notice", id))
+                Button::new("close")
                     .ghost()
                     .xsmall()
                     .icon(IconName::Close)
@@ -190,7 +277,7 @@ impl Desk {
         let rise = Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint());
         Some(
             note.relative()
-                .with_animation(("notice-in", id), rise, |note, done| note.opacity(done).top(px(8. * (1. - done))))
+                .with_animation("in", rise, |note, done| note.opacity(done).top(px(8. * (1. - done))))
                 .into_any_element(),
         )
     }
