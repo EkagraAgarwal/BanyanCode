@@ -1,1 +1,2 @@
 //! Optional features under trial. Each module is pure logic over the store, so it can be tested alone.
+pub mod inbox;
