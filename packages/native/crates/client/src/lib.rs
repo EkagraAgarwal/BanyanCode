@@ -10,6 +10,7 @@
 //! * [`practice`]: a scripted server for learning, which the app talks to like the real one.
 
 pub mod api;
+pub mod checkup;
 pub mod demo;
 pub mod discovery;
 pub mod events;
@@ -17,6 +18,7 @@ pub mod model;
 pub mod practice;
 pub mod pty;
 pub mod runtime;
+pub mod sample;
 pub mod store;
 
 pub use api::{Api, ApiError};

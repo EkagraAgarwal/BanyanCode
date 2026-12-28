@@ -35,12 +35,12 @@ impl fmt::Debug for Endpoint {
 }
 
 #[derive(Deserialize)]
-struct Registration {
-    url: String,
+pub(crate) struct Registration {
+    pub url: String,
     #[serde(default)]
-    password: Option<String>,
+    pub password: Option<String>,
     #[serde(default)]
-    version: Option<String>,
+    pub version: Option<String>,
 }
 
 /// The healthy service, if there is one. A missing or corrupt registration and a dead server are both `None`.
@@ -76,19 +76,24 @@ async fn find() -> anyhow::Result<Option<Endpoint>> {
     .await)
 }
 
+/// Where the service writes its address and password when it starts.
+pub(crate) fn registration_path() -> Option<PathBuf> {
+    let state =
+        env("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(dirs::home_dir()?.join(".local").join("state")))?;
+    Some(state.join("banyancode").join("service.json"))
+}
+
 async fn registration() -> Option<Registration> {
     if let Some(url) = env("BANYANCODE_SERVER_URL") {
         return Some(Registration { url, password: env("BANYANCODE_SERVER_PASSWORD"), version: None });
     }
-    let state =
-        env("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(dirs::home_dir()?.join(".local").join("state")))?;
-    let bytes = tokio::fs::read(state.join("banyancode").join("service.json")).await.ok()?;
+    let bytes = tokio::fs::read(registration_path()?).await.ok()?;
     serde_json::from_slice(&bytes)
         .inspect_err(|error| tracing::debug!(%error, "the service registration is not readable"))
         .ok()
 }
 
-fn env(name: &str) -> Option<String> {
+pub(crate) fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
@@ -146,7 +151,7 @@ async fn last_line(log: &Path) -> Option<String> {
     text.lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned)
 }
 
-fn executable(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+pub(crate) fn executable(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
     // npm installs a `.cmd` shim on Windows; the extensionless file next to it is a shell script.
     let names: &[&str] = if cfg!(windows) { &["banyancode.exe", "banyancode.cmd"] } else { &["banyancode"] };
     dirs.flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|path| path.is_file())
