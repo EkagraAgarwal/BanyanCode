@@ -1,6 +1,6 @@
 //! What the user chose, kept in one small JSON file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -161,6 +161,8 @@ pub struct Settings {
     pub group_by_project: bool,
     /// Palette entries chosen lately, most recent first.
     pub palette_recent: Vec<String>,
+    /// Ids of the finding features that are switched on, see `views::find::FEATURES`.
+    pub finding: BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -188,6 +190,7 @@ impl Default for Settings {
             density: Density::Comfortable,
             group_by_project: false,
             palette_recent: Vec::new(),
+            finding: BTreeSet::new(),
         }
     }
 }

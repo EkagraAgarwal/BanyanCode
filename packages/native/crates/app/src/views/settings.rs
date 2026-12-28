@@ -637,7 +637,9 @@ impl Render for SettingsView {
             Section::Window => self.window_page(p, cx).into_any_element(),
             Section::Text => self.text_page(p, cx).into_any_element(),
             Section::Motion => self.motion_page(p, cx).into_any_element(),
-            Section::Behaviour => self.behaviour_page(p, cx).into_any_element(),
+            Section::Behaviour => {
+                self.behaviour_page(p, cx).child(crate::views::find::switches(window, cx)).into_any_element()
+            }
             Section::Shortcuts => self.shortcuts_page(p, window).into_any_element(),
             Section::About => self.about_page(p, cx).into_any_element(),
         };

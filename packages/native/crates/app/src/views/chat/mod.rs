@@ -3,6 +3,8 @@
 mod asks;
 mod composer;
 mod parts;
+#[allow(dead_code)]
+mod reveal;
 mod transcript;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -270,7 +272,8 @@ impl Chat {
             .min_h_0()
             .child(
                 MessageScroller::new("transcript", self.scroller.clone(), move |ix, window, cx| {
-                    chat.update(cx, |chat, cx| chat.row(ix, window, cx)).unwrap_or_else(|_| div().into_any_element())
+                    chat.update(cx, |chat, cx| chat.marked_row(ix, window, cx))
+                        .unwrap_or_else(|_| div().into_any_element())
                 })
                 .with_row_style(StyleRefinement::default().pb(px(10.)).px_4())
                 .with_jump_button_renderer(|button| button.label("Jump to latest")),

@@ -15,7 +15,7 @@ use crate::alerts::Alerts;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{chat, find, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
 
 actions!(
     banyan,
@@ -60,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
     ]);
+    find::bind_keys(cx);
 }
 
 pub struct Shell {
@@ -74,6 +75,7 @@ pub struct Shell {
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
+    find: find::Layers,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -99,15 +101,18 @@ impl Shell {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let map = cx.new(|cx| map::CodeMap::new(state.clone(), window, cx));
+        let chat = cx.new(|cx| chat::Chat::new(state.clone(), window, cx));
         Self {
+            find: find::Layers::new(state.clone(), chat.clone(), map.clone()),
             focus,
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
-            map: cx.new(|cx| map::CodeMap::new(state.clone(), window, cx)),
+            map,
             fleet: cx.new(|cx| fleet::Fleet::new(state.clone(), window, cx)),
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
-            chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
+            chat,
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
             alerts: Alerts::default(),
@@ -308,11 +313,11 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
         let stage = self.stage(p, cx).into_any_element();
-        v_flex()
+        let root = v_flex()
             .id("shell")
             .track_focus(&self.focus)
             .size_full()
@@ -371,6 +376,7 @@ impl Render for Shell {
                     } else {
                         stage
                     })),
-            )
+            );
+        self.find.attach(root, window, cx)
     }
 }

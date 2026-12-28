@@ -4,6 +4,8 @@
 //! camera, and lights up what agents touch. A block grows with the number of files that use it.
 
 mod city;
+#[allow(dead_code)]
+mod reveal;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

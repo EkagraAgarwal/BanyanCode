@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod find;
 pub mod fleet;
 pub mod grove;
 pub mod map;
