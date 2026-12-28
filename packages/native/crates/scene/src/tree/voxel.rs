@@ -118,12 +118,15 @@ const fn inb(x: i32, y: i32, z: i32) -> bool {
 }
 
 /// JS Math.round: halves go toward +infinity.
-fn round_js(v: f32) -> f32 {
-    (v + 0.5).floor()
+fn round_js(v: f32) -> i32 {
+    // Not `floor`: on x86-64 without SSE4.1 that is a library call, and this runs millions of times per build.
+    let moved = v + 0.5;
+    let cut = moved as i32;
+    cut.saturating_sub(i32::from(moved < cut as f32))
 }
 
 fn q(p: V3) -> (i32, i32, i32) {
-    (round_js(p.x / S) as i32 + NX / 2, round_js(p.y / S) as i32 + OY, round_js(p.z / S) as i32 + NZ / 2)
+    (round_js(p.x / S) + NX / 2, round_js(p.y / S) + OY, round_js(p.z / S) + NZ / 2)
 }
 
 pub(super) fn hash3(x: i32, y: i32, z: i32) -> u32 {
@@ -405,16 +408,22 @@ impl Voxels {
         let n = (rad / S).ceil() as i32 + 1;
         let (a, b, c) = q(centre);
         let phase = (hash3(a, b, c) % 97) as f32 / 97.0;
+        // The largest limit any cell can get, with room for rounding.
+        let outside = (rad * 1.05) * (rad * 1.05);
         for gx in a - n..=a + n {
             for gy in b - n..=b + n {
                 for gz in c - n..=c + n {
                     let x = (gx - NX / 2) as f32 * S - centre.x;
                     let y = ((gy - OY) as f32 * S - centre.y) * 1.25;
                     let z = (gz - NZ / 2) as f32 * S - centre.z;
+                    let away = x * x + y * y + z * z;
+                    if away >= outside {
+                        continue;
+                    }
                     let h = hash3(gx, gy, gz);
                     let k = (h % 97) as f32 / 97.0;
                     let limit = rad * (0.84 + 0.2 * k);
-                    if x * x + y * y + z * z >= limit * limit {
+                    if away >= limit * limit {
                         continue;
                     }
                     let shade = 0.62 + 0.42 * ((y + rad) / (2.0 * rad)).clamp(0.0, 1.0) + k * 0.1;
@@ -451,7 +460,7 @@ impl Voxels {
                     continue;
                 }
                 let inner = (1.0 - (dist / e).powi(2)) * 5.0 + rng.unit() * 1.2 - 0.4;
-                let deep = 1 + round_js(inner).max(0.0) as i32;
+                let deep = 1 + round_js(inner).max(0);
                 let born = tree.opened - 9.0;
                 self.set_cube(grass_cube(x, z, 0.93 + rng.unit() * 0.14, born));
                 let last = (deep + 1).min(OY - 1);
@@ -628,11 +637,13 @@ impl Voxels {
     /// instead can bury the cube in a crevice between clumps.
     fn ray_candidate(&self, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
         let mut last_occ = false;
+        let mut seen = (i32::MIN, 0, 0);
         let mut n = rad * 0.5;
         while n < rad * 2.0 {
             let p = centre + dir * n;
             let (x, y, z) = q(p);
-            if inb(x, y, z) {
+            if (x, y, z) != seen && inb(x, y, z) {
+                seen = (x, y, z);
                 let slot = self.index[cell(x, y, z)];
                 if slot < 0 {
                     if last_occ && self.shows_face(x, y, z, dir) {
@@ -676,6 +687,7 @@ impl Voxels {
             || (dir.z < -0.2 && free[5])
     }
 
+    /// The best free or leafy cell around a clump that shows a face. Of equal ones the first in x, y, z order wins.
     fn fallback_cell(&self, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
         let (a, b, c) = q(centre);
         let n = (rad * 1.7 / S).ceil() as i32 + 1;
@@ -683,16 +695,6 @@ impl Voxels {
         for gx in a - n..=a + n {
             for gy in b - n..=b + n {
                 for gz in c - n..=c + n {
-                    if !inb(gx, gy, gz) {
-                        continue;
-                    }
-                    let slot = self.index[cell(gx, gy, gz)];
-                    if slot >= 0 && self.all[slot as usize].prio != 1 {
-                        continue;
-                    }
-                    if !self.shows_somewhere(gx, gy, gz) {
-                        continue;
-                    }
                     let at = v3((gx - NX / 2) as f32 * S, (gy - OY) as f32 * S, (gz - NZ / 2) as f32 * S);
                     let away = at - centre;
                     let len = away.length();
@@ -700,9 +702,16 @@ impl Voxels {
                         continue;
                     }
                     let score = away.dot(dir) / len - ((len - rad) / rad).abs();
-                    if best.is_none_or(|(known, _)| score > known) {
-                        best = Some((score, (gx, gy, gz)));
+                    // The grid is asked last: most cells already lose on their score, which needs no memory.
+                    let better = best.is_none_or(|(known, _)| score > known);
+                    if !better || !inb(gx, gy, gz) {
+                        continue;
                     }
+                    let slot = self.index[cell(gx, gy, gz)];
+                    if (slot >= 0 && self.all[slot as usize].prio != 1) || !self.shows_somewhere(gx, gy, gz) {
+                        continue;
+                    }
+                    best = Some((score, (gx, gy, gz)));
                 }
             }
         }
@@ -1052,6 +1061,71 @@ pub(super) fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounding_without_floor_gives_the_same_cells() {
+        let mut rng = Rng::new(1);
+        let edges = [0.0, -0.0, 0.5, -0.5, 1.5, -1.5, 0.499_999_97, -1e-9, 1e12, -1e12, f32::NAN, f32::INFINITY];
+        let spread = (0..200_000).map(|_| rng.range(-60.0, 60.0)).collect::<Vec<_>>();
+        for v in spread.into_iter().chain(edges).chain((-200..200).map(|ix| ix as f32 * 0.25)) {
+            assert_eq!(round_js(v), (v + 0.5).floor() as i32, "{v}");
+        }
+    }
+
+    /// The search with its tests in reading order.
+    fn slow_fallback(voxels: &Voxels, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
+        let (a, b, c) = q(centre);
+        let n = (rad * 1.7 / S).ceil() as i32 + 1;
+        let mut best: Option<(f32, (i32, i32, i32))> = None;
+        for gx in a - n..=a + n {
+            for gy in b - n..=b + n {
+                for gz in c - n..=c + n {
+                    if !inb(gx, gy, gz) || !voxels.shows_somewhere(gx, gy, gz) {
+                        continue;
+                    }
+                    let slot = voxels.index[cell(gx, gy, gz)];
+                    if slot >= 0 && voxels.all[slot as usize].prio != 1 {
+                        continue;
+                    }
+                    let at = v3((gx - NX / 2) as f32 * S, (gy - OY) as f32 * S, (gz - NZ / 2) as f32 * S);
+                    let away = at - centre;
+                    let len = away.length();
+                    if len < rad * 0.5 || len > rad * 1.6 || len <= f32::EPSILON {
+                        continue;
+                    }
+                    let score = away.dot(dir) / len - ((len - rad) / rad).abs();
+                    if best.is_none_or(|(known, _)| score > known) {
+                        best = Some((score, (gx, gy, gz)));
+                    }
+                }
+            }
+        }
+        best.map(|(_, found)| found)
+    }
+
+    #[test]
+    fn the_reordered_search_finds_the_same_cell() {
+        let mut found = 0;
+        for seed in 0..4 {
+            let mut rng = Rng::new(seed);
+            let mut voxels = Voxels { index: vec![-1; GRID], ..Voxels::default() };
+            for at in 0..60 {
+                let centre = v3(rng.range(-2.0, 2.0), rng.range(0.5, 4.0), rng.range(-2.0, 2.0));
+                voxels.clump(at % 7, centre, rng.range(0.3, 0.6), 0.0, 0.5, true);
+            }
+            for cube in voxels.all.iter_mut().step_by(3) {
+                cube.prio = 3;
+            }
+            for _ in 0..150 {
+                let centre = v3(rng.range(-6.5, 6.5), rng.range(-0.5, 6.5), rng.range(-6.5, 6.5));
+                let (rad, dir) = (rng.range(0.2, 0.6), random_dir(&mut rng));
+                let cell = voxels.fallback_cell(centre, rad, dir);
+                assert_eq!(cell, slow_fallback(&voxels, centre, rad, dir), "seed {seed} at {centre:?}");
+                found += usize::from(cell.is_some());
+            }
+        }
+        assert!(found > 300, "only {found} searches found a cell");
+    }
 
     #[test]
     fn moving_and_zooming_follow_the_pointer() {
