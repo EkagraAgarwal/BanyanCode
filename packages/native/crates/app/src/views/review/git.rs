@@ -108,7 +108,15 @@ pub fn apply(dir: &str, path: &str, patch: &str, reverse: bool) -> Result<(), St
     if Path::new(&root).join(path).is_dir() && changed('+', &|line| line.starts_with("Subproject commit ")) {
         return Err("it is a submodule. Move it back with git submodule update.".to_owned());
     }
-    let mut flags = vec!["apply", "--whitespace=nowarn"];
+    let file = Path::new(&root).join(path);
+    let bytes = file.symlink_metadata().is_ok_and(|kind| kind.is_file()).then(|| std::fs::read(&file).ok()).flatten();
+    let mut flags = vec!["-c", "apply.ignorewhitespace=no"];
+    flags.extend(match &bytes {
+        Some(bytes) => endings(bytes),
+        None if reverse => &[],
+        None => LF,
+    });
+    flags.extend(["apply", "--whitespace=nowarn"]);
     if reverse {
         flags.push("--reverse");
     }
@@ -121,7 +129,7 @@ pub fn apply(dir: &str, path: &str, patch: &str, reverse: bool) -> Result<(), St
     let mut patch = patch.to_owned();
     if let Err(error) = check(&patch) {
         // A diff made with LF endings does not match a CRLF checkout.
-        let crlf = std::fs::read(Path::new(&root).join(path)).is_ok_and(|bytes| bytes.windows(2).any(|w| w == b"\r\n"));
+        let crlf = bytes.is_some_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n"));
         if !crlf || patch.contains('\r') {
             return Err(error);
         }
@@ -131,6 +139,15 @@ pub fn apply(dir: &str, path: &str, patch: &str, reverse: bool) -> Result<(), St
     let mut args = flags.clone();
     args.push("-");
     run(&root, "git", &args, Some(&patch)).map(drop)
+}
+
+const LF: &[&str] = &["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
+const CRLF: &[&str] = &["-c", "core.autocrlf=true"];
+
+fn endings(bytes: &[u8]) -> &'static [&'static str] {
+    let all = bytes.iter().filter(|&&byte| byte == b'\n').count();
+    let crlf = bytes.windows(2).filter(|pair| pair == b"\r\n").count();
+    if crlf > 0 && crlf == all { CRLF } else { LF }
 }
 
 fn with_crlf(patch: &str) -> String {
@@ -440,6 +457,59 @@ mod tests {
         assert!(turn(&dir, &asked(&dir, &["HEAD"], "gone.txt", "deleted"), 0, true).is_err());
         assert_eq!(read(&dir, "a.txt"), b"tea\n");
         assert!(!Path::new(&dir).join("gone.txt").exists());
+    }
+
+    #[test]
+    fn a_windows_checkout_stays_a_windows_checkout() {
+        let dir = scratch("windows");
+        write(&dir, "a.txt", lines("\n", &[]));
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        git(&dir, &["config", "core.autocrlf", "true"]);
+        write(&dir, "a.txt", lines("\r\n", &[2]));
+        let file = asked(&dir, &["HEAD"], "a.txt", "modified");
+        turn(&dir, &file, 0, true).unwrap();
+        assert_eq!(read(&dir, "a.txt"), lines("\r\n", &[]).as_bytes());
+        turn(&dir, &file, 0, false).unwrap();
+        assert_eq!(read(&dir, "a.txt"), lines("\r\n", &[2]).as_bytes());
+    }
+
+    #[test]
+    fn keeps_line_endings_whatever_git_is_set_to() {
+        for (n, (setting, attributes)) in
+            [("true", ""), ("input", ""), ("false", ""), ("true", "* text=auto\n"), ("false", "* text=auto\n")]
+                .into_iter()
+                .enumerate()
+        {
+            for end in ["\n", "\r\n", "mixed"] {
+                let lines = |end: &str, changed: &[usize]| {
+                    if end != "mixed" {
+                        return lines(end, changed);
+                    }
+                    let odd = lines("\r\n", changed);
+                    odd.split_inclusive('\n')
+                        .enumerate()
+                        .map(|(n, line)| if n % 7 == 6 { line.replace('\r', "") } else { line.to_owned() })
+                        .collect()
+                };
+                if end == "mixed" && !attributes.is_empty() {
+                    continue;
+                }
+                let dir = scratch(&format!("eol{n}{}", end.len()));
+                write(&dir, "a.txt", lines(end, &[]));
+                write(&dir, ".gitattributes", attributes);
+                git(&dir, &["add", "."]);
+                git(&dir, &["commit", "-qm", "one"]);
+                git(&dir, &["config", "core.autocrlf", setting]);
+                write(&dir, "a.txt", lines(end, &[2, 18]));
+                let file = asked(&dir, &["HEAD"], "a.txt", "modified");
+                let case = format!("{setting} {attributes:?} {end:?}");
+                turn(&dir, &file, 0, true).unwrap_or_else(|said| panic!("{case}: {said}"));
+                assert_eq!(read(&dir, "a.txt"), lines(end, &[18]).as_bytes(), "{case}");
+                turn(&dir, &file, 0, false).unwrap_or_else(|said| panic!("{case}: {said}"));
+                assert_eq!(read(&dir, "a.txt"), lines(end, &[2, 18]).as_bytes(), "{case}");
+            }
+        }
     }
 
     #[test]
