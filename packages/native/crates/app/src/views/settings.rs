@@ -97,6 +97,7 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
         dialog
             .title("Settings")
             .shadow(Vec::new())
+            .on_ok(|_, _, _| false)
             .w((size.width - px(48.)).min(px(900.)))
             .margin_top(((size.height - height - px(90.)) / 2.).max(px(12.)))
             .child(div().h(height).child(view.clone()))
@@ -120,6 +121,11 @@ impl SettingsView {
             slider(10.0, 20.0, 0.5, settings.code_font_size, cx, &mut subscriptions, |s, v| s.code_font_size = v);
         let radius = slider(0.0, 16.0, 1.0, settings.radius, cx, &mut subscriptions, |s, v| s.radius = v);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name for your scheme"));
+        subscriptions.push(cx.subscribe(&name, |this, _, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.save_scheme(cx);
+            }
+        }));
         let mut this = Self {
             state,
             section: Section::Appearance,
