@@ -10,6 +10,7 @@ pub mod tint;
 #[allow(dead_code)]
 pub mod trial;
 pub mod studio;
+pub mod keys;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -63,6 +64,7 @@ pub const FEATURES: &[Feature] = &[
     // Schemes by time of day
     // Editor themes
     // Shortcuts
+    keys::FEATURE,
     // Shortcut hints
     // Layouts
     // Split view
