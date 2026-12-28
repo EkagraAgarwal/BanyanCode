@@ -551,7 +551,7 @@ impl Store {
                 vec![transcript()]
             }
             "shell.started" | "shell.ended" => {
-                self.apply_shell(&id, event);
+                self.apply_shell(kind, &id, event);
                 vec![transcript()]
             }
             "compaction.started" | "compaction.delta" | "compaction.ended" | "compaction.failed" => {
@@ -660,7 +660,7 @@ impl Store {
         Change::Transcript(id)
     }
 
-    fn apply_shell(&mut self, id: &Id, event: &Event) {
+    fn apply_shell(&mut self, kind: &str, id: &Id, event: &Event) {
         let shell = event.payload("shell");
         let text = |key: &str| shell.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let shell_id = text("id");
@@ -673,6 +673,10 @@ impl Store {
             _ => None,
         });
         if let Some((time, status, exit, slot)) = known {
+            // A transcript fetched after the server published this start already shows the command.
+            if kind == "shell.started" {
+                return;
+            }
             time.completed = Some(event.created);
             *status = text("status");
             *exit = shell.get("exit").and_then(Value::as_f64);

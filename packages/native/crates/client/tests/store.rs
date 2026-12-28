@@ -323,6 +323,18 @@ fn compaction_takes_its_input_id() {
 }
 
 #[test]
+fn a_shell_already_listed_keeps_running_until_it_ends() {
+    let mut feed = Feed::new();
+    let shell = |status: &str| json!({ "shell": { "id": "sh_1", "command": "ls", "status": status, "exit": 0 } });
+    feed.session("shell.started", shell("running"));
+    feed.session("shell.started", shell("running"));
+    assert_eq!(feed.transcript().messages.len(), 1);
+    assert_eq!(feed.transcript().messages[0].time.completed, None);
+    feed.session("shell.ended", shell("exited"));
+    assert_eq!(feed.transcript().messages[0].time.completed, Some(4.0));
+}
+
+#[test]
 fn an_instructions_update_is_listed() {
     let mut feed = Feed::new();
     feed.session("instructions.updated", json!({ "delta": {}, "text": "new rules" }));
