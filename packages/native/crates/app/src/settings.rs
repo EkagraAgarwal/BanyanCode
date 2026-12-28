@@ -161,6 +161,9 @@ pub struct Settings {
     pub group_by_project: bool,
     /// Palette entries chosen lately, most recent first.
     pub palette_recent: Vec<String>,
+    /// Options of the optional features by key, see `own::FEATURES`.
+    #[serde(deserialize_with = "lenient")]
+    pub extras: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -188,11 +191,18 @@ impl Default for Settings {
             density: Density::Comfortable,
             group_by_project: false,
             palette_recent: Vec::new(),
+            extras: BTreeMap::new(),
         }
     }
 }
 
 impl Global for Settings {}
+
+/// A damaged value costs only itself, not the whole file.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
 
 impl Settings {
     /// A missing or damaged file means defaults: settings must never stop the app from opening.

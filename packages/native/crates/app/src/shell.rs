@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::own;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -99,6 +100,7 @@ impl Shell {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        own::attach(&state, window, cx);
         Self {
             focus,
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
@@ -308,12 +310,14 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
         let stage = self.stage(p, cx).into_any_element();
+        let (footers, overlays) = (own::footers(&self.state, window, cx), own::overlays(&self.state, window, cx));
         v_flex()
             .id("shell")
+            .relative()
             .track_focus(&self.focus)
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
@@ -372,5 +376,7 @@ impl Render for Shell {
                         stage
                     })),
             )
+            .children(footers)
+            .children(overlays)
     }
 }

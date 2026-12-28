@@ -15,6 +15,7 @@ use gpui_kit::{
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
+use crate::own;
 use crate::settings::Settings;
 use crate::shell::{
     GoLive, NewSession, OpenPalette, OpenSettings, ShowFleet, ShowGrove, ShowMap, ShowReview, ShowTerminal, StopAgent,
@@ -73,7 +74,7 @@ impl Kind {
     /// How many to show before anything is typed.
     fn preview(self) -> usize {
         match self {
-            Self::Action => ACTIONS.len(),
+            Self::Action => ACTIONS.len() + 12,
             Self::Scheme => SCHEMES.len(),
             _ => 5,
         }
@@ -89,6 +90,7 @@ enum Command {
     Model(ModelRef),
     Agent(String),
     Scheme(String),
+    Own(own::Run),
 }
 
 #[derive(Clone)]
@@ -297,6 +299,7 @@ fn perform(state: &Entity<AppState>, command: Command, window: &mut Window, cx: 
             state.call("switch the agent", cx, |api| api.switch_agent(&id, &agent));
         }),
         Command::Scheme(_) => {}
+        Command::Own(run) => run(state, window, cx),
     }
 }
 
@@ -316,6 +319,9 @@ fn gather(state: &Entity<AppState>, cx: &App) -> Vec<Choice> {
         .skip(1)
         .map(|(ix, entry)| choice(Kind::Action, entry.label, "", Command::Action(ix)))
         .collect();
+    all.extend(
+        own::commands(settings).map(|command| choice(Kind::Action, command.label, "", Command::Own(command.run))),
+    );
     all.extend(state.store.roots().into_iter().map(|session| {
         let title = session.info.title.as_deref().unwrap_or("Untitled session");
         let folder = session.info.location.directory.rsplit(['/', '\\']).next().unwrap_or_default();
