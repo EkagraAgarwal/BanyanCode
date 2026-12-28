@@ -1,30 +1,26 @@
-**Important fix: your teammates' commits are safe again.** Since 26.12.7, BanyanCode fetches the git remote in the background to show teammates' branches. That fetch also moved your `origin/*` branches, so `git push --force-with-lease` could overwrite commits you had not seen. The fetch now writes to its own private refs (`refs/banyancode/`) and leaves `origin/*` alone. If you use `--force-with-lease` in a shared repository, update.
+**Delegated scouts and reviewers work again.** When another agent (Claude Code, Codex, Cursor) delegated a read-only task through `banyancode mcp serve`, the task stopped at its first file search to ask for permission, and under the default policy even an approval was refused. The read-only code tools (`repo`, `code_find`, `codegraph`, `change_check`) are now allowed in every built-in autonomy profile.
 
-**A more accurate team view.** `banyancode team` and the edit warnings leave out branches where every commit is yours (by git email) and branches already merged, squash merges included. Deleted branches disappear.
+**One killed command no longer ends every session (Windows).** Agent tools stop a command by killing its process tree, and the background service could be part of that tree. It now starts outside it. A service on a busy computer also gets about sixteen seconds to answer instead of six before it is replaced, and delegated tasks survive a service restart.
 
-**`--max-cost` covers background subagents.** They could keep spending after `banyancode run` had stopped at its cap. Now they are stopped with it. If a run ends below its cap while background subagents still work, they are stopped too, with a message, because nothing would enforce the cap on them any more.
+**Continue on another model when one runs out.** List models in `banyancode_fallback_models`, best first. When the current model reaches a usage limit, runs out of balance or keeps failing, the session switches to the first available one and repeats the failed step. Subagents and delegated tasks are covered. It is off until you list models, because another model can cost money and is sent your code.
 
-**New commands.**
-- `banyancode doctor` checks the install, background service, config, models and current project without changing anything. It also names `OPENCODE_*` variables that have no effect and the `BANYANCODE_*` name to use.
-- `/context` shows what fills the model's context window, with the largest tool results, and suggests `/compact` when it is getting full.
+**Messages to your phone.** Set `banyancode_notify` to an ntfy topic, a Telegram, Discord or Slack webhook, or any address that accepts a JSON POST. You hear about runs of two minutes or more that end, and about questions that have waited 30 seconds. `banyancode notify` sends a test message.
 
-**Python projects.** The code graph now follows Python imports between files, so impact, callers and covering tests work across modules.
+**Merge conflicts before you merge.** `banyancode team`, the `banyan_team` tool and the agent board now name the files that would conflict if a teammate's branch were merged into your work, uncommitted changes included. Your checkout is not touched.
 
-**Clearer limits and errors.**
-- A rate-limited or out-of-quota model is named, with how long to wait and which model to switch to.
-- `banyancode run` prints its header once per step, not again on every retry.
-- The password hint names the variable BanyanCode reads.
+**`read` opens PDF, Word, PowerPoint and Excel files** as text, with page, slide and sheet markers.
 
-**TUI.**
-- Dialogs and the command palette use more of a short terminal.
-- The sidebar overlay no longer draws over the footer.
-- Wide terminals no longer show a "MaxListenersExceeded" warning over the screen.
+**Fixes.**
+- `grep` and `glob` return what they found when they reach the time limit, and no longer fail on text that is not UTF-8.
+- The Claude Agent model list is checked once a day, so models from a Claude Code update appear without reconnecting.
 
 **Known limits:**
-- Teammate branches: only pushed commits are seen, and single-branch clones see none. A squash-merged branch can stay listed for up to 3 days if the main branch later changed the same lines. People who share one git email do not see each other's branches; the view says how many it left out. Board notes and file claims stay on one machine.
-- The background fetch uses your normal git credentials, so a hardware key may ask for a touch. Turn the team view off with `"banyancode_team": false`.
+- After switching to a fallback model, a session stays on it until you change it with `/models`.
+- Conflict prediction needs Git 2.38 or newer and sees only pushed commits. Board notes and file claims stay on one machine.
+- Delegated tasks with `worktree: "new"` work only from the first clone of a repository on a machine, because clones share one project.
+- `banyancode run` reads piped input before it starts. In a script, close it with `< /dev/null`.
+- Documents: no text recognition for scans, no `.doc`, `.xls` or `.ppt`, and no text from charts or SmartArt.
 - `--max-cost` can overshoot by a step, because a step's cost is known only when it ends.
-- Whether the covering-tests line and the default error check after edits make real models do better is not measured.
 - Model access depends on your provider account and plan.
 - Windows release binaries may be unsigned.
 - Close BanyanCode before upgrading so an older background service does not keep serving requests.
