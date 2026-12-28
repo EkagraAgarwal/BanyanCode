@@ -785,7 +785,7 @@ impl Library {
             }))
             .when(deletes, |header| {
                 header.child(
-                    Button::new("delete-prompt").ghost().xsmall().icon(IconName::Trash).tooltip("Delete").on_click(
+                    Button::new("delete-prompt").ghost().xsmall().icon(IconName::Delete).tooltip("Delete").on_click(
                         cx.listener(|this, _, _, cx| {
                             if let Some(open) = &mut this.open {
                                 open.deleting = !open.deleting;

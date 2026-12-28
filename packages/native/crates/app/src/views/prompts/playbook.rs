@@ -788,7 +788,7 @@ impl View {
             }))
             .when(saved, |header| {
                 header.child(
-                    Button::new("delete-playbook").ghost().xsmall().icon(IconName::Trash).tooltip("Delete").on_click(
+                    Button::new("delete-playbook").ghost().xsmall().icon(IconName::Delete).tooltip("Delete").on_click(
                         cx.listener(|this, _, _, cx| {
                             if let Some(run) = &mut this.run {
                                 run.deleting = !run.deleting;
