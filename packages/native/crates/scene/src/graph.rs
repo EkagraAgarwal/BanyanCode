@@ -161,6 +161,11 @@ fn normalize(path: &str) -> String {
     out
 }
 
+/// Without the "./" that some tools write in front.
+fn from_here(path: &str) -> &str {
+    path.trim_start_matches("./")
+}
+
 fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
 }
@@ -1292,10 +1297,10 @@ impl Graph {
         let mut path_map: HashMap<String, u32> = HashMap::new();
         let mut path_map_lower: HashMap<String, u32> = HashMap::new();
         for (ix, path) in normalized_paths.iter().enumerate() {
-            path_map.entry(path.clone()).or_insert(ix as u32);
+            path_map.entry(from_here(path).to_owned()).or_insert(ix as u32);
         }
         for (ix, path) in lower_paths.iter().enumerate() {
-            path_map_lower.entry(path.clone()).or_insert(ix as u32);
+            path_map_lower.entry(from_here(path).to_owned()).or_insert(ix as u32);
         }
         let mut by_name: HashMap<String, Vec<u32>> = HashMap::new();
         for (ix, path) in lower_paths.iter().enumerate() {
@@ -1401,11 +1406,11 @@ impl Graph {
     /// Accepts either separator and absolute paths ending with a known path.
     pub fn index_of(&self, path: &str) -> Option<u32> {
         let norm = normalize(path);
-        let norm = norm.trim_start_matches("./").to_owned();
+        let norm = from_here(&norm);
         if norm.is_empty() {
             return None;
         }
-        if let Some(found) = Self::lookup_suffixes(&norm, &self.path_map) {
+        if let Some(found) = Self::lookup_suffixes(norm, &self.path_map) {
             return Some(found);
         }
         let lower = norm.to_lowercase();

@@ -684,3 +684,12 @@ fn paths_are_found_as_a_plain_search_finds_them() {
     }
     assert!(found > 1000, "only {found} queries found a file");
 }
+
+#[test]
+fn a_path_written_from_here_is_not_mistaken_for_a_deeper_one() {
+    let graph = Graph::layout(vec![file("x/src/a.rs", 1), file("./src/a.rs", 1)], Vec::new(), 2);
+    assert_eq!(graph.index_of("./src/a.rs"), Some(1));
+    assert_eq!(graph.index_of("src/a.rs"), Some(1));
+    assert_eq!(graph.index_of("SRC/a.rs"), Some(1));
+    assert_eq!(graph.index_of("/repo/x/src/a.rs"), Some(0));
+}
