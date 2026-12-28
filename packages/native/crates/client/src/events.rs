@@ -1,5 +1,6 @@
 //! The server event stream.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -205,14 +206,22 @@ impl Parser {
     /// The data of every event the chunk completes.
     fn push(&mut self, chunk: &[u8]) -> Vec<String> {
         let mut events = Vec::new();
-        for &byte in chunk {
-            let after_carriage = std::mem::replace(&mut self.carriage, byte == b'\r');
-            match byte {
-                b'\n' if after_carriage => {}
-                b'\n' | b'\r' => self.end_line(&mut events),
-                _ => self.line.push(byte),
+        let mut rest = chunk;
+        if !rest.is_empty() && std::mem::take(&mut self.carriage) {
+            rest = rest.strip_prefix(b"\n").unwrap_or(rest);
+        }
+        while let Some(end) = line_end(rest) {
+            self.line.extend_from_slice(&rest[..end]);
+            self.end_line(&mut events);
+            let carriage = rest[end] == b'\r';
+            rest = &rest[end + 1..];
+            if carriage {
+                // The line feed of this line end may only come with the next chunk.
+                self.carriage = rest.is_empty();
+                rest = rest.strip_prefix(b"\n").unwrap_or(rest);
             }
         }
+        self.line.extend_from_slice(rest);
         events
     }
 
@@ -221,7 +230,11 @@ impl Parser {
             events.extend(self.data.take());
             return;
         }
-        let line = String::from_utf8_lossy(&self.line);
+        // The lossy conversion goes through every character, valid or not.
+        let line = match std::str::from_utf8(&self.line) {
+            Ok(line) => Cow::Borrowed(line),
+            Err(_) => String::from_utf8_lossy(&self.line),
+        };
         // A line starting with a colon is a comment: its field name is empty.
         let (field, value) = line.split_once(':').unwrap_or((&line, ""));
         if field == "data" {
@@ -236,6 +249,16 @@ impl Parser {
         }
         self.line.clear();
     }
+}
+
+/// Where the first line feed or carriage return is.
+fn line_end(bytes: &[u8]) -> Option<usize> {
+    const BLOCK: usize = 64;
+    let ends = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    // Whole blocks without a branch per byte let the compiler test many bytes at once.
+    let clear = |block: &&[u8; BLOCK]| !block.iter().fold(false, |found, byte| found | ends(byte));
+    let start = bytes.as_chunks().0.iter().take_while(clear).count() * BLOCK;
+    bytes[start..].iter().position(ends).map(|ix| start + ix)
 }
 
 /// Joins neighbouring deltas of the same part so a fast model does not flood the UI.
@@ -263,6 +286,8 @@ fn continues(last: &Event, next: &Event) -> bool {
             .all(|key| last.data.get(key) == next.data.get(key))
 }
 
+#[cfg(test)]
+mod parser_tests;
 #[cfg(test)]
 mod stream_tests;
 
