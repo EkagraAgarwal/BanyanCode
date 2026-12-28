@@ -81,9 +81,10 @@ pub struct Sapling {
 pub fn saplings(neighbours: &[Neighbour], camera: &Camera) -> (Vec<Facet>, Vec<Sapling>) {
     let view = View::new(camera);
     let mut facets = Vec::new();
-    let known = neighbours
+    let mut known: Vec<_> = neighbours
         .iter()
         .enumerate()
+        .rev()
         .map(|(ix, neighbour)| {
             let side = if ix % 2 == 0 { -1.0 } else { 1.0 };
             let rank = (ix / 2) as f32;
@@ -99,6 +100,7 @@ pub fn saplings(neighbours: &[Neighbour], camera: &Camera) -> (Vec<Facet>, Vec<S
             Sapling { id: neighbour.id.clone(), at, reach: (view.unit() * SIDE * FAR * tall * 0.6).max(16.0) }
         })
         .collect();
+    known.reverse();
     (facets, known)
 }
 

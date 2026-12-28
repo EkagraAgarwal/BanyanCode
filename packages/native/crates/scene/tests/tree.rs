@@ -106,3 +106,12 @@ fn neighbours_stay_in_view_and_can_be_clicked() {
         }
     }
 }
+
+#[test]
+fn a_nearer_neighbour_is_drawn_over_a_farther_one() {
+    let neighbour = |ix: usize| Neighbour { id: format!("other_{ix}"), size: 0.7, state: Growth::Resting };
+    let others: Vec<_> = (0..6).map(neighbour).collect();
+    let (facets, known) = saplings(&others, &camera());
+    assert!(known.iter().zip(&others).all(|(known, other)| known.id == other.id));
+    assert!(facets.windows(2).all(|pair| pair[0].tone.haze >= pair[1].tone.haze));
+}
