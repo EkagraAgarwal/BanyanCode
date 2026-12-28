@@ -31,7 +31,7 @@ impl Camera {
     /// A point as seen from the camera: right, up and away, in world units.
     fn view(&self, point: V3) -> V3 {
         let focus = v3(self.focus[0].value, self.focus[1].value, self.focus[2].value);
-        (point - focus).rotate_y(self.yaw.value).rotate_x(self.pitch.value)
+        (point - focus).rotate_y(self.yaw.value).rotate_x(-self.pitch.value)
     }
 
     pub fn project(&self, point: V3) -> V2 {
@@ -46,7 +46,7 @@ impl Camera {
 
     /// The point of the ground, where y is 0, under a screen position. The camera must look down at it.
     pub fn ground(&self, at: V2) -> V3 {
-        let turn = |point: V3| point.rotate_x(-self.pitch.value).rotate_y(-self.yaw.value);
+        let turn = |point: V3| point.rotate_x(self.pitch.value).rotate_y(-self.yaw.value);
         let from = (at - self.viewport * 0.5) * (1.0 / self.zoom.value.max(f32::EPSILON));
         let away = turn(v3(0.0, 0.0, 1.0));
         let focus = v3(self.focus[0].value, self.focus[1].value, self.focus[2].value);
