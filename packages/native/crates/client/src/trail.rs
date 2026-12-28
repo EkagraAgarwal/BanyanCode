@@ -122,7 +122,13 @@ impl Trail {
 
     /// The chat of the current step stands at `reading` now. None means it follows the newest message.
     pub fn read(&mut self, reading: Option<Id>, now: Millis, store: &Store) {
-        eprintln!("read {reading:?} seen {:?} at {} of {} going {}", self.seen, self.at, self.steps.len(), self.going.is_some());
+        eprintln!(
+            "read {reading:?} seen {:?} at {} of {} going {}",
+            self.seen,
+            self.at,
+            self.steps.len(),
+            self.going.is_some()
+        );
         let Some(current) = self.steps.get_mut(self.at).filter(|_| !self.away) else { return };
         let session = current.session.clone();
         // The chat still shows the session the user just left.
