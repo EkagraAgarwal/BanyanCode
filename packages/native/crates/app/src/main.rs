@@ -4,6 +4,7 @@
 mod alerts;
 #[cfg(test)]
 mod contrast;
+mod mark;
 mod paint;
 mod readable;
 mod settings;

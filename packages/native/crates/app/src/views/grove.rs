@@ -19,6 +19,7 @@ use gpui_kit::{
     SharedString, Subscription, Window, canvas, div, px,
 };
 
+use crate::mark::{Cue, mark};
 use crate::paint::Shapes;
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
@@ -345,11 +346,11 @@ impl Grove {
             .map(|(tag, limb)| {
                 let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - tag_width };
                 let selected = focus.as_ref() == Some(&limb.id);
-                let dot = match limb.state {
-                    Growth::Growing => p.lime,
-                    Growth::Waiting => p.amber,
-                    Growth::Failed => p.coral,
-                    Growth::Done | Growth::Resting => p.moss,
+                let (cue, dot) = match limb.state {
+                    Growth::Growing => (Cue::Working, p.lime),
+                    Growth::Waiting => (Cue::Waiting, p.amber),
+                    Growth::Failed => (Cue::Failed, p.coral),
+                    Growth::Done | Growth::Resting => (Cue::Quiet, p.moss),
                 };
                 let id = limb.id.clone();
                 v_flex()
@@ -369,7 +370,7 @@ impl Grove {
                     .cursor_pointer()
                     .hover(|tag| tag.bg(p.lifted))
                     .child(
-                        h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
+                        h_flex().gap_1p5().child(mark(cue, 6., dot, cx)).child(
                             div().min_w_0().truncate().text_size(name_size).font_medium().child(limb.name.clone()),
                         ),
                     )

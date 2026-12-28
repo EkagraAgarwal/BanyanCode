@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::mark::{Cue, mark};
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette, scaled};
@@ -178,7 +179,7 @@ impl Shell {
                         .tooltip("Sessions")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
                 )
-                .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
+                .child(mark(run, 8., p.run(run), cx))
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
@@ -215,13 +216,15 @@ impl Shell {
 
     /// Tells the user in words when the service is away, with a way back.
     fn connection(&self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (tone, text, retry) = match &self.state.read(cx).connection {
+        let (cue, tone, text, retry) = match &self.state.read(cx).connection {
             Connection::Live | Connection::Demo => return None,
-            Connection::Starting(step) => (p.muted, step.clone(), false),
+            Connection::Starting(step) => (Cue::Working, p.muted, step.clone(), false),
             Connection::Lost(_) => {
-                (p.amber, "The connection to BanyanCode dropped. Trying again on its own.".into(), true)
+                (Cue::Waiting, p.amber, "The connection to BanyanCode dropped. Trying again on its own.".into(), true)
             }
-            Connection::Failed(reason) => (p.coral, format!("BanyanCode did not start: {reason}").into(), true),
+            Connection::Failed(reason) => {
+                (Cue::Failed, p.coral, format!("BanyanCode did not start: {reason}").into(), true)
+            }
         };
         Some(
             h_flex()
@@ -234,7 +237,7 @@ impl Shell {
                 .border_color(p.line)
                 .bg(p.lifted)
                 .text_sm()
-                .child(div().size(px(7.)).flex_none().rounded_full().bg(tone))
+                .child(mark(cue, 7., tone, cx))
                 .child(div().flex_1().min_w_0().child(text))
                 .when(retry, |bar| {
                     bar.child(

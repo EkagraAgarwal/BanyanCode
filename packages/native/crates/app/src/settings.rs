@@ -41,6 +41,8 @@ impl Default for Effects {
 pub struct Access {
     /// Moves the lightness of colours that are hard to read just far enough, in any scheme.
     pub readable_colors: bool,
+    /// Status marks differ in shape as well as colour.
+    pub shapes: bool,
 }
 
 /// What shows through the window. The Windows 11 materials fall back to solid elsewhere.
