@@ -186,6 +186,8 @@ pub struct Voxels {
     order: (i8, i8, i8),
     rebuild_at: Option<f32>,
     ripple_span: f32,
+    /// Worked out with the grid, because the view asks for it on every frame.
+    extent: (f32, f32, f32),
 }
 
 impl Default for Voxels {
@@ -201,6 +203,7 @@ impl Default for Voxels {
             order: (0, 0, 0),
             rebuild_at: None,
             ripple_span: 0.0,
+            extent: extent_of(&[]),
         }
     }
 }
@@ -241,6 +244,7 @@ impl Voxels {
         self.cubes.clear();
         self.ripple_span = 0.0;
         if tree.limbs.is_empty() {
+            self.extent = extent_of(&[]);
             self.built = Stage { calls: tree.leaves.clone(), ..Stage::default() };
             return;
         }
@@ -308,6 +312,7 @@ impl Voxels {
                 self.cubes.push(*cube);
             }
         }
+        self.extent = extent_of(&self.cubes);
     }
 
     fn exposed(&self, cube: Cube) -> bool {
@@ -822,12 +827,16 @@ impl Voxels {
 
     /// How far the cubes reach from the trunk, whichever way the tree is turned, and their lowest and highest point.
     pub fn extent(&self) -> (f32, f32, f32) {
-        let ends = self.cubes.iter().fold((0.0f32, NY, 0), |(reach, low, high), cube| {
-            let (x, z) = ((cube.x as i32 - NX / 2) as f32, (cube.z as i32 - NZ / 2) as f32);
-            (reach.max(x.hypot(z)), low.min(cube.y as i32), high.max(cube.y as i32))
-        });
-        ((ends.0 + 0.5) * S, (ends.1 - OY) as f32 * S, (ends.2 + 1 - OY) as f32 * S)
+        self.extent
     }
+}
+
+fn extent_of(cubes: &[Cube]) -> (f32, f32, f32) {
+    let ends = cubes.iter().fold((0.0f32, NY, 0), |(reach, low, high), cube| {
+        let (x, z) = ((cube.x as i32 - NX / 2) as f32, (cube.z as i32 - NZ / 2) as f32);
+        (reach.max(x.hypot(z)), low.min(cube.y as i32), high.max(cube.y as i32))
+    });
+    ((ends.0 + 0.5) * S, (ends.1 - OY) as f32 * S, (ends.2 + 1 - OY) as f32 * S)
 }
 
 /// The grid as the camera sees it: without perspective, turned a little so three faces of every cube show.
@@ -1102,6 +1111,25 @@ pub(super) fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_extent_follows_the_grid() {
+        let mut voxels = Voxels::default();
+        assert_eq!(voxels.extent(), extent_of(&voxels.cubes));
+        for count in [1usize, 4, 9, 0, 2] {
+            let limb = |ix: usize| crate::tree::LimbInput {
+                id: format!("limb {ix}"),
+                parent: ix.checked_sub(1).map(|ix| ix / 2),
+                born: 0.0,
+                ended: Some(2.0),
+                state: Growth::Done,
+            };
+            let mut tree = Tree::new(0.0);
+            tree.sync(&(0..count).map(limb).collect::<Vec<_>>(), &[]);
+            voxels.sync(&tree);
+            assert_eq!(voxels.extent(), extent_of(&voxels.cubes), "{count} limbs");
+        }
+    }
 
     #[test]
     fn rounding_without_floor_gives_the_same_cells() {
