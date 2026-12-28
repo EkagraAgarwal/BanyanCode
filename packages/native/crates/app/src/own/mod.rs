@@ -2,6 +2,7 @@
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
 pub mod hub;
+pub mod studio;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -49,6 +50,7 @@ impl Feature {
 
 pub const FEATURES: &[Feature] = &[
     // Colour studio
+    studio::FEATURE,
     // Scheme gallery
     // Schemes by time of day
     // Editor themes
