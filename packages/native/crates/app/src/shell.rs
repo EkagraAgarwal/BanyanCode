@@ -15,7 +15,7 @@ use crate::alerts::Alerts;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{chat, fleet, grove, map, palette, prompts, review, sessions, settings, terminal, timeline};
 
 actions!(
     banyan,
@@ -32,7 +32,8 @@ actions!(
         ShowReview,
         ShowTerminal,
         StopAgent,
-        GoLive
+        GoLive,
+        TogglePrompts
     ]
 );
 
@@ -59,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("5"), ShowTerminal, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
+        KeyBinding::new(main_key!("shift-d"), TogglePrompts, None),
     ]);
 }
 
@@ -72,6 +74,7 @@ pub struct Shell {
     review: Entity<review::Review>,
     terminal: Entity<terminal::Terminal>,
     chat: Entity<chat::Chat>,
+    prompts: Entity<prompts::Desk>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
     _subscriptions: Vec<Subscription>,
@@ -79,7 +82,9 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let prompts = cx.new(|cx| prompts::Desk::new(state.clone(), window, cx));
         let subscriptions = vec![
+            cx.observe(&prompts, |_, _, cx| cx.notify()),
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
                 Signal::Notice(text) => window.push_notification(Notification::warning(text.clone()), cx),
@@ -108,6 +113,7 @@ impl Shell {
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
+            prompts,
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
             alerts: Alerts::default(),
@@ -243,8 +249,9 @@ impl Shell {
 
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
+        let writing = self.prompts.read(cx).is_open(cx);
         let tabs = Stage::ALL.map(|(stage, label)| {
-            let active = stage == current;
+            let active = stage == current && !writing;
             div()
                 .id(label)
                 .role(Role::Tab)
@@ -264,6 +271,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
         let view = match current {
+            _ if writing => panel(&self.prompts).into_any_element(),
             Stage::Grove => panel(&self.grove).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
@@ -283,7 +291,8 @@ impl Shell {
                         .bg(Palette::sheer(p.lifted, cx))
                         .border_1()
                         .border_color(p.line_strong)
-                        .children(tabs),
+                        .children(tabs)
+                        .children(prompts::tab(&self.prompts, writing, p, cx)),
                 ),
             )
             .child(div().flex_1().min_h_0().child(view))
@@ -330,6 +339,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
             .on_action(cx.listener(|this, _: &GoLive, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))))
+            .on_action(cx.listener(|this, _: &TogglePrompts, window, cx| {
+                this.prompts.update(cx, |desk, cx| desk.toggle(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
                 this.state.update(cx, |state, cx| {
                     if let Some(id) = state.shown().cloned() {

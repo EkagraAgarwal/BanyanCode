@@ -1,0 +1,1 @@
+//! Slot for prompt history.

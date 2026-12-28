@@ -1,6 +1,6 @@
 //! What the user chose, kept in one small JSON file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -161,6 +161,10 @@ pub struct Settings {
     pub group_by_project: bool,
     /// Palette entries chosen lately, most recent first.
     pub palette_recent: Vec<String>,
+    /// A desk for writing prompts, as a tab beside the stage.
+    pub prompt_desk: bool,
+    /// Ids of the desk's tools that are switched on, see `views::prompts::TOOLS`.
+    pub prompt_tools: BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -188,6 +192,8 @@ impl Default for Settings {
             density: Density::Comfortable,
             group_by_project: false,
             palette_recent: Vec::new(),
+            prompt_desk: false,
+            prompt_tools: BTreeSet::new(),
         }
     }
 }

@@ -3,6 +3,7 @@ pub mod fleet;
 pub mod grove;
 pub mod map;
 pub mod palette;
+pub mod prompts;
 pub mod review;
 pub mod sessions;
 pub mod settings;
