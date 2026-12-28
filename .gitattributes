@@ -9,3 +9,5 @@ packages/client/src/effect/generated/** linguist-generated
 packages/client/src/effect/api/** linguist-generated
 packages/core/src/**/*.txt text eol=lf
 packages/httpapi-codegen/test/generated/*.ts text eol=lf
+packages/native/crates/app/src/views/desk/tools/mod.rs merge=union
+packages/native/crates/client/src/read/mod.rs merge=union

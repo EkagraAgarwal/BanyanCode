@@ -15,7 +15,7 @@ use crate::alerts::Alerts;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{chat, desk, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
 
 actions!(
     banyan,
@@ -71,6 +71,7 @@ pub struct Shell {
     fleet: Entity<fleet::Fleet>,
     review: Entity<review::Review>,
     terminal: Entity<terminal::Terminal>,
+    desk: Entity<desk::DeskView>,
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
@@ -107,6 +108,7 @@ impl Shell {
             fleet: cx.new(|cx| fleet::Fleet::new(state.clone(), window, cx)),
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
+            desk: cx.new(|cx| desk::DeskView::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
@@ -243,6 +245,7 @@ impl Shell {
 
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
+        let reading = desk::wanted(cx);
         let tabs = Stage::ALL.map(|(stage, label)| {
             let active = stage == current;
             div()
@@ -259,6 +262,7 @@ impl Shell {
                 .cursor_pointer()
                 .text_color(if active { p.text } else { p.muted })
                 .when(active, |tab| tab.bg(p.bg))
+                .when(stage == Stage::Desk && !reading, |tab| tab.hidden())
                 .hover(|tab| tab.text_color(p.text))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
@@ -269,6 +273,7 @@ impl Shell {
             Stage::Fleet => panel(&self.fleet).into_any_element(),
             Stage::Review => panel(&self.review).into_any_element(),
             Stage::Terminal => panel(&self.terminal).into_any_element(),
+            Stage::Desk => panel(&self.desk).into_any_element(),
         };
         v_flex()
             .size_full()

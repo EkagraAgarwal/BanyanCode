@@ -29,17 +29,19 @@ enum Section {
     Text,
     Motion,
     Behaviour,
+    Reading,
     Shortcuts,
     About,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str); 7] = [
+    const ALL: [(Self, &'static str); 8] = [
         (Self::Appearance, "Appearance"),
         (Self::Window, "Window"),
         (Self::Text, "Text and shape"),
         (Self::Motion, "Tree and motion"),
         (Self::Behaviour, "Behaviour"),
+        (Self::Reading, "Reading"),
         (Self::Shortcuts, "Shortcuts"),
         (Self::About, "About"),
     ];
@@ -638,6 +640,7 @@ impl Render for SettingsView {
             Section::Text => self.text_page(p, cx).into_any_element(),
             Section::Motion => self.motion_page(p, cx).into_any_element(),
             Section::Behaviour => self.behaviour_page(p, cx).into_any_element(),
+            Section::Reading => crate::views::desk::switches(p, cx).into_any_element(),
             Section::Shortcuts => self.shortcuts_page(p, window).into_any_element(),
             Section::About => self.about_page(p, cx).into_any_element(),
         };

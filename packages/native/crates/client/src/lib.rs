@@ -7,14 +7,22 @@
 //! * [`events`]: the reconnecting server event stream.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`demo`]: a scripted session that needs no server and no model.
+//! * [`change`]: diffs as data.
+//! * [`git`]: reads a local repository.
+//! * [`read`]: the logic behind the reading tools.
+//! * [`sample`]: a small real repository for the demo and the tests.
 
 pub mod api;
+pub mod change;
 pub mod demo;
 pub mod discovery;
 pub mod events;
+pub mod git;
 pub mod model;
 pub mod pty;
+pub mod read;
 pub mod runtime;
+pub mod sample;
 pub mod store;
 
 pub use api::{Api, ApiError};

@@ -37,15 +37,18 @@ pub enum Stage {
     Fleet,
     Review,
     Terminal,
+    /// Optional tools for reading code. Hidden while all of them are off.
+    Desk,
 }
 
 impl Stage {
-    pub const ALL: [(Self, &'static str); 5] = [
+    pub const ALL: [(Self, &'static str); 6] = [
         (Self::Grove, "Grove"),
         (Self::Map, "Code map"),
         (Self::Fleet, "Agents"),
         (Self::Review, "Review"),
         (Self::Terminal, "Terminal"),
+        (Self::Desk, "Reading"),
     ];
 }
 
