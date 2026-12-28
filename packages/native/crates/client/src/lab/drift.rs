@@ -212,7 +212,12 @@ fn user_text(message: &Message) -> Option<&str> {
 }
 
 /// The user's messages. A subagent starts from the task its lead gave it.
-fn asked<'a>(store: &'a Store, session: &'a SessionInfo, known: &'a Transcript, until: Millis) -> Vec<(Millis, &'a str)> {
+fn asked<'a>(
+    store: &'a Store,
+    session: &'a SessionInfo,
+    known: &'a Transcript,
+    until: Millis,
+) -> Vec<(Millis, &'a str)> {
     let past = || known.messages.iter().filter(move |message| message.time.created <= until);
     let mut asked: Vec<_> = past().filter_map(|message| Some((message.time.created, user_text(message)?))).collect();
     let Some(lead) = &session.parent else { return asked };
@@ -328,7 +333,9 @@ impl Bearings<'_> {
             return Place::new(Reach::Near, format!("The code graph links it to {}", name(known)));
         }
         let module = file.rsplit_once('.').map_or(file, |(module, _)| module);
-        if let Some((_, known)) = self.imports.iter().find(|(import, _)| covers(import, module) || covers(module, import)) {
+        if let Some((_, known)) =
+            self.imports.iter().find(|(import, _)| covers(import, module) || covers(module, import))
+        {
             return Place::new(Reach::Near, format!("{} imports it", name(known)));
         }
         let folder = parent(file);
@@ -384,13 +391,19 @@ impl Bearings<'_> {
                     self.found.entry(hit.clone()).or_insert_with(|| short(pattern, 40));
                 }
             }
-            let why = word.map_or_else(|| "Searches a named folder".into(), |word| format!("Searches for \"{word}\" from the ask"));
+            let why = word.map_or_else(
+                || "Searches a named folder".into(),
+                |word| format!("Searches for \"{word}\" from the ask"),
+            );
             return Place::new(Reach::Asked, why);
         }
         if let Some(term) = self.ask.term(folder) {
             return Place::new(Reach::Asked, format!("Searches in {folder}, which has \"{}\" from the ask", term.word));
         }
-        let known = hits.iter().filter(|_| hits.len() <= BROAD).find(|hit| self.file(hit, 0.0, false, "").reach == Reach::Asked);
+        let known = hits
+            .iter()
+            .filter(|_| hits.len() <= BROAD)
+            .find(|hit| self.file(hit, 0.0, false, "").reach == Reach::Asked);
         match known {
             Some(hit) => Place::new(Reach::Near, format!("It finds {}", name(hit))),
             None => Place::new(Reach::Far, "Nothing in the ask leads here"),
@@ -458,7 +471,22 @@ fn hits(tool: &ToolPart, bearings: &Bearings) -> Vec<String> {
 
 fn is_check(command: &str) -> bool {
     let words = ask::split(command);
-    let checks = ["test", "tests", "typecheck", "tsc", "lint", "build", "check", "clippy", "fmt", "format", "pytest", "vitest", "jest", "install"];
+    let checks = [
+        "test",
+        "tests",
+        "typecheck",
+        "tsc",
+        "lint",
+        "build",
+        "check",
+        "clippy",
+        "fmt",
+        "format",
+        "pytest",
+        "vitest",
+        "jest",
+        "install",
+    ];
     words.iter().any(|word| checks.contains(&word.as_str()))
 }
 
@@ -505,7 +533,14 @@ fn see(tool: &ToolPart, at: Millis, bearings: &mut Bearings, before: Option<&Ste
             || (String::new(), String::new(), false, Reach::Asked),
             |step| (step.folder.clone(), step.subject.clone(), step.is_file, step.reach.min(Reach::Far)),
         );
-        vec![Seen { text, subject, folder, is_file, place: Place::new(reach, "Goes with the step before it"), weight: 0.0 }]
+        vec![Seen {
+            text,
+            subject,
+            folder,
+            is_file,
+            place: Place::new(reach, "Goes with the step before it"),
+            weight: 0.0,
+        }]
     };
     match kind {
         ToolKind::Read | ToolKind::Edit => {
@@ -540,7 +575,8 @@ fn see(tool: &ToolPart, at: Millis, bearings: &mut Bearings, before: Option<&Ste
         ToolKind::Shell => {
             let command = field(input, &["command", "code"]).unwrap_or_default();
             let text = format!("{verb} {}", short(command.lines().next().unwrap_or_default(), 70));
-            let crossed = bearings.ask.limits.iter().position(|limit| limit.since <= at && limit.forbids_command(command));
+            let crossed =
+                bearings.ask.limits.iter().position(|limit| limit.since <= at && limit.forbids_command(command));
             if let Some(ix) = crossed {
                 let why = format!("Crosses a limit: {}", bearings.ask.limits[ix].text);
                 let place = Place { reach: Reach::OffLimits, why, limit: Some(ix) };
@@ -558,7 +594,8 @@ fn see(tool: &ToolPart, at: Millis, bearings: &mut Bearings, before: Option<&Ste
                 let place = bearings.file(&file, at, change && !failed, "");
                 (file, place)
             });
-            let farthest = places.max_by_key(|(_, place)| if change { place.reach as i8 } else { -(place.reach as i8) });
+            let farthest =
+                places.max_by_key(|(_, place)| if change { place.reach as i8 } else { -(place.reach as i8) });
             let Some((file, place)) = farthest else { return neutral(text) };
             bearings.learn(&file, &place, "");
             let folder = if ask::ending(&file).is_empty() { file.clone() } else { parent(&file).to_owned() };
@@ -586,7 +623,18 @@ fn see(tool: &ToolPart, at: Millis, bearings: &mut Bearings, before: Option<&Ste
 fn evidence(tool: &ToolPart) -> String {
     let Some(input) = tool.state.input() else { return String::new() };
     let keys: &[&str] = match ToolKind::of(&tool.name) {
-        ToolKind::Edit => &["path", "filePath", "file_path", "file", "newString", "newText", "new_string", "content", "patch", "patchText"],
+        ToolKind::Edit => &[
+            "path",
+            "filePath",
+            "file_path",
+            "file",
+            "newString",
+            "newText",
+            "new_string",
+            "content",
+            "patch",
+            "patchText",
+        ],
         ToolKind::Agent => &["title", "description", "prompt"],
         _ => &["path", "filePath", "file_path", "pattern", "query", "symbol", "command", "url"],
     };

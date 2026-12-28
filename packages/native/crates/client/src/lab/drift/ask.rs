@@ -153,7 +153,8 @@ fn is_path(token: &str) -> bool {
     }
     let path = token.replace('\\', "/");
     let last = name(&path);
-    if matches!(last, "Makefile" | "Dockerfile") || (last.len() > ending(&path).len() + 1 && listed(ENDINGS, ending(&path)))
+    if matches!(last, "Makefile" | "Dockerfile")
+        || (last.len() > ending(&path).len() + 1 && listed(ENDINGS, ending(&path)))
     {
         return true;
     }
@@ -408,10 +409,9 @@ fn pieces(sentence: &str) -> Vec<Part> {
     text.split(", ")
         .filter_map(|piece| {
             let mut piece = piece.trim();
-            while let Some(rest) = ["and ", "or ", "then ", "also ", "please ", "so ", "but "]
-                .iter()
-                .find_map(|lead| piece.get(..lead.len()).filter(|head| head.eq_ignore_ascii_case(lead)).map(|_| &piece[lead.len()..]))
-            {
+            while let Some(rest) = ["and ", "or ", "then ", "also ", "please ", "so ", "but "].iter().find_map(|lead| {
+                piece.get(..lead.len()).filter(|head| head.eq_ignore_ascii_case(lead)).map(|_| &piece[lead.len()..])
+            }) {
                 piece = rest.trim_start();
             }
             let (terms, paths) = (terms(piece), paths(piece));
@@ -507,14 +507,16 @@ fn rule(clause: &str) -> Option<(usize, Rule)> {
         let near = &words[at.saturating_sub(2)..(at + 3).min(words.len())];
         let named = paths(&clause[from..]);
         let changes = near.iter().any(|word| listed(TOUCH, word));
-        if changes && !named.is_empty() || !named.is_empty() && near.iter().any(|word| listed("in inside within", word)) {
+        if changes && !named.is_empty() || !named.is_empty() && near.iter().any(|word| listed("in inside within", word))
+        {
             return Some((0, Rule::Only { paths: named }));
         }
         return None;
     }
     let from = at_word(&lower, "keep")?;
     let leads = lower[..from].trim_end();
-    let command = leads.is_empty() || ["must", "should", "to", "please", "and"].iter().any(|lead| leads.ends_with(lead));
+    let command =
+        leads.is_empty() || ["must", "should", "to", "please", "and"].iter().any(|lead| leads.ends_with(lead));
     let same = ["as is", "unchanged", "untouched", "as it is"].iter().any(|end| lower[from..].contains(end));
     command.then(|| (0, if same { avoid(&clause[from + 4..]) } else { Rule::Words }))
 }
@@ -535,15 +537,31 @@ fn forbidden(after: &str, verb: &str) -> Rule {
     if !listed(TOUCH, verb) {
         return Rule::Words;
     }
-    if paths(object).is_empty() && ["anything else", "any other", "other files", "other code"].iter().any(|all| whole.contains(all)) {
+    if paths(object).is_empty()
+        && ["anything else", "any other", "other files", "other code"].iter().any(|all| whole.contains(all))
+    {
         return Rule::Only { paths: Vec::new() };
     }
     avoid(object)
 }
 
 fn avoid(object: &str) -> Rule {
-    let ends = [" until ", " because ", " so ", " when ", " if ", " unless ", " yet", " for now", " here", " in this ",
-        " unchanged", " untouched", " as is", " as it is"];
+    let ends = [
+        " until ",
+        " because ",
+        " so ",
+        " when ",
+        " if ",
+        " unless ",
+        " yet",
+        " for now",
+        " here",
+        " in this ",
+        " unchanged",
+        " untouched",
+        " as is",
+        " as it is",
+    ];
     let end = ends.iter().filter_map(|end| object.find(end)).min().unwrap_or(object.len());
     let object = &object[..end];
     let paths = paths(object);

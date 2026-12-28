@@ -2,15 +2,17 @@
 
 use std::rc::Rc;
 
-use banyan_client::lab::drift::{Chart, Course, Detour, EXAMPLE, Held, Leg, Reach, Step, Touched, Verdict, folder_name};
+use banyan_client::lab::drift::{
+    Chart, Course, Detour, EXAMPLE, Held, Leg, Reach, Step, Touched, Verdict, folder_name,
+};
 use banyan_client::{Id, ToolKind};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, Hsla, KeyDownEvent, MouseButton, MouseMoveEvent, SharedString, Stateful, Window, canvas, div,
-    px, relative,
+    AnyElement, Context, Div, Hsla, KeyDownEvent, MouseButton, MouseMoveEvent, SharedString, Stateful, Window, canvas,
+    div, px, relative,
 };
 
 use super::chart::{self, Frame, Look};
@@ -81,17 +83,13 @@ impl Compass {
             .pb_2()
             .gap_3()
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_base().font_semibold().child("Drift compass"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(p.muted)
-                            .truncate()
-                            .child("Is each agent still doing what you asked? A hint from plain rules, not a verdict."),
-                    ),
+                v_flex().flex_1().min_w_0().child(div().text_base().font_semibold().child("Drift compass")).child(
+                    div()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .truncate()
+                        .child("Is each agent still doing what you asked? A hint from plain rules, not a verdict."),
+                ),
             )
             .when(motion && count > 1, |row| {
                 row.child(
@@ -112,7 +110,8 @@ impl Compass {
             .iter()
             .map(|id| {
                 let session = state.store.session(id);
-                let lead = session.and_then(|session| session.info.parent.as_ref()).map(|lead| state.store.session(lead));
+                let lead =
+                    session.and_then(|session| session.info.parent.as_ref()).map(|lead| state.store.session(lead));
                 let name = title(session);
                 let hint = lead.map_or_else(|| name.clone(), |lead| format!("{name}, for {}", title(lead)));
                 (id.clone(), name, hint, session.is_some_and(|session| session.run.is_live()))
@@ -170,10 +169,17 @@ impl Compass {
             .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
             .child(if live { dot.bg(color) } else { dot.border_1().border_color(color) })
             .child(
-                div().max_w(px(150.)).truncate().text_xs().text_color(if on || live { p.text } else { p.muted }).child(name),
+                div()
+                    .max_w(px(150.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(if on || live { p.text } else { p.muted })
+                    .child(name),
             )
             .children(
-                drift.map(|drift| div().text_xs().text_color(color).child(format!("{}%", (drift * 100.0).round() as i32))),
+                drift.map(|drift| {
+                    div().text_xs().text_color(color).child(format!("{}%", (drift * 100.0).round() as i32))
+                }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
@@ -187,7 +193,11 @@ impl Compass {
         let frame = Frame::new(width, height);
         let shown = self.playing.unwrap_or(course.steps.len().saturating_sub(1) as f32);
         let marked = self.marked().filter(|_| self.playing.is_none());
-        let span = self.draft.as_ref().and_then(|draft| course.detours.get(draft.detour)).map(|detour| (detour.from, detour.to));
+        let span = self
+            .draft
+            .as_ref()
+            .and_then(|draft| course.detours.get(draft.detour))
+            .map(|detour| (detour.from, detour.to));
         let look = Look { frame, palette: p, shown, marked, span };
         let (known, this) = (self.sea.clone(), cx.entity());
         let (drawn, places) = (course.clone(), chart.clone());
@@ -241,7 +251,11 @@ impl Compass {
         let Some(step) = course.steps.get(ix) else { return div() };
         let (words, color) = reach_words(step.reach, p);
         let latest = ix == last && self.marked().is_none();
-        let place = format!("{}{}", if latest { "Latest step" } else { "Step" }, if latest { String::new() } else { format!(" {} of {}", ix + 1, last + 1) });
+        let place = format!(
+            "{}{}",
+            if latest { "Latest step" } else { "Step" },
+            if latest { String::new() } else { format!(" {} of {}", ix + 1, last + 1) }
+        );
         v_flex()
             .px_3()
             .py_2()
@@ -287,13 +301,11 @@ impl Compass {
                 .items_end()
                 .cursor_pointer()
                 .when(marked == Some(ix), |bar| bar.bg(p.lifted))
-                .child(
-                    div()
-                        .w_full()
-                        .min_h(px(2.))
-                        .h(relative(drift.clamp(0.0, 1.0)))
-                        .bg(if ix > shown { p.line } else { color }),
-                )
+                .child(div().w_full().min_h(px(2.)).h(relative(drift.clamp(0.0, 1.0))).bg(if ix > shown {
+                    p.line
+                } else {
+                    color
+                }))
                 .on_hover(cx.listener(move |this, over, _, cx| {
                     this.hover = if *over { Some(ix) } else { this.hover.filter(|known| *known != ix) };
                     cx.notify();
@@ -362,7 +374,13 @@ impl Compass {
                 asked.child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().text_xs().text_color(p.amber).child("Earlier messages are not loaded, so the first ask may be missing."))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(p.amber)
+                                .child("Earlier messages are not loaded, so the first ask may be missing."),
+                        )
                         .child(Button::new("drift-older").xsmall().outline().label("Load").on_click(cx.listener(
                             move |this, _, _, cx| this.state.update(cx, |state, cx| state.load_older(&id, cx)),
                         ))),
@@ -410,7 +428,9 @@ impl Compass {
             let (name, color, note, hint) = match touched {
                 Touched::Worked => ("circle-check", p.leaf, None, "A change mentions this"),
                 Touched::Handed => ("users", p.moss, Some("With a subagent"), "A subagent got this part"),
-                Touched::LookedAt => ("eye", p.sky, Some("Looked at, nothing changed"), "Read or searched, but no change yet"),
+                Touched::LookedAt => {
+                    ("eye", p.sky, Some("Looked at, nothing changed"), "Read or searched, but no change yet")
+                }
                 Touched::Not => ("circle", p.amber, Some("Not started"), "No step mentions this"),
             };
             row(("drift-part", ix).into(), name, color, part.text.clone(), note.map(str::to_owned), hint.to_owned(), p)
@@ -456,7 +476,11 @@ impl Compass {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().child(format!("Close to the ask: {}, {}", steps(*count), money(*cost))))
+                            .child(div().text_sm().child(format!(
+                                "Close to the ask: {}, {}",
+                                steps(*count),
+                                money(*cost)
+                            )))
                             .when(!story.is_empty(), |leg| {
                                 leg.child(div().text_xs().text_color(p.muted).child(sentence(story)))
                             }),
@@ -471,19 +495,32 @@ impl Compass {
         way
     }
 
-    fn detour(&self, id: &Id, ix: usize, course: &Course, detour: &Detour, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn detour(
+        &self,
+        id: &Id,
+        ix: usize,
+        course: &Course,
+        detour: &Detour,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let color = if detour.crossed.is_some() { p.coral } else { p.amber };
         let example = &**id == EXAMPLE;
         let head = format!("Detour: {}, {} in {}", steps(detour.steps), money(detour.cost), detour.place());
         let after = detour.after.as_ref().map(|after| format!("It began after: {after}"));
-        let crossed = detour.crossed.and_then(|limit| course.ask.limits.get(limit)).map(|limit| format!("Crossed: {}", limit.text));
+        let crossed = detour
+            .crossed
+            .and_then(|limit| course.ask.limits.get(limit))
+            .map(|limit| format!("Crossed: {}", limit.text));
         let (allow_id, allow) = (id.clone(), detour.clone());
         let compose = |split: bool, text: String| {
-            cx.listener(move |this: &mut Compass, _: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut Context<Compass>| {
-                let open = this.draft.as_ref().is_some_and(|draft| draft.detour == ix && draft.split == split);
-                this.draft = (!open).then(|| Draft { detour: ix, text: text.clone(), split });
-                cx.notify();
-            })
+            cx.listener(
+                move |this: &mut Compass, _: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut Context<Compass>| {
+                    let open = this.draft.as_ref().is_some_and(|draft| draft.detour == ix && draft.split == split);
+                    this.draft = (!open).then(|| Draft { detour: ix, text: text.clone(), split });
+                    cx.notify();
+                },
+            )
         };
         let buttons = h_flex()
             .flex_wrap()
@@ -576,7 +613,11 @@ impl Compass {
             .border_1()
             .border_color(p.line_strong)
             .bg(p.bg)
-            .child(div().text_xs().text_color(p.faint).child(if example { "Example of a suggested message" } else { "Suggested message" }))
+            .child(div().text_xs().text_color(p.faint).child(if example {
+                "Example of a suggested message"
+            } else {
+                "Suggested message"
+            }))
             .child(div().text_xs().child(draft.text.clone()))
             .when(!example, |card| card.child(buttons))
     }
@@ -728,14 +769,16 @@ fn legend(course: &Course, p: Palette) -> Div {
         (ToolKind::Web, "Web"),
     ];
     let used = |kind: ToolKind| course.steps.iter().any(|step: &Step| step.kind == kind && !step.is_neutral());
-    h_flex().flex_wrap().gap_3().px_3().pt_2().children(kinds.into_iter().filter(|(kind, _)| used(*kind)).map(|(kind, name)| {
-        h_flex()
-            .gap_1p5()
-            .text_xs()
-            .text_color(p.muted)
-            .child(div().size(px(if kind == ToolKind::Edit { 9. } else { 7. })).rounded_full().bg(p.tool(kind)))
-            .child(name)
-    }))
+    h_flex().flex_wrap().gap_3().px_3().pt_2().children(kinds.into_iter().filter(|(kind, _)| used(*kind)).map(
+        |(kind, name)| {
+            h_flex()
+                .gap_1p5()
+                .text_xs()
+                .text_color(p.muted)
+                .child(div().size(px(if kind == ToolKind::Edit { 9. } else { 7. })).rounded_full().bg(p.tool(kind)))
+                .child(name)
+        },
+    ))
 }
 
 impl Render for Compass {

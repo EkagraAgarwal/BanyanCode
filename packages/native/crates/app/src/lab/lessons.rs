@@ -233,8 +233,10 @@ impl Lessons {
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().to_string();
         let lessons = self.report.lessons.iter().enumerate();
-        let shown: Vec<usize> =
-            lessons.filter(|(_, lesson)| self.filter.takes(lesson) && lesson.matches(&query)).map(|(ix, _)| ix).collect();
+        let shown: Vec<usize> = lessons
+            .filter(|(_, lesson)| self.filter.takes(lesson) && lesson.matches(&query))
+            .map(|(ix, _)| ix)
+            .collect();
         // One more row for the notes under the last card.
         let rows = shown.len() + 1;
         if rows == self.list.item_count() {
@@ -392,44 +394,40 @@ impl Lessons {
                     }))
             })
         });
-        v_flex()
-            .flex_none()
-            .w_full()
-            .items_center()
-            .px_5()
-            .pt_4()
-            .pb_3()
-            .border_b_1()
-            .border_color(p.line)
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(MEASURE))
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_lg().font_semibold().child("Shared lessons"))
-                            .child(div().text_sm().text_color(p.muted).child(headline(&self.report)))
-                            .when(!live, |title| {
-                                title.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(p.amber)
-                                        .child("You are looking at the past, so nobody can be told anything now."),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_3()
-                            .child(div().w(px(260.)).child(
-                                Input::new(&self.search).small().prefix(Icon::new(IconName::Search).small()).cleanable(true),
-                            ))
-                            .child(h_flex().gap_1().children(filters)),
-                    ),
-            )
+        v_flex().flex_none().w_full().items_center().px_5().pt_4().pb_3().border_b_1().border_color(p.line).child(
+            v_flex()
+                .w_full()
+                .max_w(px(MEASURE))
+                .gap_3()
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_lg().font_semibold().child("Shared lessons"))
+                        .child(div().text_sm().text_color(p.muted).child(headline(&self.report)))
+                        .when(!live, |title| {
+                            title.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.amber)
+                                    .child("You are looking at the past, so nobody can be told anything now."),
+                            )
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(
+                            div().w(px(260.)).child(
+                                Input::new(&self.search)
+                                    .small()
+                                    .prefix(Icon::new(IconName::Search).small())
+                                    .cleanable(true),
+                            ),
+                        )
+                        .child(h_flex().gap_1().children(filters)),
+                ),
+        )
     }
 
     /// What the cards leave out, so nobody has to guess.
@@ -447,12 +445,13 @@ impl Lessons {
         if self.report.thrown > 0 {
             let count = self.report.thrown;
             notes = notes.child(
-                h_flex()
-                    .gap_2()
-                    .child(line(format!("{count} thrown away.")))
-                    .child(Button::new("lessons-bring-back").ghost().xsmall().label("Bring back").on_click(
-                        cx.listener(|this, _, _, cx| this.bring_back(cx)),
-                    )),
+                h_flex().gap_2().child(line(format!("{count} thrown away."))).child(
+                    Button::new("lessons-bring-back")
+                        .ghost()
+                        .xsmall()
+                        .label("Bring back")
+                        .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
+                ),
             );
         }
         if unread > 0 {

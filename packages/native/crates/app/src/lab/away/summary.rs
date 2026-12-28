@@ -147,14 +147,13 @@ impl Away {
                 .border_1()
                 .border_color(if blamed { p.amber } else { p.line })
                 .bg(p.raised)
-                .child(
-                    div().flex_none().pt(px(6.)).pl_2().child(
-                        Icon::empty()
-                            .path("icons/hourglass.svg")
-                            .size(px(16.))
-                            .text_color(if blamed { p.amber } else { p.faint }),
-                    ),
-                )
+                .child(div().flex_none().pt(px(6.)).pl_2().child(
+                    Icon::empty().path("icons/hourglass.svg").size(px(16.)).text_color(if blamed {
+                        p.amber
+                    } else {
+                        p.faint
+                    }),
+                ))
                 .child(v_flex().flex_1().min_w_0().children(rows)),
         )
     }
@@ -169,10 +168,12 @@ impl Away {
             h_flex()
                 .gap_3()
                 .text_sm()
-                .child(div().text_color(p.muted).child(format!(
-                    "Unattended mode allowed {} and held {held} for you.",
-                    count(allowed, "request")
-                )))
+                .child(
+                    div().text_color(p.muted).child(format!(
+                        "Unattended mode allowed {} and held {held} for you.",
+                        count(allowed, "request")
+                    )),
+                )
                 .child(Button::new("see-log").small().outline().label("See them").on_click(cx.listener(
                     |this, _, _, cx| {
                         this.tab = Tab::Unattended;
@@ -222,17 +223,12 @@ impl Away {
             .cursor_pointer()
             .hover(|row| row.bg(p.lifted))
             .child(div().flex_none().mt(px(6.)).size(px(8.)).rounded_full().bg(tone(line.topic, p)))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(div().text_sm().child(line.text.clone()))
-                    .children(line.detail.clone().map(|detail| {
-                        let text = if code { mono(cx) } else { div().text_sm() };
-                        text.w_full().truncate().text_color(p.muted).child(detail)
-                    })),
-            )
+            .child(v_flex().flex_1().min_w_0().gap(px(2.)).child(div().text_sm().child(line.text.clone())).children(
+                line.detail.clone().map(|detail| {
+                    let text = if code { mono(cx) } else { div().text_sm() };
+                    text.w_full().truncate().text_color(p.muted).child(detail)
+                }),
+            ))
             .child(
                 div()
                     .flex_none()
@@ -247,17 +243,33 @@ impl Away {
     fn ribbons(&self, report: &Report, p: Palette, cx: &mut Context<Self>) -> Div {
         let at = now();
         let more = report.lanes.len().saturating_sub(LANES);
-        let rows: Vec<_> =
-            report.lanes.iter().take(LANES).enumerate().map(|(ix, lane)| self.ribbon(ix, lane, report, p, cx)).collect();
+        let rows: Vec<_> = report
+            .lanes
+            .iter()
+            .take(LANES)
+            .enumerate()
+            .map(|(ix, lane)| self.ribbon(ix, lane, report, p, cx))
+            .collect();
         let axis = [0.0, 0.5, 1.0].map(|share| clock::at(report.span.from + report.span.length() * share, at));
-        let legend = [("Working", Kind::Working), ("Waiting for you", Kind::Waiting), ("Failed", Kind::Failed), ("Idle", Kind::Idle)];
+        let legend = [
+            ("Working", Kind::Working),
+            ("Waiting for you", Kind::Waiting),
+            ("Failed", Kind::Failed),
+            ("Idle", Kind::Idle),
+        ];
         section("Where the time went", None, p)
             .child(h_flex().flex_wrap().gap_4().children(legend.map(|(label, kind)| {
                 h_flex()
                     .gap(px(6.))
                     .text_xs()
                     .text_color(p.muted)
-                    .child(div().w(px(12.)).h(if kind == Kind::Idle { px(3.) } else { px(9.) }).rounded(px(2.)).bg(paint(kind, p)))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .h(if kind == Kind::Idle { px(3.) } else { px(9.) })
+                            .rounded(px(2.))
+                            .bg(paint(kind, p)),
+                    )
                     .child(label)
             })))
             .child(v_flex().w_full().children(rows))
@@ -273,11 +285,19 @@ impl Away {
                     .child(div().w(px(58.)).flex_none()),
             )
             .when(more > 0, |section| {
-                section.child(div().px_2().text_xs().text_color(p.muted).child(format!("{} more", count(more, "session"))))
+                section
+                    .child(div().px_2().text_xs().text_color(p.muted).child(format!("{} more", count(more, "session"))))
             })
     }
 
-    fn ribbon(&self, ix: usize, lane: &Lane, report: &Report, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn ribbon(
+        &self,
+        ix: usize,
+        lane: &Lane,
+        report: &Report,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (id, total) = (lane.session.clone(), report.span.length().max(1.0));
         let blocks = lane.segments.iter().map(|segment| {
             let left = ((segment.span.from - report.span.from) / total) as f32;
@@ -353,7 +373,9 @@ impl Away {
                         .text_xs()
                         .when(added > 0, |row| row.child(div().text_color(p.leaf).child(format!("+{added}"))))
                         .when(removed > 0, |row| row.child(div().text_color(p.coral).child(format!("-{removed}"))))
-                        .child(div().w(px(48.)).text_right().text_color(p.muted).child(count(folder.files.len(), "file"))),
+                        .child(
+                            div().w(px(48.)).text_right().text_color(p.muted).child(count(folder.files.len(), "file")),
+                        ),
                 )
         });
         let rows: Vec<_> = rows.collect();

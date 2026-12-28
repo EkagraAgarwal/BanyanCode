@@ -140,7 +140,13 @@ pub fn queue(store: &Store, shelf: &Shelf, now: Millis) -> Queue {
         let item = permission(store, request);
         let project = store.session(&request.session).map_or_else(
             || request.session.to_string(),
-            |known| if known.info.project.is_empty() { known.info.location.directory.clone() } else { known.info.project.clone() },
+            |known| {
+                if known.info.project.is_empty() {
+                    known.info.location.directory.clone()
+                } else {
+                    known.info.project.clone()
+                }
+            },
         );
         let Need::Permission { action, subject, .. } = &item.need else { continue };
         match groups.entry((project, action.clone(), subject.clone())) {
@@ -198,7 +204,11 @@ fn permission(store: &Store, request: &PermissionRequest) -> Item {
         .iter()
         .find_map(|key| request.metadata.get(*key)?.as_str())
         .or_else(|| input?.get("workdir")?.as_str());
-    let reading = if is_shell { reading::read(&subject, project, folder) } else { Reading::one(plain(&action, request, project)) };
+    let reading = if is_shell {
+        reading::read(&subject, project, folder)
+    } else {
+        Reading::one(plain(&action, request, project))
+    };
     Item {
         key: request.id.clone(),
         since: call.as_ref().map(|(_, at)| *at).or_else(|| quiet_since(store, &request.session)),
@@ -226,17 +236,40 @@ fn plain(action: &str, request: &PermissionRequest, project: &str) -> Step {
         ToolKind::Edit => {
             let where_to = if outside { " outside the project folder" } else { " in the project folder" };
             let risk = if outside { Risk::Careful } else { Risk::Mild };
-            Step { outside, ..known(format!("Changes {}{where_to}.", what("a file")), risk, if outside { Undo::Hard } else { Undo::Easy }) }
+            Step {
+                outside,
+                ..known(
+                    format!("Changes {}{where_to}.", what("a file")),
+                    risk,
+                    if outside { Undo::Hard } else { Undo::Easy },
+                )
+            }
         }
-        ToolKind::Read | ToolKind::Search => {
-            Step { outside, ..known(format!("Reads {}. Changes nothing.", what("a file")), if outside { Risk::Careful } else { Risk::Safe }, Undo::Nothing) }
+        ToolKind::Read | ToolKind::Search => Step {
+            outside,
+            ..known(
+                format!("Reads {}. Changes nothing.", what("a file")),
+                if outside { Risk::Careful } else { Risk::Safe },
+                Undo::Nothing,
+            )
+        },
+        ToolKind::Web => known(
+            "Reads a page on the web. The address it asks for leaves this computer.".into(),
+            Risk::Mild,
+            Undo::Nothing,
+        ),
+        ToolKind::Agent => known(
+            format!("Starts another agent: {}. It spends tokens of its own.", request.resources.join(", ")),
+            Risk::Mild,
+            Undo::Easy,
+        ),
+        _ if action == "external_directory" => Step {
+            outside: true,
+            ..known("Works in a folder outside the project.".into(), Risk::Careful, Undo::Nothing)
+        },
+        _ if action == "skill" => {
+            known("Reads a skill, which gives the agent new instructions.".into(), Risk::Mild, Undo::Nothing)
         }
-        ToolKind::Web => known("Reads a page on the web. The address it asks for leaves this computer.".into(), Risk::Mild, Undo::Nothing),
-        ToolKind::Agent => known(format!("Starts another agent: {}. It spends tokens of its own.", request.resources.join(", ")), Risk::Mild, Undo::Easy),
-        _ if action == "external_directory" => {
-            Step { outside: true, ..known("Works in a folder outside the project.".into(), Risk::Careful, Undo::Nothing) }
-        }
-        _ if action == "skill" => known("Reads a skill, which gives the agent new instructions.".into(), Risk::Mild, Undo::Nothing),
         _ => Step {
             text: format!("Uses the tool {}. I do not know what it does.", action.replace('_', " ")),
             risk: Risk::Careful,
@@ -319,13 +352,26 @@ impl Trouble {
     pub fn of(error: &StructuredError) -> Self {
         let text = format!("{} {}", error.kind, error.message).to_lowercase();
         let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
-        if has(&["context_overflow", "context length", "context window", "no longer fits", "too many tokens", "prompt is too long"]) {
+        if has(&[
+            "context_overflow",
+            "context length",
+            "context window",
+            "no longer fits",
+            "too many tokens",
+            "prompt is too long",
+        ]) {
             Self::Context
-        } else if has(&["overloaded", "unavailable", "server_error", "internal server"]) || matches!(error.status, Some(500 | 502 | 503 | 529)) {
+        } else if has(&["overloaded", "unavailable", "server_error", "internal server"])
+            || matches!(error.status, Some(500 | 502 | 503 | 529))
+        {
             Self::Overloaded
-        } else if has(&["rate limit", "rate_limit", "quota", "usage limit", "too many requests", "billing", "credit"]) || matches!(error.status, Some(402 | 429)) {
+        } else if has(&["rate limit", "rate_limit", "quota", "usage limit", "too many requests", "billing", "credit"])
+            || matches!(error.status, Some(402 | 429))
+        {
             Self::Limit
-        } else if has(&["api key", "unauthorized", "authentication", "forbidden", "credential"]) || matches!(error.status, Some(401 | 403)) {
+        } else if has(&["api key", "unauthorized", "authentication", "forbidden", "credential"])
+            || matches!(error.status, Some(401 | 403))
+        {
             Self::Account
         } else if has(&["timeout", "timed out", "network", "econn", "socket", "connection", "dns"]) {
             Self::Network
@@ -366,7 +412,9 @@ impl Trouble {
             Self::Overloaded | Self::Limit | Self::Account | Self::Network => {
                 "You were cut off by a problem with the model provider. Check what is already done, then carry on from there."
             }
-            Self::Context => "The conversation got too long and you were cut off. Sum up what is done and what is left, then carry on.",
+            Self::Context => {
+                "The conversation got too long and you were cut off. Sum up what is done and what is left, then carry on."
+            }
             Self::Tool | Self::Unknown => {
                 "You stopped with an error. Look at what went wrong, check what is already done, then carry on. Try another way if the same step fails again."
             }
@@ -462,9 +510,7 @@ pub fn lead_up(store: &Store, session: &str, call: Option<&str>, count: usize) -
 /// The options a number key can pick, in the order they show: field key, value.
 pub fn picks(form: &FormInfo) -> Vec<(String, String)> {
     let shown = form.fields.iter().filter(|field| !field.hidden);
-    shown
-        .flat_map(|field| options(field).into_iter().map(|(value, ..)| (field.key.clone(), value)))
-        .collect()
+    shown.flat_map(|field| options(field).into_iter().map(|(value, ..)| (field.key.clone(), value))).collect()
 }
 
 /// Value, label and description of each choice of a field.
@@ -472,12 +518,18 @@ pub fn options(field: &FormField) -> Vec<(String, String, Option<String>)> {
     if field.kind == "boolean" {
         return vec![("true".into(), "Yes".into(), None), ("false".into(), "No".into(), None)];
     }
-    field.options.iter().map(|option| (option.value.clone(), option.label.clone(), option.description.clone())).collect()
+    field
+        .options
+        .iter()
+        .map(|option| (option.value.clone(), option.label.clone(), option.description.clone()))
+        .collect()
 }
 
 /// Whether a field has a line to write in.
 pub fn writes(field: &FormField) -> bool {
-    !field.hidden && !matches!(field.kind.as_str(), "external" | "boolean") && (field.options.is_empty() || field.custom)
+    !field.hidden
+        && !matches!(field.kind.as_str(), "external" | "boolean")
+        && (field.options.is_empty() || field.custom)
 }
 
 pub fn label(field: &FormField) -> &str {
@@ -511,12 +563,17 @@ pub fn pick(form: &FormInfo, picked: &mut Chosen, key: &str, value: &str) {
 }
 
 /// The answers as the service wants them, or a sentence about the first thing missing.
-pub fn answers(form: &FormInfo, picked: &Chosen, typed: &HashMap<String, String>) -> Result<IndexMap<String, Value>, String> {
+pub fn answers(
+    form: &FormInfo,
+    picked: &Chosen,
+    typed: &HashMap<String, String>,
+) -> Result<IndexMap<String, Value>, String> {
     let mut answers = IndexMap::new();
     for field in form.fields.iter().filter(|field| !field.hidden && field.kind != "external") {
         let own = typed.get(&field.key).map(|text| text.trim()).filter(|text| !text.is_empty());
         let chosen = chosen(field, picked);
-        let number = |valid: Option<Value>| valid.map(Some).ok_or_else(|| format!("\"{}\" needs a number.", label(field)));
+        let number =
+            |valid: Option<Value>| valid.map(Some).ok_or_else(|| format!("\"{}\" needs a number.", label(field)));
         let value = match (field.kind.as_str(), own) {
             ("multiselect", own) => {
                 let all: Vec<String> = chosen.into_iter().chain(own.map(str::to_owned)).collect();
@@ -524,7 +581,9 @@ pub fn answers(form: &FormInfo, picked: &Chosen, typed: &HashMap<String, String>
             }
             ("boolean", _) => chosen.first().map(|value| Value::Bool(value == "true")),
             ("integer", Some(text)) => number(text.parse::<i64>().ok().map(Value::from))?,
-            ("number", Some(text)) => number(text.parse::<f64>().ok().filter(|value| value.is_finite()).map(Value::from))?,
+            ("number", Some(text)) => {
+                number(text.parse::<f64>().ok().filter(|value| value.is_finite()).map(Value::from))?
+            }
             ("integer" | "number", None) => None,
             // What the user wrote beats what is picked.
             (_, own) => own.map(str::to_owned).or_else(|| chosen.into_iter().next()).map(Value::String),
@@ -541,7 +600,13 @@ pub fn answers(form: &FormInfo, picked: &Chosen, typed: &HashMap<String, String>
 }
 
 /// Puts one folder's asks in place of the ones known for it. Asks of other folders stay.
-pub fn settle<T>(known: &mut Vec<T>, store: &IndexMap<Id, crate::store::Session>, folder: &str, fresh: Vec<T>, session: fn(&T) -> &Id) {
+pub fn settle<T>(
+    known: &mut Vec<T>,
+    store: &IndexMap<Id, crate::store::Session>,
+    folder: &str,
+    fresh: Vec<T>,
+    session: fn(&T) -> &Id,
+) {
     let same = |a: &str, b: &str| {
         let clean = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_lowercase();
         clean(a) == clean(b)
@@ -580,7 +645,13 @@ mod tests {
     }
 
     fn event(kind: &str, data: Value) -> Event {
-        Event { id: format!("evt_{kind}"), kind: kind.into(), created: NOW, data: std::sync::Arc::new(data), location: None }
+        Event {
+            id: format!("evt_{kind}"),
+            kind: kind.into(),
+            created: NOW,
+            data: std::sync::Arc::new(data),
+            location: None,
+        }
     }
 
     fn ask(store: &mut Store, id: &str, session: &str, command: &str) {
@@ -602,7 +673,9 @@ mod tests {
         assert_eq!(found.len(), 4, "{found:?}");
         assert!([FORM, PERMISSION_CLEAN, PERMISSION_PUSH].iter().all(|key| found.contains(key)));
         let failed = queue.items.iter().find(|item| &**item.session() == MIGRATE).unwrap();
-        assert!(matches!(&failed.need, Need::Failure { trouble: Trouble::Overloaded, error } if error.status == Some(529)));
+        assert!(
+            matches!(&failed.need, Need::Failure { trouble: Trouble::Overloaded, error } if error.status == Some(529))
+        );
         assert!(failed.costs(NOW).starts_with("Stopped 1 agent "));
     }
 
@@ -625,7 +698,9 @@ mod tests {
     fn counts_the_leads_that_wait_for_the_asker() {
         let mut store = store(8.0);
         ask(&mut store, "per_x", WIZARD_PARSER, "bun add papaparse");
-        let find = |store: &Store| queue(store, &Shelf::default(), NOW).items.into_iter().find(|item| item.key == "per_x").unwrap();
+        let find = |store: &Store| {
+            queue(store, &Shelf::default(), NOW).items.into_iter().find(|item| item.key == "per_x").unwrap()
+        };
         assert_eq!(find(&store).held, [id(WIZARD_PARSER)], "the lead works on while its subagent asks");
         store.apply(&event("session.execution.succeeded", json!({"sessionID": WIZARD})));
         let item = find(&store);
@@ -650,7 +725,13 @@ mod tests {
     #[test]
     fn snoozed_items_come_back_and_failures_stay_away() {
         let store = store(8.0);
-        let failed = queue(&store, &Shelf::default(), NOW).items.iter().find(|item| matches!(item.need, Need::Failure { .. })).unwrap().key.clone();
+        let failed = queue(&store, &Shelf::default(), NOW)
+            .items
+            .iter()
+            .find(|item| matches!(item.need, Need::Failure { .. }))
+            .unwrap()
+            .key
+            .clone();
         let mut shelf = Shelf::default();
         shelf.snoozed.insert(FORM.into(), NOW + 1_000.0);
         shelf.away.insert(failed.clone());
@@ -696,7 +777,10 @@ mod tests {
     fn answers_take_the_type_of_their_field() {
         let store = store(8.0);
         let mut form = store.forms[0].clone();
-        assert_eq!(picks(&form).iter().map(|(_, value)| value.as_str()).collect::<Vec<_>>(), ["update", "skip", "copy"]);
+        assert_eq!(
+            picks(&form).iter().map(|(_, value)| value.as_str()).collect::<Vec<_>>(),
+            ["update", "skip", "copy"]
+        );
         let mut picked = Chosen::new();
         let typed = HashMap::from([("columns".to_owned(), " name, email ".to_owned())]);
         assert_eq!(answers(&form, &picked, &HashMap::new()).unwrap()["duplicates"], json!("update"));
@@ -711,12 +795,17 @@ mod tests {
         assert!(answers(&form, &picked, &typed).is_err());
         form.fields[0].default = None;
         form.fields[0].required = true;
-        assert_eq!(answers(&form, &Chosen::new(), &HashMap::new()).unwrap_err(), "Answer \"What should happen when a customer already exists?\" first.");
+        assert_eq!(
+            answers(&form, &Chosen::new(), &HashMap::new()).unwrap_err(),
+            "Answer \"What should happen when a customer already exists?\" first."
+        );
     }
 
     #[test]
     fn guesses_the_kind_of_failure() {
-        let of = |kind: &str, message: &str, status| Trouble::of(&StructuredError { kind: kind.into(), message: message.into(), status });
+        let of = |kind: &str, message: &str, status| {
+            Trouble::of(&StructuredError { kind: kind.into(), message: message.into(), status })
+        };
         assert_eq!(of("context_overflow", "The conversation no longer fits", None), Trouble::Context);
         assert_eq!(of("api_error", "x", Some(429)), Trouble::Limit);
         assert_eq!(of("api_error", "Invalid API key", Some(401)), Trouble::Account);

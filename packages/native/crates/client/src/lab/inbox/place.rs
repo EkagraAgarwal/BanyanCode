@@ -80,14 +80,17 @@ impl Here {
             && full.len() >= self.project.len()
             && self.project.iter().zip(&full).all(|(a, b)| same(a, b))
         {
-            let rest: Vec<_> = full[self.project.len()..].iter().filter(|part| !matches!(part.as_str(), "*")).cloned().collect();
+            let rest: Vec<_> =
+                full[self.project.len()..].iter().filter(|part| !matches!(part.as_str(), "*")).cloned().collect();
             return if rest.is_empty() { Place::Project } else { Place::Inside(rest.join("/")) };
         }
         let rest: Vec<_> = full.iter().skip(1).filter(|part| part.as_str() != "*").collect();
         match rest.first().map(|part| part.to_lowercase()) {
             None => Place::Everything,
             Some(first) if first == "tmp" => Place::Scratch,
-            Some(first) if first == "dev" && rest.len() == 2 && matches!(rest[1].as_str(), "stdout" | "stderr" | "tty") => {
+            Some(first)
+                if first == "dev" && rest.len() == 2 && matches!(rest[1].as_str(), "stdout" | "stderr" | "tty") =>
+            {
                 Place::Scratch
             }
             _ => Place::Outside,
@@ -168,7 +171,12 @@ mod tests {
     #[test]
     fn reads_windows_paths_in_every_spelling() {
         let here = Here::new(r"C:\work\lighthouse", None);
-        for path in [r"C:\Work\Lighthouse\dist", "c:/work/lighthouse/dist", "/c/work/lighthouse/dist", "/mnt/c/work/lighthouse/dist"] {
+        for path in [
+            r"C:\Work\Lighthouse\dist",
+            "c:/work/lighthouse/dist",
+            "/c/work/lighthouse/dist",
+            "/mnt/c/work/lighthouse/dist",
+        ] {
             assert_eq!(here.place(path, false), Place::Inside("dist".into()), "{path}");
         }
         assert_eq!(here.place(r"C:\", false), Place::Everything);

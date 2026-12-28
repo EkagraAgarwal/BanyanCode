@@ -86,7 +86,8 @@ impl Away {
                 page.child(section("Held back for you", Some(note.into()), p).child(boxed(p).children(rows)))
             })
             .when(!allowed.is_empty(), |page| {
-                let rows: Vec<_> = allowed.iter().enumerate().map(|(ix, entry)| allowed_row(ix, entry, p, cx)).collect();
+                let rows: Vec<_> =
+                    allowed.iter().enumerate().map(|(ix, entry)| allowed_row(ix, entry, p, cx)).collect();
                 page.child(section("Allowed for you", Some("Each one once".into()), p).child(boxed(p).children(rows)))
             })
             .child(self.rules(p, cx))
@@ -95,14 +96,15 @@ impl Away {
 
     /// What would happen, and the way in.
     fn switch(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let choice = |id: &'static str, label: &'static str, on: bool, edit: fn(&mut Options), cx: &mut Context<Self>| {
-            Button::new(id)
-                .small()
-                .outline()
-                .selected(on)
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.change(cx, edit)))
-        };
+        let choice =
+            |id: &'static str, label: &'static str, on: bool, edit: fn(&mut Options), cx: &mut Context<Self>| {
+                Button::new(id)
+                    .small()
+                    .outline()
+                    .selected(on)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.change(cx, edit)))
+            };
         let row = |label: &'static str| {
             h_flex().flex_wrap().gap_2().child(div().w(px(72.)).flex_none().text_sm().text_color(p.muted).child(label))
         };
@@ -251,7 +253,9 @@ impl Away {
             this.state.update(cx, |state, cx| state.open(look.clone(), cx));
         });
         entry_row(ix, entry, p, cx)
-            .child(div().w_full().text_sm().text_color(if open { p.amber } else { p.muted }).child(entry.reason.clone()))
+            .child(
+                div().w_full().text_sm().text_color(if open { p.amber } else { p.muted }).child(entry.reason.clone()),
+            )
             .child(if open {
                 h_flex()
                     .pt_1()
@@ -285,24 +289,27 @@ impl Away {
     }
 
     fn rules(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let toggle = |id: &'static str, title: &'static str, note: String, on: bool, edit: fn(&mut Options, bool), cx: &mut Context<Self>| {
-            h_flex()
-                .items_start()
-                .gap_3()
-                .child(
-                    Switch::new(id)
-                        .checked(on)
-                        .accessibility_label(title)
-                        .on_click(cx.listener(move |this, on: &bool, _, cx| this.change(cx, |options| edit(options, *on)))),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_sm().child(title))
-                        .child(div().text_sm().text_color(p.muted).child(note)),
-                )
-        };
+        let toggle =
+            |id: &'static str,
+             title: &'static str,
+             note: String,
+             on: bool,
+             edit: fn(&mut Options, bool),
+             cx: &mut Context<Self>| {
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .child(Switch::new(id).checked(on).accessibility_label(title).on_click(
+                        cx.listener(move |this, on: &bool, _, cx| this.change(cx, |options| edit(options, *on))),
+                    ))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_sm().child(title))
+                            .child(div().text_sm().text_color(p.muted).child(note)),
+                    )
+            };
         let options = &self.options;
         let chips: Vec<_> = options
             .policy
@@ -416,8 +423,8 @@ impl Away {
             "Chained commands, variables and redirects",
             "Options the rules do not know",
         ];
-        section("Always held, whatever the list says", None, p).child(h_flex().flex_wrap().gap_2().children(
-            never.map(|text| {
+        section("Always held, whatever the list says", None, p).child(h_flex().flex_wrap().gap_2().children(never.map(
+            |text| {
                 h_flex()
                     .gap(px(6.))
                     .px_2()
@@ -429,8 +436,8 @@ impl Away {
                     .text_color(p.muted)
                     .child(Icon::empty().path("icons/hand.svg").size(px(12.)).text_color(p.amber))
                     .child(text)
-            }),
-        ))
+            },
+        )))
     }
 }
 

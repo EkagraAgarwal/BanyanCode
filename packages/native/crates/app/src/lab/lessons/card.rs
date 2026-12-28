@@ -1,7 +1,7 @@
 //! One lesson: the error, the way out, and what everybody paid for it.
 
-use banyan_client::lab::lessons::{FileFix, Lesson, Met, clip, short};
 use banyan_client::Id;
+use banyan_client::lab::lessons::{FileFix, Lesson, Met, clip, short};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -62,12 +62,20 @@ impl Lessons {
                             h_flex()
                                 .gap_2()
                                 .child(div().flex_1().min_w_0().child(Input::new(&editing.input).small()))
-                                .child(Button::new("lesson-save").primary().small().label("Save").on_click(
-                                    cx.listener(|this, _, _, cx| this.keep_edit(cx)),
-                                ))
-                                .child(Button::new("lesson-cancel").ghost().small().label("Cancel").on_click(
-                                    cx.listener(|this, _, _, cx| this.drop_edit(cx)),
-                                )),
+                                .child(
+                                    Button::new("lesson-save")
+                                        .primary()
+                                        .small()
+                                        .label("Save")
+                                        .on_click(cx.listener(|this, _, _, cx| this.keep_edit(cx))),
+                                )
+                                .child(
+                                    Button::new("lesson-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| this.drop_edit(cx))),
+                                ),
                         ),
                         None => body.child(div().text_sm().child(answer(lesson))),
                     })
@@ -99,7 +107,8 @@ impl Lessons {
         };
         let key = || lesson.key.clone();
         let (pin, edit, throw) = (key(), key(), key());
-        let tip = if lesson.pinned { "Unpin. It will not be kept after this session" } else { "Pin it for later sessions" };
+        let tip =
+            if lesson.pinned { "Unpin. It will not be kept after this session" } else { "Pin it for later sessions" };
         h_flex()
             .flex_none()
             .gap_1()

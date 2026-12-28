@@ -633,12 +633,12 @@ impl Away {
             .border_b_1()
             .border_color(p.line)
             .child(div().flex_1().min_w(px(170.)).font_semibold().child(FEATURE.name))
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(tab("away-summary", "Summary", Tab::Summary, cx))
-                    .child(tab("away-unattended", if on { "Unattended: on" } else { "Unattended" }, Tab::Unattended, cx)),
-            )
+            .child(h_flex().gap_1().child(tab("away-summary", "Summary", Tab::Summary, cx)).child(tab(
+                "away-unattended",
+                if on { "Unattended: on" } else { "Unattended" },
+                Tab::Unattended,
+                cx,
+            )))
     }
 }
 
@@ -658,9 +658,12 @@ impl Render for Away {
             .child(self.head(p, cx))
             .children(self.banner(p, cx))
             .child(
-                div().id("away-body").flex_1().min_h_0().overflow_y_scroll().child(
-                    v_flex().w_full().max_w(px(900.)).mx_auto().px_5().py_4().gap_5().child(body),
-                ),
+                div()
+                    .id("away-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(v_flex().w_full().max_w(px(900.)).mx_auto().px_5().py_4().gap_5().child(body)),
             )
     }
 }

@@ -32,8 +32,15 @@ pub fn example(now: Millis) -> Store {
     let read = |path: &str, output: &str| ("read", json!({ "path": path }), output.to_owned());
     let edit = |path: &str| ("edit", json!({ "path": path, "oldString": "#888", "newString": "#777" }), String::new());
     let calls: Vec<(&str, Value, String)> = vec![
-        read("src/components/date-picker.tsx", "import { usePopover } from \"../hooks/use-popover\";\nimport { colors } from \"../theme/theme\";"),
-        ("grep", json!({ "pattern": "usePopover", "path": "src" }), "src/hooks/use-popover.ts:4\nsrc/components/date-picker.tsx:1\nsrc/components/select.tsx:2".into()),
+        read(
+            "src/components/date-picker.tsx",
+            "import { usePopover } from \"../hooks/use-popover\";\nimport { colors } from \"../theme/theme\";",
+        ),
+        (
+            "grep",
+            json!({ "pattern": "usePopover", "path": "src" }),
+            "src/hooks/use-popover.ts:4\nsrc/components/date-picker.tsx:1\nsrc/components/select.tsx:2".into(),
+        ),
         read("src/hooks/use-popover.ts", "export function usePopover() {}"),
         (
             "edit",
@@ -41,7 +48,11 @@ pub fn example(now: Millis) -> Store {
             String::new(),
         ),
         read("src/theme/theme.ts", "import { grey } from \"./palette/grey\";"),
-        ("grep", json!({ "pattern": "#888", "path": "src/styles" }), "src/styles/colors/buttons.ts:3\nsrc/styles/colors/menus.ts:8".into()),
+        (
+            "grep",
+            json!({ "pattern": "#888", "path": "src/styles" }),
+            "src/styles/colors/buttons.ts:3\nsrc/styles/colors/menus.ts:8".into(),
+        ),
         edit("src/styles/colors/buttons.ts"),
         edit("src/styles/colors/menus.ts"),
         edit("src/styles/colors/tables.ts"),

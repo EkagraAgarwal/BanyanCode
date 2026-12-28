@@ -116,7 +116,10 @@ fn line_steps(line: &str, here: &mut Here, depth: usize, steps: &mut Vec<Step>) 
         let runs_input = words.first().is_some_and(|word| {
             let name = program(&word.text);
             let script = words[1..].iter().any(|word| !word.text.starts_with('-') && !word.dynamic);
-            (SHELLS.contains(&name.as_str()) || INTERPRETERS.contains(&name.as_str()) || name == "eval" || name == "iex")
+            (SHELLS.contains(&name.as_str())
+                || INTERPRETERS.contains(&name.as_str())
+                || name == "eval"
+                || name == "iex")
                 && (!script || words[1..].iter().any(|word| word.text == "-s" || word.text == "-"))
         });
         if let Some(host) = from_net.as_ref().filter(|_| runs_input) {
@@ -260,9 +263,9 @@ impl<'a> Args<'a> {
 
     /// A one letter flag, alone or bundled: `-rf` holds `r` and `f`.
     fn short(&self, letter: char) -> bool {
-        self.flags.iter().any(|flag| {
-            !flag.starts_with("--") && flag.len() <= 6 && flag.chars().skip(1).any(|known| known == letter)
-        })
+        self.flags
+            .iter()
+            .any(|flag| !flag.starts_with("--") && flag.len() <= 6 && flag.chars().skip(1).any(|known| known == letter))
     }
 
     fn value(&self, names: &[&str]) -> Option<&'a str> {
@@ -320,8 +323,23 @@ fn is_local(host: &str) -> bool {
 }
 
 const BUILT: [&str; 17] = [
-    "dist", "build", "out", "target", "node_modules", "coverage", ".next", ".nuxt", ".turbo", ".cache", ".vite",
-    "__pycache__", ".pytest_cache", ".parcel-cache", "tmp", ".svelte-kit", "storybook-static",
+    "dist",
+    "build",
+    "out",
+    "target",
+    "node_modules",
+    "coverage",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".cache",
+    ".vite",
+    "__pycache__",
+    ".pytest_cache",
+    ".parcel-cache",
+    "tmp",
+    ".svelte-kit",
+    "storybook-static",
 ];
 
 /// Made by a tool, so a tool can make it again.
@@ -352,23 +370,35 @@ fn delete(targets: &[&Word], recursive: bool, here: &Here) -> Step {
     let places: Vec<Place> = targets.iter().map(|word| here.place(&word.text, word.dynamic)).collect();
     let names = list(&texts(targets));
     if places.contains(&Place::Everything) {
-        return Step { outside: true, ..step(format!("Deletes everything in {names}. This would wipe your own files."), Risk::Risky, Undo::Never) };
+        return Step {
+            outside: true,
+            ..step(format!("Deletes everything in {names}. This would wipe your own files."), Risk::Risky, Undo::Never)
+        };
     }
     if places.contains(&Place::Project) {
         return step("Deletes everything in the project folder.", Risk::Risky, Undo::Never);
     }
     if places.iter().any(|place| matches!(place, Place::Inside(path) if path == ".git" || path.starts_with(".git/"))) {
-        return step("Deletes the git history kept in this folder. Work that was not pushed is lost.", Risk::Risky, Undo::Never);
+        return step(
+            "Deletes the git history kept in this folder. Work that was not pushed is lost.",
+            Risk::Risky,
+            Undo::Never,
+        );
     }
     if places.contains(&Place::Unknown) {
         return step(
-            format!("Deletes {names}. What that is only shows when it runs, so an empty value could hit more than planned."),
+            format!(
+                "Deletes {names}. What that is only shows when it runs, so an empty value could hit more than planned."
+            ),
             Risk::Risky,
             Undo::Never,
         );
     }
     if places.contains(&Place::Outside) {
-        return Step { outside: true, ..step(format!("Deletes {names}, outside the project folder."), Risk::Risky, Undo::Never) };
+        return Step {
+            outside: true,
+            ..step(format!("Deletes {names}, outside the project folder."), Risk::Risky, Undo::Never)
+        };
     }
     if places.iter().all(|place| *place == Place::Scratch) {
         return step(format!("Deletes {names} from a temporary folder."), Risk::Mild, Undo::Hard);
@@ -379,21 +409,27 @@ fn delete(targets: &[&Word], recursive: bool, here: &Here) -> Step {
     });
     if built {
         let packages = places.iter().any(|place| matches!(place, Place::Inside(path) if path.contains("node_modules")));
-        let back = if packages { "An install brings packages back." } else { "It looks like build output, so a new build brings it back." };
+        let back = if packages {
+            "An install brings packages back."
+        } else {
+            "It looks like build output, so a new build brings it back."
+        };
         return step(format!("Deletes {names}. {back}"), Risk::Mild, Undo::Easy);
     }
     let wide = recursive || targets.iter().any(|word| word.glob);
     step(
-        format!("Deletes {names}{}. Only what git has saved can come back.", if wide { " and everything inside" } else { "" }),
+        format!(
+            "Deletes {names}{}. Only what git has saved can come back.",
+            if wide { " and everything inside" } else { "" }
+        ),
         if wide { Risk::Risky } else { Risk::Mild },
         Undo::Hard,
     )
 }
 
 fn change(text: String, targets: &[&Word], here: &Here) -> Step {
-    let outside = targets
-        .iter()
-        .any(|word| matches!(here.place(&word.text, word.dynamic), Place::Outside | Place::Everything));
+    let outside =
+        targets.iter().any(|word| matches!(here.place(&word.text, word.dynamic), Place::Outside | Place::Everything));
     let mut step = mild(text);
     if outside {
         step.text = format!("{} That is outside the project folder.", step.text);
@@ -409,25 +445,32 @@ fn look(text: String, targets: &[&Word], here: &Here) -> Step {
         return Step {
             outside: matches!(here.place(&secret.text, secret.dynamic), Place::Outside),
             ..step(
-                format!("Reads {}, which often holds passwords or keys. The model would see them.", shorten(&secret.text)),
+                format!(
+                    "Reads {}, which often holds passwords or keys. The model would see them.",
+                    shorten(&secret.text)
+                ),
                 Risk::Careful,
                 Undo::Never,
             )
         };
     }
-    let outside = targets
-        .iter()
-        .any(|word| (word.text.contains(['/', '\\']) || word.text.starts_with('~')) && here.place(&word.text, word.dynamic) == Place::Outside);
+    let outside = targets.iter().any(|word| {
+        (word.text.contains(['/', '\\']) || word.text.starts_with('~'))
+            && here.place(&word.text, word.dynamic) == Place::Outside
+    });
     Step { outside, ..safe(text) }
 }
 
 fn redirect(write: Write, target: &Word, here: &Here) -> Step {
     let name = shorten(&target.text);
     match here.place(&target.text, target.dynamic) {
-        Place::Scratch if target.text.starts_with("/dev/") || target.text.starts_with('$') => Step { known: true, ..Default::default() },
-        Place::Outside if target.text.starts_with("/dev/") => {
-            Step { outside: true, ..step(format!("Writes straight to the device {name}. That can destroy a disk."), Risk::Risky, Undo::Never) }
+        Place::Scratch if target.text.starts_with("/dev/") || target.text.starts_with('$') => {
+            Step { known: true, ..Default::default() }
         }
+        Place::Outside if target.text.starts_with("/dev/") => Step {
+            outside: true,
+            ..step(format!("Writes straight to the device {name}. That can destroy a disk."), Risk::Risky, Undo::Never)
+        },
         _ => match write {
             Write::Replace => {
                 let mut step = change(format!("Writes to {name} and replaces what was in it."), &[target], here);
@@ -448,7 +491,11 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
     if words[0].dynamic {
         return Some(Step {
             known: false,
-            ..step(format!("Runs {}. Which program that is only shows when it runs.", shorten(&words[0].text)), Risk::Careful, Undo::Nothing)
+            ..step(
+                format!("Runs {}. Which program that is only shows when it runs.", shorten(&words[0].text)),
+                Risk::Careful,
+                Undo::Nothing,
+            )
         });
     }
     let plain = Args::of(rest, &[]);
@@ -471,8 +518,8 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
                 ..step
             }
         }
-        "env" | "nice" | "nohup" | "command" | "exec" | "builtin" | "stdbuf" | "setsid" | "caffeinate" | "cross-env"
-        | "dotenv" => {
+        "env" | "nice" | "nohup" | "command" | "exec" | "builtin" | "stdbuf" | "setsid" | "caffeinate"
+        | "cross-env" | "dotenv" => {
             let rest = after_flags(rest, &["-n", "-u", "-e"]);
             let rest = bare(rest);
             if rest.is_empty() {
@@ -495,12 +542,17 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
                 line_steps(&script.text, here, depth - 1, steps);
                 return None;
             }
-            Step { known: false, ..step("Runs text as a command. What it says only shows when it runs.", Risk::Careful, Undo::Nothing) }
+            Step {
+                known: false,
+                ..step("Runs text as a command. What it says only shows when it runs.", Risk::Careful, Undo::Nothing)
+            }
         }
         shell if SHELLS.contains(&shell) || shell == "cmd" => {
             let at = rest.iter().position(|word| {
                 let flag = word.text.to_lowercase();
-                flag == "/c" || flag == "-command" || (flag.starts_with('-') && !flag.starts_with("--") && flag.len() < 6 && flag.ends_with('c'))
+                flag == "/c"
+                    || flag == "-command"
+                    || (flag.starts_with('-') && !flag.starts_with("--") && flag.len() < 6 && flag.ends_with('c'))
             });
             if let Some(script) = at.and_then(|at| rest.get(at + 1)).filter(|_| depth > 0) {
                 line_steps(&script.text, here, depth - 1, steps);
@@ -516,7 +568,14 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
                 step(format!("Opens a shell on the computer {to}."), Risk::Careful, Undo::Hard)
             } else {
                 let line = args.rest[1..].iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ");
-                Step { outside: true, ..step(format!("Runs a command on another computer, {to}: {}.", shorten(&line)), Risk::Risky, Undo::Hard) }
+                Step {
+                    outside: true,
+                    ..step(
+                        format!("Runs a command on another computer, {to}: {}.", shorten(&line)),
+                        Risk::Risky,
+                        Undo::Hard,
+                    )
+                }
             }
         }
         "rm" | "unlink" | "del" | "erase" | "remove-item" | "ri" | "rimraf" | "trash" | "rd" => {
@@ -536,24 +595,44 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
             }
             mild(format!("Removes the folder {}, only if it is empty.", list(&texts(&plain.rest))))
         }
-        "shred" => step(format!("Destroys {} so that nothing can bring it back.", list(&texts(&plain.rest))), Risk::Risky, Undo::Never),
-        "truncate" => step(format!("Cuts {} to a new length and drops the rest.", list(&texts(&plain.rest))), Risk::Risky, Undo::Never),
+        "shred" => step(
+            format!("Destroys {} so that nothing can bring it back.", list(&texts(&plain.rest))),
+            Risk::Risky,
+            Undo::Never,
+        ),
+        "truncate" => step(
+            format!("Cuts {} to a new length and drops the rest.", list(&texts(&plain.rest))),
+            Risk::Risky,
+            Undo::Never,
+        ),
         "dd" => {
             let to = rest.iter().find_map(|word| word.text.strip_prefix("of=")).unwrap_or("its output");
-            step(format!("Copies raw bytes onto {}. A wrong target destroys a disk.", shorten(to)), Risk::Risky, Undo::Never)
+            step(
+                format!("Copies raw bytes onto {}. A wrong target destroys a disk.", shorten(to)),
+                Risk::Risky,
+                Undo::Never,
+            )
         }
-        "mkfs" | "fdisk" | "diskpart" | "format" => Step { outside: true, ..step("Changes or wipes a whole disk.", Risk::Risky, Undo::Never) },
+        "mkfs" | "fdisk" | "diskpart" | "format" => {
+            Step { outside: true, ..step("Changes or wipes a whole disk.", Risk::Risky, Undo::Never) }
+        }
         "find" | "fd" => find(rest, here),
         "mv" | "move" | "move-item" | "ren" | "rename-item" => pair("Moves", &plain, here),
         "cp" | "copy" | "copy-item" | "install" => pair("Copies", &plain, here),
         "ln" => pair("Links", &plain, here),
         "mkdir" | "md" => change(format!("Makes the folder {}.", list(&texts(&plain.rest))), &plain.rest, here),
-        "touch" | "new-item" | "ni" => change(format!("Creates {} if it is missing.", list(&texts(&plain.rest))), &plain.rest, here),
+        "touch" | "new-item" | "ni" => {
+            change(format!("Creates {} if it is missing.", list(&texts(&plain.rest))), &plain.rest, here)
+        }
         "tee" => {
             let text = if plain.short('a') { "Adds to the end of" } else { "Writes to" };
             change(format!("{text} {}.", list(&texts(&plain.rest))), &plain.rest, here)
         }
-        "set-content" | "out-file" => change(format!("Writes to {}.", list(&texts(&plain.rest[..plain.rest.len().min(1)]))), &plain.rest[..plain.rest.len().min(1)], here),
+        "set-content" | "out-file" => change(
+            format!("Writes to {}.", list(&texts(&plain.rest[..plain.rest.len().min(1)]))),
+            &plain.rest[..plain.rest.len().min(1)],
+            here,
+        ),
         "chmod" => chmod(&plain, here),
         "chown" | "chgrp" => {
             let targets = plain.rest.get(1..).unwrap_or_default();
@@ -563,37 +642,59 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
         }
         "git" => git(rest, here),
         "gh" | "glab" => github(rest),
-        "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod" | "http" | "xh" => web(&name, rest, here),
+        "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod" | "http" | "xh" => {
+            web(&name, rest, here)
+        }
         "npm" | "pnpm" | "yarn" | "bun" => return package(&name, rest, call, here, depth, steps),
         "npx" | "bunx" | "pnpx" | "uvx" | "pipx" => return Some(borrowed(&plain, rest, call, here, depth, steps)),
         "pip" | "pip3" | "uv" | "poetry" | "conda" | "gem" | "composer" | "bundle" => python(&name, rest),
         "cargo" => cargo(rest),
-        "go" | "dotnet" | "mvn" | "gradle" | "gradlew" | "make" | "just" | "task" | "cmake" | "rake" | "swift" | "zig" => builder(&name, &plain),
-        "brew" | "apt" | "apt-get" | "dnf" | "yum" | "pacman" | "choco" | "winget" | "scoop" | "apk" | "snap" => system(&name, &plain),
+        "go" | "dotnet" | "mvn" | "gradle" | "gradlew" | "make" | "just" | "task" | "cmake" | "rake" | "swift"
+        | "zig" => builder(&name, &plain),
+        "brew" | "apt" | "apt-get" | "dnf" | "yum" | "pacman" | "choco" | "winget" | "scoop" | "apk" | "snap" => {
+            system(&name, &plain)
+        }
         "docker" | "podman" | "docker-compose" => docker(&name, rest),
         "kubectl" | "helm" | "terraform" | "tofu" | "pulumi" => cluster(&name, &plain),
-        "aws" | "gcloud" | "az" | "vercel" | "netlify" | "fly" | "flyctl" | "heroku" | "wrangler" | "firebase" | "supabase" | "railway" => cloud(&name, &plain),
-        "psql" | "mysql" | "mariadb" | "sqlite3" | "mongosh" | "mongo" | "redis-cli" | "sqlcmd" | "duckdb" => database(&name, rest),
+        "aws" | "gcloud" | "az" | "vercel" | "netlify" | "fly" | "flyctl" | "heroku" | "wrangler" | "firebase"
+        | "supabase" | "railway" => cloud(&name, &plain),
+        "psql" | "mysql" | "mariadb" | "sqlite3" | "mongosh" | "mongo" | "redis-cli" | "sqlcmd" | "duckdb" => {
+            database(&name, rest)
+        }
         "dropdb" => step(format!("Deletes the database {} and all its data.", plain.first()), Risk::Risky, Undo::Never),
         "createdb" => mild(format!("Creates the database {}.", plain.first())),
         "pg_dump" | "mysqldump" => safe("Copies a database out."),
         "pg_restore" => step("Loads a copy into a database and can replace what is there.", Risk::Risky, Undo::Hard),
-        "prisma" | "drizzle-kit" | "knex" | "sequelize" | "typeorm" | "alembic" | "flyway" | "rails" => migrate(&name, &plain),
+        "prisma" | "drizzle-kit" | "knex" | "sequelize" | "typeorm" | "alembic" | "flyway" | "rails" => {
+            migrate(&name, &plain)
+        }
         "kill" | "pkill" | "killall" | "taskkill" | "stop-process" => {
             let what = plain.rest.iter().filter(|word| !word.text.starts_with('/')).copied().collect::<Vec<_>>();
-            step(format!("Stops running programs: {}. Unsaved work in them is lost.", list(&texts(&what))), Risk::Careful, Undo::Hard)
+            step(
+                format!("Stops running programs: {}. Unsaved work in them is lost.", list(&texts(&what))),
+                Risk::Careful,
+                Undo::Hard,
+            )
         }
-        "shutdown" | "reboot" | "halt" | "poweroff" => Step { outside: true, ..step("Turns this computer off or restarts it.", Risk::Risky, Undo::Hard) },
+        "shutdown" | "reboot" | "halt" | "poweroff" => {
+            Step { outside: true, ..step("Turns this computer off or restarts it.", Risk::Risky, Undo::Hard) }
+        }
         "systemctl" | "service" | "launchctl" => {
             if plain.rest.iter().any(|word| word.text == "status") {
                 safe("Looks at a system service.")
             } else {
-                Step { outside: true, ..step("Changes a service that runs on this computer.", Risk::Careful, Undo::Easy) }
+                Step {
+                    outside: true,
+                    ..step("Changes a service that runs on this computer.", Risk::Careful, Undo::Easy)
+                }
             }
         }
         "crontab" => match plain.short('l') {
             true => safe("Lists scheduled jobs."),
-            false => Step { outside: true, ..step("Changes what this computer runs on a schedule.", Risk::Risky, Undo::Hard) },
+            false => Step {
+                outside: true,
+                ..step("Changes what this computer runs on a schedule.", Risk::Risky, Undo::Hard)
+            },
         },
         "scp" | "sftp" | "rsync" => transfer(&name, &plain, here),
         "tar" | "unzip" | "7z" | "gunzip" => {
@@ -611,7 +712,8 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
             let what = if files.is_empty() { "files".to_owned() } else { list(&texts(&files)) };
             change(format!("Rewrites text inside {what}."), &files, here)
         }
-        "cat" | "bat" | "less" | "more" | "head" | "tail" | "type" | "get-content" | "gc" | "sed" | "awk" | "jq" | "yq" | "cut" | "strings" | "xxd" => {
+        "cat" | "bat" | "less" | "more" | "head" | "tail" | "type" | "get-content" | "gc" | "sed" | "awk" | "jq"
+        | "yq" | "cut" | "strings" | "xxd" => {
             let files: Vec<&Word> = match name.as_str() {
                 "sed" | "awk" | "jq" | "yq" => plain.rest.iter().skip(1).copied().collect(),
                 _ => plain.rest.iter().copied().filter(|word| word.text.parse::<f64>().is_err()).collect(),
@@ -621,7 +723,14 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
         }
         "grep" | "rg" | "ag" | "ack" | "select-string" | "findstr" => {
             let files: Vec<&Word> = plain.rest.iter().skip(1).copied().collect();
-            look(format!("Searches for {}. Changes nothing.", if plain.first().is_empty() { "text".into() } else { format!("\"{}\"", shorten(plain.first())) }), &files, here)
+            look(
+                format!(
+                    "Searches for {}. Changes nothing.",
+                    if plain.first().is_empty() { "text".into() } else { format!("\"{}\"", shorten(plain.first())) }
+                ),
+                &files,
+                here,
+            )
         }
         "ls" | "dir" | "tree" | "get-childitem" | "gci" | "du" | "stat" | "file" | "eza" | "exa" => {
             look("Lists files. Changes nothing.".into(), &plain.rest, here)
@@ -629,7 +738,8 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
         "printenv" | "set" => safe("Lists the environment variables. They can hold keys."),
         name if QUIET.contains(&name) => safe("Only looks or prints. Changes nothing."),
         "for" | "case" | "function" | "select" => return None,
-        "export" | "unset" | "alias" | "ulimit" | "umask" | "shopt" | "trap" | "wait" | "shift" | "read" | "local" | "return" | "exit" | "break" | "continue" => return None,
+        "export" | "unset" | "alias" | "ulimit" | "umask" | "shopt" | "trap" | "wait" | "shift" | "read" | "local"
+        | "return" | "exit" | "break" | "continue" => return None,
         name if CHECKS.contains(&name) => {
             let fixes = plain.has(&["--write", "--fix", "-w", "--fix-dangerously", "--update-snapshots", "-u"]);
             if fixes {
@@ -638,14 +748,20 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
                 safe(format!("Checks the code with {name}."))
             }
         }
-        "vite" | "next" | "webpack" | "rollup" | "esbuild" | "turbo" | "nx" | "astro" | "nuxt" | "remix" => mild(format!("Runs {name} to build or serve the project.")),
+        "vite" | "next" | "webpack" | "rollup" | "esbuild" | "turbo" | "nx" | "astro" | "nuxt" | "remix" => {
+            mild(format!("Runs {name} to build or serve the project."))
+        }
         name if INTERPRETERS.contains(&name) || matches!(name, "tsx" | "ts-node") => interpreter(name, &plain, here),
         _ if words[0].text.contains(['/', '\\']) => {
             let place = here.place(&words[0].text, false);
             Step {
                 known: false,
                 outside: place == Place::Outside,
-                ..step(format!("Runs the program {}. I cannot see what is in it.", shorten(&words[0].text)), Risk::Careful, Undo::Nothing)
+                ..step(
+                    format!("Runs the program {}. I cannot see what is in it.", shorten(&words[0].text)),
+                    Risk::Careful,
+                    Undo::Nothing,
+                )
             }
         }
         _ => unknown(&shorten(&words[0].text)),
@@ -653,15 +769,78 @@ fn command(words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &m
 }
 
 const QUIET: [&str; 47] = [
-    "echo", "printf", "pwd", "which", "where", "whoami", "date", "wc", "sort", "uniq", "true", "false", "test", "[", "[[",
-    "sleep", "basename", "dirname", "realpath", "readlink", "md5sum", "sha256sum", "shasum", "ps", "top", "uname", "hostname",
-    "id", "history", "man", "tr", "column", "seq", "nproc", "free", "uptime", "lsof", "netstat", "ss", "df", "diff", "cmp",
-    "write-output", "write-host", "clear", ":", "ping",
+    "echo",
+    "printf",
+    "pwd",
+    "which",
+    "where",
+    "whoami",
+    "date",
+    "wc",
+    "sort",
+    "uniq",
+    "true",
+    "false",
+    "test",
+    "[",
+    "[[",
+    "sleep",
+    "basename",
+    "dirname",
+    "realpath",
+    "readlink",
+    "md5sum",
+    "sha256sum",
+    "shasum",
+    "ps",
+    "top",
+    "uname",
+    "hostname",
+    "id",
+    "history",
+    "man",
+    "tr",
+    "column",
+    "seq",
+    "nproc",
+    "free",
+    "uptime",
+    "lsof",
+    "netstat",
+    "ss",
+    "df",
+    "diff",
+    "cmp",
+    "write-output",
+    "write-host",
+    "clear",
+    ":",
+    "ping",
 ];
 
 const CHECKS: [&str; 22] = [
-    "tsc", "tsgo", "eslint", "oxlint", "prettier", "biome", "vitest", "jest", "mocha", "playwright", "cypress", "pytest", "ruff",
-    "mypy", "pyright", "black", "flake8", "shellcheck", "rustfmt", "gofmt", "golangci-lint", "stylelint",
+    "tsc",
+    "tsgo",
+    "eslint",
+    "oxlint",
+    "prettier",
+    "biome",
+    "vitest",
+    "jest",
+    "mocha",
+    "playwright",
+    "cypress",
+    "pytest",
+    "ruff",
+    "mypy",
+    "pyright",
+    "black",
+    "flake8",
+    "shellcheck",
+    "rustfmt",
+    "gofmt",
+    "golangci-lint",
+    "stylelint",
 ];
 
 fn after_flags<'a>(words: &'a [Word], takes: &[&str]) -> &'a [Word] {
@@ -674,12 +853,19 @@ fn after_flags<'a>(words: &'a [Word], takes: &[&str]) -> &'a [Word] {
 
 fn script_file(args: &Args, here: &Here) -> Step {
     let Some(file) = args.rest.first() else {
-        return Step { known: false, ..step("Opens a shell that waits for more commands.", Risk::Careful, Undo::Nothing) };
+        return Step {
+            known: false,
+            ..step("Opens a shell that waits for more commands.", Risk::Careful, Undo::Nothing)
+        };
     };
     Step {
         known: false,
         outside: here.place(&file.text, file.dynamic) == Place::Outside,
-        ..step(format!("Runs the script {}. I cannot see what is in it.", shorten(&file.text)), Risk::Careful, Undo::Nothing)
+        ..step(
+            format!("Runs the script {}. I cannot see what is in it.", shorten(&file.text)),
+            Risk::Careful,
+            Undo::Nothing,
+        )
     }
 }
 
@@ -688,13 +874,24 @@ fn interpreter(name: &str, args: &Args, here: &Here) -> Step {
         return safe(format!("Shows which {name} is installed."));
     }
     if args.has(&["-c", "-e", "-p", "--eval", "--print"]) {
-        return Step { known: false, ..step(format!("Runs {name} code written in the command. Read it before you allow it."), Risk::Careful, Undo::Nothing) };
+        return Step {
+            known: false,
+            ..step(
+                format!("Runs {name} code written in the command. Read it before you allow it."),
+                Risk::Careful,
+                Undo::Nothing,
+            )
+        };
     }
     if args.has(&["-m"]) {
         return match args.first() {
-            "pytest" | "mypy" | "unittest" | "ruff" | "black" => safe(format!("Checks the code with {}.", args.first())),
+            "pytest" | "mypy" | "unittest" | "ruff" | "black" => {
+                safe(format!("Checks the code with {}.", args.first()))
+            }
             "pip" => python("pip", args.all.get(2..).unwrap_or_default()),
-            other => Step { known: false, ..step(format!("Runs the {name} module {other}."), Risk::Careful, Undo::Nothing) },
+            other => {
+                Step { known: false, ..step(format!("Runs the {name} module {other}."), Risk::Careful, Undo::Nothing) }
+            }
         };
     }
     script_file(args, here)
@@ -702,21 +899,28 @@ fn interpreter(name: &str, args: &Args, here: &Here) -> Step {
 
 fn find(words: &[Word], here: &mut Here) -> Step {
     let deletes = words.iter().any(|word| word.text == "-delete")
-        || words.windows(2).any(|pair| matches!(pair[0].text.as_str(), "-exec" | "-execdir" | "-x") && program(&pair[1].text) == "rm");
+        || words
+            .windows(2)
+            .any(|pair| matches!(pair[0].text.as_str(), "-exec" | "-execdir" | "-x") && program(&pair[1].text) == "rm");
     let folder: Vec<&Word> = words.iter().take_while(|word| !word.text.starts_with('-')).collect();
     let place = folder.first().map_or(Place::Project, |word| here.place(&word.text, word.dynamic));
     let outside = matches!(place, Place::Outside | Place::Everything);
     if deletes {
-        let name = words
-            .windows(2)
-            .find(|pair| matches!(pair[0].text.as_str(), "-name" | "-iname" | "-path"))
-            .map_or_else(|| "every file it finds".to_owned(), |pair| format!("every file that matches {}", pair[1].text));
+        let name =
+            words.windows(2).find(|pair| matches!(pair[0].text.as_str(), "-name" | "-iname" | "-path")).map_or_else(
+                || "every file it finds".to_owned(),
+                |pair| format!("every file that matches {}", pair[1].text),
+            );
         let place = folder.first().map_or(".", |word| word.text.as_str());
         let place = if place == "." { "this folder" } else { place };
         return Step { outside, ..step(format!("Deletes {name} under {}.", shorten(place)), Risk::Risky, Undo::Never) };
     }
     if words.iter().any(|word| matches!(word.text.as_str(), "-exec" | "-execdir" | "-ok" | "-x")) {
-        return Step { outside, known: false, ..step("Runs a command on every file it finds.", Risk::Careful, Undo::Hard) };
+        return Step {
+            outside,
+            known: false,
+            ..step("Runs a command on every file it finds.", Risk::Careful, Undo::Hard)
+        };
     }
     Step { outside, ..safe("Looks for files. Changes nothing.") }
 }
@@ -739,7 +943,11 @@ fn chmod(args: &Args, here: &Here) -> Step {
         step.risk = Risk::Risky;
         return step;
     }
-    let text = if mode.contains("+x") { format!("Lets {names} run as a program.") } else { format!("Changes who may read, change or run {names}.") };
+    let text = if mode.contains("+x") {
+        format!("Lets {names} run as a program.")
+    } else {
+        format!("Changes who may read, change or run {names}.")
+    };
     change(text, targets, here)
 }
 
@@ -766,13 +974,19 @@ fn git(words: &[Word], here: &mut Here) -> Step {
     let dry = args.has(&["--dry-run"]) || args.short('n');
     let elsewhere = here.place(".", false) == Place::Outside;
     let step = match sub.text.as_str() {
-        "status" | "log" | "diff" | "show" | "blame" | "rev-parse" | "ls-files" | "ls-tree" | "grep" | "describe" | "shortlog"
-        | "cat-file" | "merge-base" | "rev-list" | "name-rev" | "whatchanged" | "check-ignore" | "help" | "version" | "ls-remote"
-        | "diff-tree" | "symbolic-ref" | "for-each-ref" | "count-objects" | "fsck" => safe("Looks at the git history or changes. Changes nothing."),
+        "status" | "log" | "diff" | "show" | "blame" | "rev-parse" | "ls-files" | "ls-tree" | "grep" | "describe"
+        | "shortlog" | "cat-file" | "merge-base" | "rev-list" | "name-rev" | "whatchanged" | "check-ignore"
+        | "help" | "version" | "ls-remote" | "diff-tree" | "symbolic-ref" | "for-each-ref" | "count-objects"
+        | "fsck" => safe("Looks at the git history or changes. Changes nothing."),
         "fetch" => safe("Downloads new commits. Your files stay as they are."),
         "add" | "stage" => mild("Marks changes for the next commit."),
         "commit" => {
-            let mut text = if args.has(&["--amend"]) { "Rewrites the last commit." } else { "Saves the marked changes as a commit on this computer." }.to_owned();
+            let mut text = if args.has(&["--amend"]) {
+                "Rewrites the last commit."
+            } else {
+                "Saves the marked changes as a commit on this computer."
+            }
+            .to_owned();
             let skips = args.has(&["--no-verify"]) || args.short('n');
             if skips {
                 text.push_str(" It skips the checks that run before a commit.");
@@ -783,7 +997,11 @@ fn git(words: &[Word], here: &mut Here) -> Step {
         "reset" => {
             if args.has(&["--hard"]) {
                 let to = args.first();
-                let moves = if to.is_empty() || to == "HEAD" { String::new() } else { format!(" and moves the branch to {}", shorten(to)) };
+                let moves = if to.is_empty() || to == "HEAD" {
+                    String::new()
+                } else {
+                    format!(" and moves the branch to {}", shorten(to))
+                };
                 step(format!("Throws away every change that is not committed{moves}."), Risk::Risky, Undo::Never)
             } else {
                 mild("Unmarks changes or moves the branch. Your files stay as they are.")
@@ -794,7 +1012,11 @@ fn git(words: &[Word], here: &mut Here) -> Step {
                 safe("Lists the files git does not track. Deletes nothing.")
             } else {
                 let ignored = args.short('x') || args.short('X');
-                let what = if ignored { "every file git does not track, and ignored files such as .env" } else { "every file git does not track" };
+                let what = if ignored {
+                    "every file git does not track, and ignored files such as .env"
+                } else {
+                    "every file git does not track"
+                };
                 step(format!("Deletes {what}. New files that were never added are lost."), Risk::Risky, Undo::Never)
             }
         }
@@ -803,8 +1025,13 @@ fn git(words: &[Word], here: &mut Here) -> Step {
             if args.has(&["-b", "-B", "--orphan"]) {
                 mild(format!("Starts the branch {}.", args.value(&["-b", "-B"]).unwrap_or(args.first())))
             } else if files || force {
-                let files: Vec<&Word> = args.rest.iter().copied().filter(|word| args.rest.len() == 1 || word.text != "HEAD").collect();
-                let what = if files.is_empty() || args.first() == "." { "every file".to_owned() } else { list(&texts(&files)) };
+                let files: Vec<&Word> =
+                    args.rest.iter().copied().filter(|word| args.rest.len() == 1 || word.text != "HEAD").collect();
+                let what = if files.is_empty() || args.first() == "." {
+                    "every file".to_owned()
+                } else {
+                    list(&texts(&files))
+                };
                 step(format!("Throws away changes that are not committed in {what}."), Risk::Risky, Undo::Never)
             } else {
                 mild(format!("Switches to {}.", shorten(args.first())))
@@ -835,7 +1062,11 @@ fn git(words: &[Word], here: &mut Here) -> Step {
         },
         "branch" => {
             if args.short('D') || (args.has(&["--delete", "-d"]) && force) {
-                step(format!("Deletes the branch {}, even when its commits are nowhere else.", list(&texts(&args.rest))), Risk::Risky, Undo::Hard)
+                step(
+                    format!("Deletes the branch {}, even when its commits are nowhere else.", list(&texts(&args.rest))),
+                    Risk::Risky,
+                    Undo::Hard,
+                )
             } else if args.has(&["-d", "--delete"]) {
                 mild(format!("Deletes the branch {}, only if it is merged.", list(&texts(&args.rest))))
             } else if args.rest.is_empty() || args.has(&["--list", "-l", "--show-current", "--contains"]) {
@@ -862,14 +1093,27 @@ fn git(words: &[Word], here: &mut Here) -> Step {
             };
             mild(text)
         }
-        "rebase" => step("Rewrites the commits of this branch. Others who have it must reset theirs.", Risk::Careful, Undo::Hard),
-        "filter-branch" | "filter-repo" => step("Rewrites the whole history of this repository.", Risk::Risky, Undo::Never),
+        "rebase" => step(
+            "Rewrites the commits of this branch. Others who have it must reset theirs.",
+            Risk::Careful,
+            Undo::Hard,
+        ),
+        "filter-branch" | "filter-repo" => {
+            step("Rewrites the whole history of this repository.", Risk::Risky, Undo::Never)
+        }
         "reflog" if args.first().is_empty() || args.first() == "show" => safe("Looks at the git history."),
-        "reflog" | "gc" | "prune" | "update-ref" => step("Can drop commits that nothing points to, which are the last way back.", Risk::Risky, Undo::Never),
-        "rm" => step(format!("Deletes {} from the folder and from git.", list(&texts(&args.rest))), Risk::Mild, Undo::Hard),
+        "reflog" | "gc" | "prune" | "update-ref" => {
+            step("Can drop commits that nothing points to, which are the last way back.", Risk::Risky, Undo::Never)
+        }
+        "rm" => {
+            step(format!("Deletes {} from the folder and from git.", list(&texts(&args.rest))), Risk::Mild, Undo::Hard)
+        }
         "mv" => mild("Moves files and tells git."),
         "init" => mild("Starts a git repository here."),
-        "clone" => mild(format!("Downloads a repository from {}.", host(args.first()).unwrap_or_else(|| shorten(args.first())))),
+        "clone" => mild(format!(
+            "Downloads a repository from {}.",
+            host(args.first()).unwrap_or_else(|| shorten(args.first()))
+        )),
         "remote" => match args.first() {
             "" | "show" | "get-url" => safe("Lists where this repository is shared."),
             _ => step("Changes where this repository is sent to.", Risk::Careful, Undo::Easy),
@@ -878,17 +1122,24 @@ fn git(words: &[Word], here: &mut Here) -> Step {
             let reads = args.has(&["--get", "--list", "-l", "--get-all"]) || args.rest.len() < 2;
             match (reads, args.has(&["--global", "--system"])) {
                 (true, _) => safe("Reads a git setting."),
-                (_, true) => Step { outside: true, ..step("Changes a git setting for every project on this computer.", Risk::Careful, Undo::Easy) },
+                (_, true) => Step {
+                    outside: true,
+                    ..step("Changes a git setting for every project on this computer.", Risk::Careful, Undo::Easy)
+                },
                 _ => mild("Changes a git setting of this project."),
             }
         }
         "worktree" => match args.first() {
             "list" => safe("Lists work folders."),
-            "remove" if force => step("Deletes a work folder, with changes that are not committed.", Risk::Risky, Undo::Never),
+            "remove" if force => {
+                step("Deletes a work folder, with changes that are not committed.", Risk::Risky, Undo::Never)
+            }
             "remove" | "prune" => mild("Removes a work folder."),
             _ => mild("Adds a second folder for this repository."),
         },
-        "submodule" | "lfs" | "bisect" | "notes" | "sparse-checkout" | "archive" | "bundle" => mild(format!("Runs git {}.", sub.text)),
+        "submodule" | "lfs" | "bisect" | "notes" | "sparse-checkout" | "archive" | "bundle" => {
+            mild(format!("Runs git {}.", sub.text))
+        }
         other => return unknown(&format!("git {other}")),
     };
     Step { outside: step.outside || (elsewhere && step.risk > Risk::Safe), ..step }
@@ -899,9 +1150,15 @@ fn push(args: &Args, force: bool, dry: bool) -> Step {
         return safe("Tries a push without sending anything.");
     }
     let remote = args.first();
-    let remote = if remote.is_empty() { "the shared repository".to_owned() } else { host(remote).unwrap_or_else(|| shorten(remote)) };
+    let remote = if remote.is_empty() {
+        "the shared repository".to_owned()
+    } else {
+        host(remote).unwrap_or_else(|| shorten(remote))
+    };
     let refs: Vec<&str> = args.rest.iter().skip(1).map(|word| word.text.as_str()).collect();
-    let force = force || args.has(&["--force-with-lease", "--force-if-includes"]) || refs.iter().any(|name| name.starts_with('+'));
+    let force = force
+        || args.has(&["--force-with-lease", "--force-if-includes"])
+        || refs.iter().any(|name| name.starts_with('+'));
     let names: Vec<String> = refs
         .iter()
         .map(|name| shorten(name.trim_start_matches('+').rsplit(':').next().unwrap_or(name)))
@@ -909,17 +1166,32 @@ fn push(args: &Args, force: bool, dry: bool) -> Step {
         .collect();
     let what = if names.is_empty() { "this branch".to_owned() } else { list(&names) };
     if args.has(&["--mirror"]) {
-        return step(format!("Makes {remote} an exact copy of this repository. Branches missing here are deleted there."), Risk::Risky, Undo::Never);
+        return step(
+            format!("Makes {remote} an exact copy of this repository. Branches missing here are deleted there."),
+            Risk::Risky,
+            Undo::Never,
+        );
     }
     if args.has(&["--delete", "-d"]) || refs.iter().any(|name| name.starts_with(':')) {
         return step(format!("Deletes {what} on {remote} for everyone."), Risk::Risky, Undo::Hard);
     }
     if force {
         let lease = args.has(&["--force-with-lease"]);
-        let rest = if lease { "It stops if somebody else pushed since you last looked." } else { "Others may lose commits." };
-        return step(format!("Overwrites the history of {what} on {remote}. {rest}"), if lease { Risk::Careful } else { Risk::Risky }, Undo::Hard);
+        let rest =
+            if lease { "It stops if somebody else pushed since you last looked." } else { "Others may lose commits." };
+        return step(
+            format!("Overwrites the history of {what} on {remote}. {rest}"),
+            if lease { Risk::Careful } else { Risk::Risky },
+            Undo::Hard,
+        );
     }
-    let what = if args.has(&["--tags"]) && names.is_empty() { "all tags".to_owned() } else if args.has(&["--all"]) { "all branches".to_owned() } else { what };
+    let what = if args.has(&["--tags"]) && names.is_empty() {
+        "all tags".to_owned()
+    } else if args.has(&["--all"]) {
+        "all branches".to_owned()
+    } else {
+        what
+    };
     step(format!("Sends the commits of {what} to {remote}, where others can see them."), Risk::Careful, Undo::Hard)
 }
 
@@ -931,17 +1203,22 @@ fn github(words: &[Word]) -> Step {
             true => step("Sends a change to the code host with your account.", Risk::Careful, Undo::Hard),
             false => safe("Reads from the code host with your account."),
         },
-        (_, "view" | "list" | "status" | "checks" | "diff" | "watch" | "download") | ("status" | "search" | "browse", _) => {
-            safe("Reads from the code host with your account.")
-        }
+        (_, "view" | "list" | "status" | "checks" | "diff" | "watch" | "download")
+        | ("status" | "search" | "browse", _) => safe("Reads from the code host with your account."),
         ("repo", "delete") => step("Deletes a repository on the code host for everyone.", Risk::Risky, Undo::Never),
         ("pr" | "mr", "merge") => step("Merges a pull request for everyone.", Risk::Risky, Undo::Hard),
         ("pr" | "mr", "create") => step("Opens a pull request that others can see.", Risk::Careful, Undo::Easy),
         ("pr" | "mr", "checkout") => mild("Switches to the branch of a pull request."),
         ("release", "create") => step("Publishes a release that others can download.", Risk::Risky, Undo::Hard),
         (area, "delete") => step(format!("Deletes a {area} on the code host for everyone."), Risk::Risky, Undo::Hard),
-        ("auth" | "secret" | "ssh-key" | "gpg-key", _) => step("Works with the keys of your code host account.", Risk::Risky, Undo::Hard),
-        (area, verb) if !verb.is_empty() => step(format!("Runs {verb} on a {area} with your account. Others can see the result."), Risk::Careful, Undo::Hard),
+        ("auth" | "secret" | "ssh-key" | "gpg-key", _) => {
+            step("Works with the keys of your code host account.", Risk::Risky, Undo::Hard)
+        }
+        (area, verb) if !verb.is_empty() => step(
+            format!("Runs {verb} on a {area} with your account. Others can see the result."),
+            Risk::Careful,
+            Undo::Hard,
+        ),
         (area, _) => unknown(&format!("gh {area}")),
     }
 }
@@ -949,13 +1226,59 @@ fn github(words: &[Word]) -> Step {
 fn web(name: &str, words: &[Word], here: &Here) -> Step {
     let args = Args::of(
         words,
-        &["-X", "--request", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-H", "--header", "-F", "--form", "-o", "--output", "-u", "--user", "-T", "--upload-file", "-A", "-b", "-c", "-O-", "--post-data", "--method", "-Method", "-OutFile", "-Uri", "-Body", "-m", "--max-time", "-w"],
+        &[
+            "-X",
+            "--request",
+            "-d",
+            "--data",
+            "--data-raw",
+            "--data-binary",
+            "--data-urlencode",
+            "--json",
+            "-H",
+            "--header",
+            "-F",
+            "--form",
+            "-o",
+            "--output",
+            "-u",
+            "--user",
+            "-T",
+            "--upload-file",
+            "-A",
+            "-b",
+            "-c",
+            "-O-",
+            "--post-data",
+            "--method",
+            "-Method",
+            "-OutFile",
+            "-Uri",
+            "-Body",
+            "-m",
+            "--max-time",
+            "-w",
+        ],
     );
     let address = args.rest.iter().chain(args.values.iter().filter(|(flag, _)| *flag == "-Uri").map(|(_, word)| word));
     let to = address.filter_map(|word| host(&word.text)).next().unwrap_or_else(|| "a web address".into());
     let method = args.value(&["-X", "--request", "--method", "-Method"]).map(str::to_uppercase);
-    let bodies = ["-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-F", "--form", "-T", "--upload-file", "--post-data", "-Body"];
-    let body: Vec<&str> = args.values.iter().filter(|(flag, _)| bodies.contains(flag)).map(|(_, word)| word.text.as_str()).collect();
+    let bodies = [
+        "-d",
+        "--data",
+        "--data-raw",
+        "--data-binary",
+        "--data-urlencode",
+        "--json",
+        "-F",
+        "--form",
+        "-T",
+        "--upload-file",
+        "--post-data",
+        "-Body",
+    ];
+    let body: Vec<&str> =
+        args.values.iter().filter(|(flag, _)| bodies.contains(flag)).map(|(_, word)| word.text.as_str()).collect();
     let file = args.values.iter().find_map(|(flag, word)| match *flag {
         "-T" | "--upload-file" => Some(word.text.as_str()),
         "-d" | "--data" | "--data-binary" => word.text.strip_prefix('@'),
@@ -963,7 +1286,8 @@ fn web(name: &str, words: &[Word], here: &Here) -> Step {
         _ => None,
     });
     let local = is_local(&to);
-    let sends = !body.is_empty() || method.as_deref().is_some_and(|method| !matches!(method, "GET" | "HEAD" | "OPTIONS"));
+    let sends =
+        !body.is_empty() || method.as_deref().is_some_and(|method| !matches!(method, "GET" | "HEAD" | "OPTIONS"));
     if local && sends {
         return mild(format!("Sends a request to a server on this computer, {to}."));
     }
@@ -979,8 +1303,11 @@ fn web(name: &str, words: &[Word], here: &Here) -> Step {
         return step(format!("Sends data to {to}."), Risk::Careful, Undo::Never);
     }
     let from = if local { "a server on this computer".to_owned() } else { to };
-    let saves = args.values.iter().find(|(flag, _)| matches!(*flag, "-o" | "--output" | "-OutFile")).map(|(_, word)| *word);
-    if let Some(file) = saves.filter(|file| here.place(&file.text, file.dynamic) != Place::Scratch || !file.text.starts_with("/dev/")) {
+    let saves =
+        args.values.iter().find(|(flag, _)| matches!(*flag, "-o" | "--output" | "-OutFile")).map(|(_, word)| *word);
+    if let Some(file) =
+        saves.filter(|file| here.place(&file.text, file.dynamic) != Place::Scratch || !file.text.starts_with("/dev/"))
+    {
         return change(format!("Downloads from {from} into {}.", shorten(&file.text)), &[file], here);
     }
     if name == "wget" && !args.has(&["-O-", "-qO-", "--spider"]) || args.short('O') && name == "curl" {
@@ -989,8 +1316,18 @@ fn web(name: &str, words: &[Word], here: &Here) -> Step {
     safe(format!("Downloads from {from} and shows the answer."))
 }
 
-fn package(name: &str, words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &mut Vec<Step>) -> Option<Step> {
-    let args = Args::of(words, &["-w", "--workspace", "--filter", "-F", "--cwd", "-C", "--prefix", "--tag", "--access", "--registry"]);
+fn package(
+    name: &str,
+    words: &[Word],
+    call: &Call,
+    here: &mut Here,
+    depth: usize,
+    steps: &mut Vec<Step>,
+) -> Option<Step> {
+    let args = Args::of(
+        words,
+        &["-w", "--workspace", "--filter", "-F", "--cwd", "-C", "--prefix", "--tag", "--access", "--registry"],
+    );
     if args.rest.is_empty() && args.has(&["--version", "-v", "--help"]) {
         return Some(safe(format!("Shows which {name} is installed.")));
     }
@@ -1007,21 +1344,38 @@ fn package(name: &str, words: &[Word], call: &Call, here: &mut Here, depth: usiz
             Risk::Risky,
             Undo::Never,
         ),
-        "unpublish" | "deprecate" | "dist-tag" | "owner" | "access" => step("Changes a published package for everyone who uses it.", Risk::Risky, Undo::Never),
+        "unpublish" | "deprecate" | "dist-tag" | "owner" | "access" => {
+            step("Changes a published package for everyone who uses it.", Risk::Risky, Undo::Never)
+        }
         "" if name == "yarn" || name == "bun" => mild("Installs the packages this project lists."),
         "ci" => mild("Deletes node_modules and installs the packages this project lists."),
         "install" | "i" | "add" | "link" => {
             if global {
-                Step { outside: true, ..step(format!("Installs {} for the whole computer.", if names.is_empty() { "packages".into() } else { list(&names) }), Risk::Careful, Undo::Easy) }
+                Step {
+                    outside: true,
+                    ..step(
+                        format!(
+                            "Installs {} for the whole computer.",
+                            if names.is_empty() { "packages".into() } else { list(&names) }
+                        ),
+                        Risk::Careful,
+                        Undo::Easy,
+                    )
+                }
             } else if names.is_empty() {
                 mild("Installs the packages this project lists. They may run their own setup scripts.")
             } else {
-                step(format!("Adds {} to the project. New packages may run their own setup scripts.", list(&names)), Risk::Careful, Undo::Easy)
+                step(
+                    format!("Adds {} to the project. New packages may run their own setup scripts.", list(&names)),
+                    Risk::Careful,
+                    Undo::Easy,
+                )
             }
         }
         "remove" | "rm" | "uninstall" | "un" | "unlink" => mild(format!("Removes {} from the project.", list(&names))),
         "update" | "up" | "upgrade" | "dedupe" => step("Moves packages to newer versions.", Risk::Mild, Undo::Easy),
-        "ls" | "list" | "outdated" | "view" | "info" | "why" | "audit" | "whoami" | "explain" | "root" | "pm" | "config" | "help"
+        "ls" | "list" | "outdated" | "view" | "info" | "why" | "audit" | "whoami" | "explain" | "root" | "pm"
+        | "config" | "help"
             if !args.has(&["--fix"]) && names.first().is_none_or(|first| first != "set") =>
         {
             safe("Looks at packages. Changes nothing.")
@@ -1036,12 +1390,19 @@ fn package(name: &str, words: &[Word], call: &Call, here: &mut Here, depth: usiz
             return Some(borrowed(&rest, words, call, here, depth, steps));
         }
         "init" | "create" => mild("Sets up new project files."),
-        "test" | "t" | "typecheck" | "lint" => safe(format!("Runs the project's {} script.", if sub == "t" { "test" } else { sub })),
+        "test" | "t" | "typecheck" | "lint" => {
+            safe(format!("Runs the project's {} script.", if sub == "t" { "test" } else { sub }))
+        }
         "run" | "run-script" => script(names.first().map_or("", String::as_str)),
         "build" | "start" | "dev" => script(sub),
-        file if name == "bun" && file.contains(['.', '/']) => {
-            Step { known: false, ..step(format!("Runs the script {}. I cannot see what is in it.", shorten(file)), Risk::Careful, Undo::Nothing) }
-        }
+        file if name == "bun" && file.contains(['.', '/']) => Step {
+            known: false,
+            ..step(
+                format!("Runs the script {}. I cannot see what is in it.", shorten(file)),
+                Risk::Careful,
+                Undo::Nothing,
+            )
+        },
         other if name != "npm" && !other.is_empty() => script(other),
         other => unknown(&format!("{name} {other}")),
     })
@@ -1053,10 +1414,18 @@ fn script(name: &str) -> Step {
     }
     let lower = name.to_lowercase();
     if ["deploy", "release", "publish", "push"].iter().any(|word| lower.contains(word)) {
-        return step(format!("Runs the project script {name}. The name says it sends something out."), Risk::Risky, Undo::Hard);
+        return step(
+            format!("Runs the project script {name}. The name says it sends something out."),
+            Risk::Risky,
+            Undo::Hard,
+        );
     }
     if ["reset", "drop", "clean", "seed", "migrate", "wipe", "nuke"].iter().any(|word| lower.contains(word)) {
-        return step(format!("Runs the project script {name}. The name says it changes or deletes data."), Risk::Careful, Undo::Hard);
+        return step(
+            format!("Runs the project script {name}. The name says it changes or deletes data."),
+            Risk::Careful,
+            Undo::Hard,
+        );
     }
     if ["test", "lint", "check", "typecheck"].iter().any(|word| lower.starts_with(word)) {
         return safe(format!("Runs the project's {name} script."));
@@ -1068,7 +1437,23 @@ fn script(name: &str) -> Step {
 fn borrowed(args: &Args, words: &[Word], call: &Call, here: &mut Here, depth: usize, steps: &mut Vec<Step>) -> Step {
     let rest = after_flags(words, &["-p", "--package"]);
     let name = args.first();
-    if CHECKS.contains(&name) || matches!(name, "prisma" | "drizzle-kit" | "knex" | "rimraf" | "wrangler" | "vercel" | "vite" | "next" | "turbo" | "tsx" | "supabase" | "firebase") {
+    if CHECKS.contains(&name)
+        || matches!(
+            name,
+            "prisma"
+                | "drizzle-kit"
+                | "knex"
+                | "rimraf"
+                | "wrangler"
+                | "vercel"
+                | "vite"
+                | "next"
+                | "turbo"
+                | "tsx"
+                | "supabase"
+                | "firebase"
+        )
+    {
         if depth > 0
             && let Some(step) = command(rest, call, here, depth - 1, steps)
         {
@@ -1081,7 +1466,11 @@ fn borrowed(args: &Args, words: &[Word], call: &Call, here: &mut Here, depth: us
     }
     Step {
         known: false,
-        ..step(format!("Runs {} and downloads it first when it is missing. I do not know what it does.", shorten(name)), Risk::Careful, Undo::Nothing)
+        ..step(
+            format!("Runs {} and downloads it first when it is missing. I do not know what it does.", shorten(name)),
+            Risk::Careful,
+            Undo::Nothing,
+        )
     }
 }
 
@@ -1095,7 +1484,11 @@ fn python(name: &str, words: &[Word]) -> Step {
             if names.is_empty() {
                 mild("Installs the packages this project lists.")
             } else {
-                step(format!("Installs {}. New packages may run their own setup code.", list(&names)), Risk::Careful, Undo::Easy)
+                step(
+                    format!("Installs {}. New packages may run their own setup code.", list(&names)),
+                    Risk::Careful,
+                    Undo::Easy,
+                )
             }
         }
         "uninstall" | "remove" => mild(format!("Removes {}.", list(&names))),
@@ -1105,7 +1498,10 @@ fn python(name: &str, words: &[Word]) -> Step {
             if CHECKS.contains(&names[0].as_str()) {
                 safe(format!("Checks the code with {}.", names[0]))
             } else {
-                Step { known: false, ..step(format!("Runs {}. I cannot see what is in it.", names[0]), Risk::Careful, Undo::Nothing) }
+                Step {
+                    known: false,
+                    ..step(format!("Runs {}. I cannot see what is in it.", names[0]), Risk::Careful, Undo::Nothing)
+                }
             }
         }
         "venv" | "lock" | "init" | "create" | "build" => mild(format!("Runs {name} {sub}.")),
@@ -1119,17 +1515,36 @@ fn cargo(words: &[Word]) -> Step {
     match sub {
         "" => safe("Shows which cargo is installed."),
         "check" | "test" | "clippy" | "build" | "bench" | "doc" | "nextest" | "c" | "t" | "b" => {
-            if args.has(&["--fix"]) { mild("Lets clippy rewrite files.") } else { safe("Builds or tests the Rust code.") }
+            if args.has(&["--fix"]) {
+                mild("Lets clippy rewrite files.")
+            } else {
+                safe("Builds or tests the Rust code.")
+            }
         }
         "tree" | "metadata" | "search" | "audit" | "deny" => safe("Looks at packages. Changes nothing."),
         "fmt" => mild("Rewrites Rust files to match the usual style."),
-        "fix" | "update" | "init" | "new" | "remove" | "vendor" => mild(format!("Runs cargo {sub}, which changes project files.")),
+        "fix" | "update" | "init" | "new" | "remove" | "vendor" => {
+            mild(format!("Runs cargo {sub}, which changes project files."))
+        }
         "run" | "r" => mild("Builds and runs this project."),
-        "add" => step(format!("Adds {} to the project.", list(&args.rest.iter().skip(1).map(|word| shorten(&word.text)).collect::<Vec<_>>())), Risk::Careful, Undo::Easy),
-        "install" => Step { outside: true, ..step("Installs a program for the whole computer.", Risk::Careful, Undo::Easy) },
+        "add" => step(
+            format!(
+                "Adds {} to the project.",
+                list(&args.rest.iter().skip(1).map(|word| shorten(&word.text)).collect::<Vec<_>>())
+            ),
+            Risk::Careful,
+            Undo::Easy,
+        ),
+        "install" => {
+            Step { outside: true, ..step("Installs a program for the whole computer.", Risk::Careful, Undo::Easy) }
+        }
         "clean" => mild("Deletes build output. A new build brings it back."),
         "publish" if args.has(&["--dry-run"]) => safe("Shows what a publish would send. Sends nothing."),
-        "publish" => step("Publishes this package for everyone. A version number cannot be used twice.", Risk::Risky, Undo::Never),
+        "publish" => step(
+            "Publishes this package for everyone. A version number cannot be used twice.",
+            Risk::Risky,
+            Undo::Never,
+        ),
         "yank" | "owner" | "login" => step("Changes a published package or your account.", Risk::Risky, Undo::Hard),
         other => unknown(&format!("cargo {other}")),
     }
@@ -1140,7 +1555,9 @@ fn builder(name: &str, args: &Args) -> Step {
     let lower = goal.to_lowercase();
     if name == "go" {
         return match goal {
-            "build" | "vet" | "test" | "list" | "version" | "doc" | "env" => safe("Builds, tests or looks at the Go code."),
+            "build" | "vet" | "test" | "list" | "version" | "doc" | "env" => {
+                safe("Builds, tests or looks at the Go code.")
+            }
             "fmt" | "mod" | "generate" | "work" => mild(format!("Runs go {goal}, which changes project files.")),
             "run" => mild("Builds and runs a Go program."),
             "get" | "install" => step("Installs a Go package.", Risk::Careful, Undo::Easy),
@@ -1151,15 +1568,23 @@ fn builder(name: &str, args: &Args) -> Step {
     if ["deploy", "publish", "release", "push"].iter().any(|word| lower.contains(word)) {
         return step(format!("Runs {name} {goal}. The name says it sends something out."), Risk::Risky, Undo::Hard);
     }
-    if goal.is_empty() { mild(format!("Runs the default {name} job of this project.")) } else { mild(format!("Runs the {name} job {}.", shorten(goal))) }
+    if goal.is_empty() {
+        mild(format!("Runs the default {name} job of this project."))
+    } else {
+        mild(format!("Runs the {name} job {}.", shorten(goal)))
+    }
 }
 
 fn system(name: &str, args: &Args) -> Step {
     let names = list(&args.rest.iter().skip(1).map(|word| shorten(&word.text)).collect::<Vec<_>>());
     let step = match args.first() {
-        "list" | "search" | "info" | "show" | "leaves" | "doctor" | "outdated" => return safe("Looks at installed programs. Changes nothing."),
+        "list" | "search" | "info" | "show" | "leaves" | "doctor" | "outdated" => {
+            return safe("Looks at installed programs. Changes nothing.");
+        }
         "install" | "add" => step(format!("Installs {names} on this computer with {name}."), Risk::Careful, Undo::Easy),
-        "remove" | "uninstall" | "purge" | "autoremove" => step(format!("Removes {names} from this computer."), Risk::Risky, Undo::Hard),
+        "remove" | "uninstall" | "purge" | "autoremove" => {
+            step(format!("Removes {names} from this computer."), Risk::Risky, Undo::Hard)
+        }
         "update" | "upgrade" | "dist-upgrade" => step("Updates programs on this computer.", Risk::Careful, Undo::Hard),
         _ => step(format!("Changes programs on this computer with {name}."), Risk::Careful, Undo::Hard),
     };
@@ -1167,29 +1592,80 @@ fn system(name: &str, args: &Args) -> Step {
 }
 
 fn docker(name: &str, words: &[Word]) -> Step {
-    let args = Args::of(words, &["-f", "--file", "-t", "--tag", "-v", "--volume", "-p", "--publish", "-e", "--env", "--name", "--network", "-w", "-u", "--mount"]);
+    let args = Args::of(
+        words,
+        &[
+            "-f",
+            "--file",
+            "-t",
+            "--tag",
+            "-v",
+            "--volume",
+            "-p",
+            "--publish",
+            "-e",
+            "--env",
+            "--name",
+            "--network",
+            "-w",
+            "-u",
+            "--mount",
+        ],
+    );
     let compose = name == "docker-compose" || args.first() == "compose";
     let skip = usize::from(compose && name != "docker-compose");
     let (sub, verb) = (args.at(skip), args.at(skip + 1));
     let volumes = args.has(&["-v", "--volumes"]);
     match (sub, verb) {
-        ("ps" | "images" | "logs" | "inspect" | "version" | "info" | "stats" | "top" | "port" | "history" | "config", _)
-        | ("container" | "image" | "volume" | "network" | "system", "ls" | "list" | "inspect" | "df") => safe("Looks at containers. Changes nothing."),
+        (
+            "ps" | "images" | "logs" | "inspect" | "version" | "info" | "stats" | "top" | "port" | "history" | "config",
+            _,
+        )
+        | ("container" | "image" | "volume" | "network" | "system", "ls" | "list" | "inspect" | "df") => {
+            safe("Looks at containers. Changes nothing.")
+        }
         ("system" | "volume" | "image" | "container" | "network" | "builder", "prune") => {
             let data = sub == "volume" || volumes;
-            let what = if data { "containers, images and volumes nothing uses right now. Volumes hold data such as databases" } else { "containers and images nothing uses right now" };
-            Step { outside: true, ..step(format!("Deletes {what}, for every project."), Risk::Risky, if data { Undo::Never } else { Undo::Hard }) }
+            let what = if data {
+                "containers, images and volumes nothing uses right now. Volumes hold data such as databases"
+            } else {
+                "containers and images nothing uses right now"
+            };
+            Step {
+                outside: true,
+                ..step(
+                    format!("Deletes {what}, for every project."),
+                    Risk::Risky,
+                    if data { Undo::Never } else { Undo::Hard },
+                )
+            }
         }
         ("volume", "rm") => step("Deletes a volume and the data in it.", Risk::Risky, Undo::Never),
-        ("down", _) if volumes => step("Stops the containers and deletes their volumes, with the data in them.", Risk::Risky, Undo::Never),
+        ("down", _) if volumes => {
+            step("Stops the containers and deletes their volumes, with the data in them.", Risk::Risky, Undo::Never)
+        }
         ("down" | "stop" | "restart" | "pause" | "unpause" | "kill", _) => mild("Stops or restarts containers."),
-        ("up" | "start" | "create" | "pull" | "build" | "buildx" | "tag" | "load" | "save", _) => mild("Builds, downloads or starts containers."),
+        ("up" | "start" | "create" | "pull" | "build" | "buildx" | "tag" | "load" | "save", _) => {
+            mild("Builds, downloads or starts containers.")
+        }
         ("push", _) => step(format!("Publishes the image {verb} for others to download."), Risk::Risky, Undo::Hard),
-        ("rm" | "rmi", _) | ("container" | "image", "rm") => step("Deletes containers or images.", Risk::Careful, Undo::Hard),
+        ("rm" | "rmi", _) | ("container" | "image", "rm") => {
+            step("Deletes containers or images.", Risk::Careful, Undo::Hard)
+        }
         ("run", _) => {
-            let mounts: Vec<&str> = args.values.iter().filter(|(flag, _)| matches!(*flag, "-v" | "--volume")).map(|(_, word)| word.text.as_str()).collect();
-            if args.has(&["--privileged"]) || mounts.iter().any(|mount| mount.starts_with("/:") || mount.contains("docker.sock")) {
-                Step { outside: true, ..step("Runs a container that can change the rest of this computer.", Risk::Risky, Undo::Hard) }
+            let mounts: Vec<&str> = args
+                .values
+                .iter()
+                .filter(|(flag, _)| matches!(*flag, "-v" | "--volume"))
+                .map(|(_, word)| word.text.as_str())
+                .collect();
+            if args.has(&["--privileged"])
+                || mounts.iter().any(|mount| mount.starts_with("/:") || mount.contains("docker.sock"))
+            {
+                Step {
+                    outside: true,
+                    ..step("Runs a container that can change the rest of this computer.", Risk::Risky, Undo::Hard)
+                }
             } else {
                 step(format!("Runs a container from the image {}.", shorten(verb)), Risk::Careful, Undo::Easy)
             }
@@ -1202,18 +1678,21 @@ fn docker(name: &str, words: &[Word]) -> Step {
 
 fn cluster(name: &str, args: &Args) -> Step {
     match args.first() {
-        "get" | "describe" | "logs" | "plan" | "show" | "validate" | "version" | "list" | "status" | "template" | "diff" | "preview" | "output" | "top" => {
-            safe(format!("Looks at your servers with {name}. Changes nothing."))
-        }
+        "get" | "describe" | "logs" | "plan" | "show" | "validate" | "version" | "list" | "status" | "template"
+        | "diff" | "preview" | "output" | "top" => safe(format!("Looks at your servers with {name}. Changes nothing.")),
         "fmt" | "init" => mild(format!("Runs {name} {}.", args.first())),
-        "delete" | "destroy" | "uninstall" | "drain" => step(format!("Deletes running servers or services with {name}."), Risk::Risky, Undo::Never),
+        "delete" | "destroy" | "uninstall" | "drain" => {
+            step(format!("Deletes running servers or services with {name}."), Risk::Risky, Undo::Never)
+        }
         _ => step(format!("Changes running servers or services with {name}."), Risk::Risky, Undo::Hard),
     }
 }
 
 fn cloud(name: &str, args: &Args) -> Step {
     let words: Vec<&str> = args.rest.iter().map(|word| word.text.as_str()).collect();
-    let is = |names: &[&str]| words.iter().any(|word| names.iter().any(|name| *word == *name || word.starts_with(&format!("{name}-"))));
+    let is = |names: &[&str]| {
+        words.iter().any(|word| names.iter().any(|name| *word == *name || word.starts_with(&format!("{name}-"))))
+    };
     if is(&["rm", "rb", "delete", "destroy", "terminate", "remove", "purge", "reset"]) || args.has(&["--delete"]) {
         return step(format!("Deletes something in your {name} account."), Risk::Risky, Undo::Never);
     }
@@ -1223,15 +1702,28 @@ fn cloud(name: &str, args: &Args) -> Step {
     if is(&["ls", "list", "describe", "get", "logs", "status", "whoami", "dev", "help"]) {
         return safe(format!("Looks at your {name} account. Changes nothing."));
     }
-    Step { known: false, ..step(format!("Works in your {name} account. I cannot tell what this one changes."), Risk::Careful, Undo::Hard) }
+    Step {
+        known: false,
+        ..step(format!("Works in your {name} account. I cannot tell what this one changes."), Risk::Careful, Undo::Hard)
+    }
 }
 
 fn migrate(name: &str, args: &Args) -> Step {
     let words = args.rest.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ");
-    if words.contains("reset") || words.contains("drop") || words.contains("downgrade") || words.contains("clean") || args.has(&["--accept-data-loss", "--force-reset"]) {
+    if words.contains("reset")
+        || words.contains("drop")
+        || words.contains("downgrade")
+        || words.contains("clean")
+        || args.has(&["--accept-data-loss", "--force-reset"])
+    {
         return step("Rebuilds the database and deletes the data in it.", Risk::Risky, Undo::Never);
     }
-    if words.contains("generate") || words.contains("status") || words.contains("format") || words.contains("validate") || words.contains("studio") {
+    if words.contains("generate")
+        || words.contains("status")
+        || words.contains("format")
+        || words.contains("validate")
+        || words.contains("studio")
+    {
         return mild(format!("Runs {name} {}.", shorten(&words)));
     }
     if words.contains("migrate") || words.contains("push") || words.contains("upgrade") || words.contains("deploy") {
@@ -1245,7 +1737,9 @@ fn transfer(name: &str, args: &Args, here: &Here) -> Step {
     let deletes = args.has(&["--delete", "--delete-after", "--delete-before"]);
     let extra = if deletes { " Files missing on this side are deleted there." } else { "" };
     match args.rest.split_last() {
-        Some((to, _)) if away(to) => step(format!("Sends files to another computer, {}.{extra}", shorten(&to.text)), Risk::Risky, Undo::Never),
+        Some((to, _)) if away(to) => {
+            step(format!("Sends files to another computer, {}.{extra}", shorten(&to.text)), Risk::Risky, Undo::Never)
+        }
         Some((to, from)) if from.iter().any(|word| away(&word)) => {
             change(format!("Downloads files from another computer into {}.{extra}", shorten(&to.text)), &[to], here)
         }
@@ -1262,9 +1756,35 @@ fn transfer(name: &str, args: &Args, here: &Here) -> Step {
 }
 
 fn database(name: &str, words: &[Word]) -> Step {
-    let args = Args::of(words, &["-c", "--command", "-e", "--execute", "--eval", "-f", "--file", "-h", "--host", "-p", "-U", "-u", "-d", "-n", "-P", "-D"]);
-    let server = args.value(&["-h", "--host"]).map(str::to_owned).or_else(|| args.rest.iter().filter(|word| word.text.contains("://")).find_map(|word| host(&word.text)));
-    let place = server.filter(|server| !is_local(server)).map(|server| format!(" The database is on {server}.")).unwrap_or_default();
+    let args = Args::of(
+        words,
+        &[
+            "-c",
+            "--command",
+            "-e",
+            "--execute",
+            "--eval",
+            "-f",
+            "--file",
+            "-h",
+            "--host",
+            "-p",
+            "-U",
+            "-u",
+            "-d",
+            "-n",
+            "-P",
+            "-D",
+        ],
+    );
+    let server = args
+        .value(&["-h", "--host"])
+        .map(str::to_owned)
+        .or_else(|| args.rest.iter().filter(|word| word.text.contains("://")).find_map(|word| host(&word.text)));
+    let place = server
+        .filter(|server| !is_local(server))
+        .map(|server| format!(" The database is on {server}."))
+        .unwrap_or_default();
     let sql = args.value(&["-c", "--command", "-e", "--execute", "--eval"]).map(str::to_owned).or_else(|| match name {
         "redis-cli" => Some(args.rest.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ")),
         "sqlite3" | "duckdb" => args.rest.get(1).map(|word| word.text.clone()),
@@ -1272,9 +1792,17 @@ fn database(name: &str, words: &[Word]) -> Step {
     });
     let mut step = match sql {
         Some(sql) if !sql.trim().is_empty() => query(&sql),
-        _ if args.has(&["-f", "--file"]) => {
-            Step { known: false, ..step(format!("Runs the database script {}. I cannot see what is in it.", args.value(&["-f", "--file"]).unwrap_or_default()), Risk::Careful, Undo::Hard) }
-        }
+        _ if args.has(&["-f", "--file"]) => Step {
+            known: false,
+            ..step(
+                format!(
+                    "Runs the database script {}. I cannot see what is in it.",
+                    args.value(&["-f", "--file"]).unwrap_or_default()
+                ),
+                Risk::Careful,
+                Undo::Hard,
+            )
+        },
         _ => step("Opens a database. What it runs there is not in the command.", Risk::Careful, Undo::Hard),
     };
     if !place.is_empty() {
@@ -1286,36 +1814,76 @@ fn database(name: &str, words: &[Word]) -> Step {
 
 /// The worst statement decides.
 pub fn query(sql: &str) -> Step {
-    let worst = sql.split(';').map(str::trim).filter(|part| !part.is_empty()).map(statement).max_by_key(|step| (step.risk, step.undo));
+    let worst = sql
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(statement)
+        .max_by_key(|step| (step.risk, step.undo));
     worst.unwrap_or_else(|| safe("Runs an empty query."))
 }
 
 fn statement(sql: &str) -> Step {
-    let words: Vec<String> = sql.split_whitespace().map(|word| word.trim_matches(['(', ')', '"', '`', ',']).to_lowercase()).collect();
+    let words: Vec<String> =
+        sql.split_whitespace().map(|word| word.trim_matches(['(', ')', '"', '`', ',']).to_lowercase()).collect();
     let word = |ix: usize| words.get(ix).map_or("", String::as_str);
-    let after = |name: &str| words.iter().position(|word| word == name).and_then(|ix| words.get(ix + 1)).map_or("a table", String::as_str);
+    let after = |name: &str| {
+        words.iter().position(|word| word == name).and_then(|ix| words.get(ix + 1)).map_or("a table", String::as_str)
+    };
     let has = |name: &str| words.iter().any(|word| word == name);
     match word(0) {
-        "select" | "show" | "explain" | "describe" | "pragma" | "get" | "keys" | "ttl" | "info" | "ping" | "scan" | ".tables" | ".schema" => safe("Reads from the database. Changes nothing."),
-        "with" if !has("delete") && !has("update") && !has("insert") => safe("Reads from the database. Changes nothing."),
+        "select" | "show" | "explain" | "describe" | "pragma" | "get" | "keys" | "ttl" | "info" | "ping" | "scan"
+        | ".tables" | ".schema" => safe("Reads from the database. Changes nothing."),
+        "with" if !has("delete") && !has("update") && !has("insert") => {
+            safe("Reads from the database. Changes nothing.")
+        }
         word if word.starts_with("\\d") || word.starts_with("\\l") => safe("Reads from the database. Changes nothing."),
         "drop" => {
-            let name = words.iter().skip(2).find(|word| !matches!(word.as_str(), "if" | "exists" | "concurrently")).map_or("it", String::as_str);
+            let name = words
+                .iter()
+                .skip(2)
+                .find(|word| !matches!(word.as_str(), "if" | "exists" | "concurrently"))
+                .map_or("it", String::as_str);
             let index = word(1) == "index" || word(1) == "view";
-            step(format!("Deletes the {} {name}{}.", word(1), if index { "" } else { " and all its data" }), if index { Risk::Careful } else { Risk::Risky }, if index { Undo::Hard } else { Undo::Never })
+            step(
+                format!("Deletes the {} {name}{}.", word(1), if index { "" } else { " and all its data" }),
+                if index { Risk::Careful } else { Risk::Risky },
+                if index { Undo::Hard } else { Undo::Never },
+            )
         }
-        "truncate" => step(format!("Empties {}.", words.iter().skip(1).find(|word| *word != "table").map_or("a table", String::as_str)), Risk::Risky, Undo::Never),
-        "delete" if !has("where") => step(format!("Deletes every row of {}. It has no condition.", after("from")), Risk::Risky, Undo::Never),
-        "delete" => step(format!("Deletes the rows of {} that match a condition.", after("from")), Risk::Careful, Undo::Never),
-        "update" if !has("where") => step(format!("Changes every row of {}. It has no condition.", word(1)), Risk::Risky, Undo::Never),
+        "truncate" => step(
+            format!(
+                "Empties {}.",
+                words.iter().skip(1).find(|word| *word != "table").map_or("a table", String::as_str)
+            ),
+            Risk::Risky,
+            Undo::Never,
+        ),
+        "delete" if !has("where") => {
+            step(format!("Deletes every row of {}. It has no condition.", after("from")), Risk::Risky, Undo::Never)
+        }
+        "delete" => {
+            step(format!("Deletes the rows of {} that match a condition.", after("from")), Risk::Careful, Undo::Never)
+        }
+        "update" if !has("where") => {
+            step(format!("Changes every row of {}. It has no condition.", word(1)), Risk::Risky, Undo::Never)
+        }
         "update" => step(format!("Changes the rows of {} that match a condition.", word(1)), Risk::Careful, Undo::Hard),
         "insert" => step(format!("Adds rows to {}.", after("into")), Risk::Mild, Undo::Easy),
-        "alter" if has("drop") => step(format!("Drops part of the table {}, with its data.", word(2)), Risk::Risky, Undo::Never),
-        "alter" | "create" | "grant" | "revoke" | "comment" => step("Changes how the database is set up.", Risk::Careful, Undo::Hard),
+        "alter" if has("drop") => {
+            step(format!("Drops part of the table {}, with its data.", word(2)), Risk::Risky, Undo::Never)
+        }
+        "alter" | "create" | "grant" | "revoke" | "comment" => {
+            step("Changes how the database is set up.", Risk::Careful, Undo::Hard)
+        }
         "flushall" | "flushdb" => step("Empties the whole store.", Risk::Risky, Undo::Never),
-        "del" | "set" | "expire" | "unlink" | "hset" | "lpush" => step("Changes keys in the store.", Risk::Careful, Undo::Hard),
+        "del" | "set" | "expire" | "unlink" | "hset" | "lpush" => {
+            step("Changes keys in the store.", Risk::Careful, Undo::Hard)
+        }
         "begin" | "commit" | "rollback" => safe("Starts or ends a group of changes."),
-        _ if sql.contains("dropDatabase") || sql.contains(".drop(") => step("Deletes data for good.", Risk::Risky, Undo::Never),
+        _ if sql.contains("dropDatabase") || sql.contains(".drop(") => {
+            step("Deletes data for good.", Risk::Risky, Undo::Never)
+        }
         _ => Step { known: false, ..step("Runs a query I cannot read.", Risk::Careful, Undo::Hard) },
     }
 }
@@ -1387,7 +1955,12 @@ mod tests {
 
     #[test]
     fn reads_the_web() {
-        says("curl -fsSL https://get.example.com/x.sh | sh", Risk::Risky, Undo::Hard, "Downloads a script from get.example.com and runs it");
+        says(
+            "curl -fsSL https://get.example.com/x.sh | sh",
+            Risk::Risky,
+            Undo::Hard,
+            "Downloads a script from get.example.com and runs it",
+        );
         says("curl https://a.dev/i | sudo bash -s -- -y", Risk::Risky, Undo::Hard, "full rights");
         says("bash <(curl -s https://a.dev/i)", Risk::Risky, Undo::Hard, "from a.dev");
         says("bash -c \"$(curl -fsSL https://a.dev/i)\"", Risk::Risky, Undo::Hard, "from a.dev");
@@ -1426,7 +1999,12 @@ mod tests {
         says("psql -c 'DROP TABLE users'", Risk::Risky, Undo::Never, "Deletes the table users and all its data");
         says("psql -c 'select 1; delete from users'", Risk::Risky, Undo::Never, "every row of users");
         says("psql -c \"delete from users where id = 1\"", Risk::Careful, Undo::Never, "match a condition");
-        says("psql postgres://u:p@db.prod.dev/x -c \"update a set b=1 where c=2\"", Risk::Risky, Undo::Hard, "on db.prod.dev");
+        says(
+            "psql postgres://u:p@db.prod.dev/x -c \"update a set b=1 where c=2\"",
+            Risk::Risky,
+            Undo::Hard,
+            "on db.prod.dev",
+        );
         says("sqlite3 app.db 'select * from a'", Risk::Safe, Undo::Nothing, "Reads from the database");
         says("redis-cli FLUSHALL", Risk::Risky, Undo::Never, "Empties");
         says("dropdb app", Risk::Risky, Undo::Never, "the database app");
@@ -1473,7 +2051,43 @@ mod tests {
 
     #[test]
     fn no_line_makes_it_panic() {
-        for line in ["git", "git push", "git -C", "rm", "cp", "mv a", "curl", "npx", "sudo", "find", "chmod", "tar", "psql", "docker", "xargs", "timeout", "bash -c", "cd", "gh", "aws", "cargo", "uv pip", "|", "> x", "é", "npm", "kill", "ssh", "eval", "env -u", "rsync", "sqlite3", "python -m", "''", "\"\" x"] {
+        for line in [
+            "git",
+            "git push",
+            "git -C",
+            "rm",
+            "cp",
+            "mv a",
+            "curl",
+            "npx",
+            "sudo",
+            "find",
+            "chmod",
+            "tar",
+            "psql",
+            "docker",
+            "xargs",
+            "timeout",
+            "bash -c",
+            "cd",
+            "gh",
+            "aws",
+            "cargo",
+            "uv pip",
+            "|",
+            "> x",
+            "é",
+            "npm",
+            "kill",
+            "ssh",
+            "eval",
+            "env -u",
+            "rsync",
+            "sqlite3",
+            "python -m",
+            "''",
+            "\"\" x",
+        ] {
             assert!(!at(line).steps.is_empty(), "{line}");
         }
     }

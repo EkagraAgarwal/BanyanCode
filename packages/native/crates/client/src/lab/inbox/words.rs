@@ -385,7 +385,10 @@ mod tests {
 
     #[test]
     fn splits_on_every_operator() {
-        assert_eq!(words("a b && c | d; e || f & g"), [vec!["a", "b"], vec!["c"], vec!["d"], vec!["e"], vec!["f"], vec!["g"]]);
+        assert_eq!(
+            words("a b && c | d; e || f & g"),
+            [vec!["a", "b"], vec!["c"], vec!["d"], vec!["e"], vec!["f"], vec!["g"]]
+        );
         let calls = split("curl x | sh && ls");
         assert_eq!(calls.iter().map(|call| call.link).collect::<Vec<_>>(), [Link::First, Link::Pipe, Link::Then]);
         assert_eq!(calls[0].source, "curl x");

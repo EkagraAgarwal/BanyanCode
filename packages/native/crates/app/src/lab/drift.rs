@@ -41,8 +41,12 @@ fn start(state: Entity<AppState>, lab: WeakEntity<Lab>, window: &mut Window, cx:
     Running::new(view, |compass, cx| {
         let state = compass.state.read(cx);
         let live = |id: &Id| state.store.session(id).is_some_and(|session| session.run.is_live());
-        let off: Vec<Verdict> =
-            compass.paths.iter().filter(|(id, path)| live(id) && path.course.verdict.is_off()).map(|(_, path)| path.course.verdict).collect();
+        let off: Vec<Verdict> = compass
+            .paths
+            .iter()
+            .filter(|(id, path)| live(id) && path.course.verdict.is_off())
+            .map(|(_, path)| path.course.verdict)
+            .collect();
         let tone = if off.contains(&Verdict::OffLimits) { Tone::Bad } else { Tone::Warn };
         Some(Badge { count: off.len(), tone })
     })
@@ -151,7 +155,11 @@ impl Compass {
         let mut folders: Vec<String> = Vec::new();
         for (id, session) in &state.store.sessions {
             let folder = &session.info.location.directory;
-            if session.run.is_live() && !folder.is_empty() && !self.links.contains_key(folder) && !folders.contains(folder) {
+            if session.run.is_live()
+                && !folder.is_empty()
+                && !self.links.contains_key(folder)
+                && !folders.contains(folder)
+            {
                 folders.push(folder.clone());
             }
             let links = self.links.get(folder).cloned().flatten();
@@ -191,7 +199,8 @@ impl Compass {
         let state = self.state.read(cx);
         if let Some(seed) = &state.demo {
             // The demo has one code graph, for the project it opens with.
-            let known = state.store.session(&seed.active).is_some_and(|session| session.info.location.directory == folder);
+            let known =
+                state.store.session(&seed.active).is_some_and(|session| session.info.location.directory == folder);
             if known {
                 self.links.insert(folder, Some(Rc::new(Links::new(&seed.files, &seed.nodes, &seed.edges))));
                 self.settle(cx);
@@ -388,19 +397,26 @@ fn stamp(store: &Store, id: &Id, allowed: usize, linked: bool, until: f64) -> Op
 
 /// Working agents first, each lead before its subagents, then finished ones from new to old.
 fn order(store: &Store, paths: &FxHashMap<Id, Track>) -> Vec<Id> {
-    let mut known: Vec<&Session> = store.sessions.values().filter(|session| paths.contains_key(&session.info.id)).collect();
+    let mut known: Vec<&Session> =
+        store.sessions.values().filter(|session| paths.contains_key(&session.info.id)).collect();
     known.sort_by(|a, b| {
         let live = b.run.is_live().cmp(&a.run.is_live());
         let created = |session: &Session| session.info.time.created;
         let lead = |session: &Session| store.root_of(&session.info.id).map_or(0.0, created);
         let key = |session: &Session| (lead(session), created(session));
-        live.then_with(|| if a.run.is_live() { key(a).partial_cmp(&key(b)) } else { key(b).partial_cmp(&key(a)) }.unwrap_or(std::cmp::Ordering::Equal))
+        live.then_with(|| {
+            if a.run.is_live() { key(a).partial_cmp(&key(b)) } else { key(b).partial_cmp(&key(a)) }
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     });
     known.into_iter().map(|session| session.info.id.clone()).collect()
 }
 
 fn title(session: Option<&Session>) -> String {
-    session.and_then(|session| session.info.title.clone()).filter(|title| !title.is_empty()).unwrap_or("Untitled session".into())
+    session
+        .and_then(|session| session.info.title.clone())
+        .filter(|title| !title.is_empty())
+        .unwrap_or("Untitled session".into())
 }
 
 fn nudge(session: &Session, course: &Course) -> Option<Nudge> {
@@ -423,7 +439,8 @@ fn nudge(session: &Session, course: &Course) -> Option<Nudge> {
 }
 
 fn allowed(id: &str, cx: &App) -> Vec<String> {
-    let known = Settings::get(cx).lab_options.get(ID).and_then(|options| options.pointer("/allowed")?.get(id)?.as_array());
+    let known =
+        Settings::get(cx).lab_options.get(ID).and_then(|options| options.pointer("/allowed")?.get(id)?.as_array());
     known.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 

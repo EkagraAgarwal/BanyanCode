@@ -418,9 +418,9 @@ impl Radar {
             .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(words))
             .when(!live, |row| {
                 row.child(
-                    Button::new("radar-live").small().outline().label("Back to live").on_click(cx.listener(
-                        |this, _, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx)),
-                    )),
+                    Button::new("radar-live").small().outline().label("Back to live").on_click(
+                        cx.listener(|this, _, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))),
+                    ),
                 )
             })
     }
@@ -524,7 +524,13 @@ impl Radar {
                 };
                 let calm = if spot.heat < 0.2 && pointed.is_none() { 0.55 } else { 0.0 };
                 let color = mix(own, p.bg, if on { calm } else { 0.82 });
-                let width = if beam.live { 3.0 } else if beam.edited { 2.0 } else { 1.5 };
+                let width = if beam.live {
+                    3.0
+                } else if beam.edited {
+                    2.0
+                } else {
+                    1.5
+                };
                 (place(self.plan.agents[beam.agent]), place(self.plan.spots[beam.spot]), !beam.edited, width, color)
             })
             .collect();
@@ -658,9 +664,7 @@ impl Radar {
                                 .bg(p.bg.opacity(0.86))
                                 .text_xs()
                                 .text_color(if quiet || !on { p.faint } else { p.text })
-                                .when(spot.held_by.is_some(), |label| {
-                                    label.child(super::radar::lock(p.lime))
-                                })
+                                .when(spot.held_by.is_some(), |label| label.child(super::radar::lock(p.lime)))
                                 .child(div().min_w_0().truncate().child(name)),
                         )
                     })
@@ -679,9 +683,10 @@ impl Radar {
     /// Whether something stays bright while the pointer is on `pointed`.
     fn lit(&self, pointed: Option<&Pick>, agent: Option<&Id>, file: Option<&Key>) -> bool {
         let joined = |agent: &Id, file: &Key| {
-            self.shown.beams.iter().any(|beam| {
-                self.shown.agents[beam.agent].id == *agent && self.shown.spots[beam.spot].key == *file
-            })
+            self.shown
+                .beams
+                .iter()
+                .any(|beam| self.shown.agents[beam.agent].id == *agent && self.shown.spots[beam.spot].key == *file)
         };
         match (pointed, agent, file) {
             (None, ..) => true,
@@ -712,7 +717,8 @@ impl Radar {
     }
 
     fn legend(&self, p: Palette) -> impl IntoElement {
-        let dash = |color: Hsla| h_flex().gap(px(3.)).children((0..3).map(move |_| div().w(px(5.)).h(px(2.)).bg(color)));
+        let dash =
+            |color: Hsla| h_flex().gap(px(3.)).children((0..3).map(move |_| div().w(px(5.)).h(px(2.)).bg(color)));
         let entry = |mark: AnyElement, text: &'static str| {
             h_flex().gap_1p5().child(mark).child(div().text_xs().text_color(p.muted).child(text))
         };
@@ -733,11 +739,8 @@ impl Radar {
     /// What the user picked on the radar, with what can be done about it.
     fn card(&self, p: Palette, live: bool, moment: Millis, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = v_flex().gap_2().p_3().rounded(px(8.)).border_1().border_color(p.line_strong).bg(p.raised);
-        let clear = Button::new("radar-clear")
-            .small()
-            .ghost()
-            .label("Show all")
-            .on_click(cx.listener(|this, _, _, cx| {
+        let clear =
+            Button::new("radar-clear").small().ghost().label("Show all").on_click(cx.listener(|this, _, _, cx| {
                 this.picked = None;
                 cx.notify();
             }));
@@ -750,7 +753,9 @@ impl Radar {
                         h_flex()
                             .gap_2()
                             .child(div().size(px(10.)).flex_none().rounded_full().bg(self.color(id, p)))
-                            .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(agent.name.clone()))
+                            .child(
+                                div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(agent.name.clone()),
+                            )
                             .child(clear)
                             .child(Button::new("radar-open").small().label("Open").on_click(cx.listener(
                                 move |this, _, _, cx| this.state.update(cx, |state, cx| state.open(open.clone(), cx)),
@@ -783,7 +788,9 @@ impl Radar {
                     card.child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(spot.path.clone()))
+                            .child(
+                                div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(spot.path.clone()),
+                            )
                             .child(clear),
                     )
                     .when(live, |card| match keeper {
@@ -795,9 +802,12 @@ impl Radar {
                                     "Kept for {name} since {}. You hear about it when another agent opens it.",
                                     ago(moment - since)
                                 )))
-                                .child(Button::new("radar-release").small().label("Release").on_click(
-                                    cx.listener(move |this, _, _, cx| this.keep(&release, None, cx)),
-                                )),
+                                .child(
+                                    Button::new("radar-release")
+                                        .small()
+                                        .label("Release")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.keep(&release, None, cx))),
+                                ),
                         ),
                         None => card
                             .child(div().text_xs().text_color(p.muted).child("Keep this file for one agent"))
@@ -908,7 +918,11 @@ impl Radar {
     ) -> Div {
         let name = self.name(&finding.who, cx);
         let (send, edit, look) = (finding.clone(), finding.clone(), finding.who.clone());
-        let button = if sent.is_some() { Button::new("radar-send").label("Send again") } else { Button::new("radar-send").primary().label("Send to agent") };
+        let button = if sent.is_some() {
+            Button::new("radar-send").label("Send again")
+        } else {
+            Button::new("radar-send").primary().label("Send to agent")
+        };
         v_flex()
             .gap_2()
             .child(div().text_xs().text_color(p.faint).child(match sent {
@@ -1061,21 +1075,16 @@ impl Render for Radar {
         let radar = v_flex().min_h_0().child(div().flex_1().min_h_0().child(disc)).child(self.legend(p));
         if w >= WIDE {
             return root.children(projects).child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(radar.flex_1().min_w_0())
-                    .child(
-                        div()
-                            .id("radar-findings")
-                            .w(px(400.))
-                            .flex_none()
-                            .overflow_y_scroll()
-                            .border_l_1()
-                            .border_color(p.line)
-                            .child(findings),
-                    ),
+                h_flex().flex_1().min_h_0().items_stretch().child(radar.flex_1().min_w_0()).child(
+                    div()
+                        .id("radar-findings")
+                        .w(px(400.))
+                        .flex_none()
+                        .overflow_y_scroll()
+                        .border_l_1()
+                        .border_color(p.line)
+                        .child(findings),
+                ),
             );
         }
         root.child(

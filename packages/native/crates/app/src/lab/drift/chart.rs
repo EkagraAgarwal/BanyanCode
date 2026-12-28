@@ -204,7 +204,12 @@ fn boat(at: (f32, f32), way: (f32, f32), p: Palette, pen: &mut Pen) {
     let (dx, dy) = if long < 0.5 { (0.0, -1.0) } else { (way.0 / long, way.1 / long) };
     let corner = |ahead: f32, aside: f32| (at.0 + dx * ahead - dy * aside, at.1 + dy * ahead + dx * aside);
     for (grow, color) in [(2.0, p.bg), (0.0, p.text)] {
-        let corners = [corner(18.0 + grow, 0.0), corner(7.0 - grow, 5.0 + grow), corner(9.5, 0.0), corner(7.0 - grow, -5.0 - grow)];
+        let corners = [
+            corner(18.0 + grow, 0.0),
+            corner(7.0 - grow, 5.0 + grow),
+            corner(9.5, 0.0),
+            corner(7.0 - grow, -5.0 - grow),
+        ];
         let mut path = PathBuilder::fill();
         path.move_to(pen.at(corners[0].0, corners[0].1));
         corners[1..].iter().for_each(|corner| path.line_to(pen.at(corner.0, corner.1)));

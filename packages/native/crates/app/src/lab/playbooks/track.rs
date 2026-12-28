@@ -251,7 +251,9 @@ impl Playbooks {
 
     fn verdict(&self, check: &Check, verdict: Option<&Verdict>, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let (name, color) = match verdict.map(|verdict| verdict.outcome) {
-            None => (if matches!(check, Check::AskMe { .. }) { "circle-question-mark" } else { "circle-dashed" }, p.faint),
+            None => {
+                (if matches!(check, Check::AskMe { .. }) { "circle-question-mark" } else { "circle-dashed" }, p.faint)
+            }
             Some(Outcome::Pass) => ("circle-check", p.leaf),
             Some(Outcome::Fail) => ("circle-x", p.coral),
             Some(Outcome::Skipped) => ("circle-slash", p.faint),

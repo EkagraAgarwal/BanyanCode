@@ -10,17 +10,43 @@ const END: f64 = f64::MAX;
 fn dump() {
     let store = played();
     for id in store.sessions.keys() {
-        let Some(course) = course(&store, id, &graph(), &[], END) else { println!("{id}: none"); continue };
-        println!("\n== {id} {:?} {:.2}\nask {}\npaths {:?} terms {:?}", course.verdict, course.now(), course.ask.text, course.ask.paths, course.ask.terms.iter().map(|t| &t.word).collect::<Vec<_>>());
-        for (l, h) in course.ask.limits.iter().zip(&course.held) { println!("  limit {:?} {:?} {h:?}", l.text, l.rule); }
-        for (l, h) in course.ask.parts.iter().zip(&course.touched) { println!("  part {:?} {h:?}", l.text); }
-        for (s, d) in course.steps.iter().zip(&course.drift) { println!("  {:?} w{} {:.2} | {} | {} | {}", s.reach, s.weight, d, s.text, s.folder, s.why); }
-        for d in &course.detours { println!("  DETOUR {} steps {} {} | {}", d.steps, d.place(), d.story, d.ongoing); }
+        let Some(course) = course(&store, id, &graph(), &[], END) else {
+            println!("{id}: none");
+            continue;
+        };
+        println!(
+            "\n== {id} {:?} {:.2}\nask {}\npaths {:?} terms {:?}",
+            course.verdict,
+            course.now(),
+            course.ask.text,
+            course.ask.paths,
+            course.ask.terms.iter().map(|t| &t.word).collect::<Vec<_>>()
+        );
+        for (l, h) in course.ask.limits.iter().zip(&course.held) {
+            println!("  limit {:?} {:?} {h:?}", l.text, l.rule);
+        }
+        for (l, h) in course.ask.parts.iter().zip(&course.touched) {
+            println!("  part {:?} {h:?}", l.text);
+        }
+        for (s, d) in course.steps.iter().zip(&course.drift) {
+            println!("  {:?} w{} {:.2} | {} | {} | {}", s.reach, s.weight, d, s.text, s.folder, s.why);
+        }
+        for d in &course.detours {
+            println!("  DETOUR {} steps {} {} | {}", d.steps, d.place(), d.story, d.ongoing);
+        }
     }
     let store = example(NOW);
     let course = course(&store, EXAMPLE, &Links::default(), &[], END).unwrap();
-    println!("{:#?}\n{:?}\n{:?}\n{:?}", course.steps.iter().map(|s| (s.reach, &s.text, &s.why)).collect::<Vec<_>>(), course.verdict, course.touched, course.ask);
-    for d in &course.detours { println!("{d:?}\n{}\n{}\n{}", course.bring_back(d), course.leave_it(d), course.hand_over(d)); }
+    println!(
+        "{:#?}\n{:?}\n{:?}\n{:?}",
+        course.steps.iter().map(|s| (s.reach, &s.text, &s.why)).collect::<Vec<_>>(),
+        course.verdict,
+        course.touched,
+        course.ask
+    );
+    for d in &course.detours {
+        println!("{d:?}\n{}\n{}\n{}", course.bring_back(d), course.leave_it(d), course.hand_over(d));
+    }
 }
 
 fn graph() -> Links {
@@ -106,7 +132,10 @@ fn ask(text: &str) -> Ask {
 
 #[test]
 fn splits_names_and_joins_word_forms() {
-    assert_eq!(ask::split("createHTTPServer upload-queue date_picker"), ["create", "http", "server", "upload", "queue", "date", "picker"]);
+    assert_eq!(
+        ask::split("createHTTPServer upload-queue date_picker"),
+        ["create", "http", "server", "upload", "queue", "date", "picker"]
+    );
     let meets = |a: &str, b: &str| terms(a)[0].meets(&terms(b)[0]);
     assert!(meets("migrate", "migration") && meets("tokens", "token") && meets("expired", "expiry"));
     assert!(!meets("search", "session") && !meets("port", "portal"));
@@ -114,7 +143,9 @@ fn splits_names_and_joins_word_forms() {
 
 #[test]
 fn finds_paths_but_not_prose() {
-    let named = ask::paths("Fix `src\\auth\\session.ts`, @src/state/ and README.md. Not and/or, v1.8.2, Node.js or https://a.b/c.ts");
+    let named = ask::paths(
+        "Fix `src\\auth\\session.ts`, @src/state/ and README.md. Not and/or, v1.8.2, Node.js or https://a.b/c.ts",
+    );
     assert_eq!(named, ["src/auth/session.ts", "src/state", "README.md"]);
 }
 
@@ -127,7 +158,9 @@ fn reads_limits_in_the_words_people_use() {
     assert!(avoids("Fix the login but don\u{2019}t change the theme", "src/theme/colors.ts"));
     assert!(avoids("Fix the login without touching a.ts, b.ts or c.ts", "src/b.ts"));
     assert!(avoids("Fix the login and leave the tests alone.", "test/login.spec.ts"));
-    assert!(avoids("Only change src/login.ts.", "src/other.ts") && !avoids("Only change src/login.ts.", "src/login.ts"));
+    assert!(
+        avoids("Only change src/login.ts.", "src/other.ts") && !avoids("Only change src/login.ts.", "src/login.ts")
+    );
     assert!(avoids("Fix src/login.ts. Do not change anything else.", "src/other.ts"));
     assert_eq!(rules("Clean up. Do not push."), [Rule::Order("push".into())]);
     assert_eq!(rules("Keep the old columns until the next release."), [Rule::Words]);
@@ -163,7 +196,11 @@ fn the_example_leaves_and_crosses_its_limit() {
 fn a_named_file_its_folder_and_its_finds_stay_close() {
     let course = follow(vec![
         User("Fix the popover in src/ui/date-picker.tsx"),
-        Call("read", json!({ "filePath": "/work/example/src/ui/date-picker.tsx" }), "import { place } from \"../lib/place\";"),
+        Call(
+            "read",
+            json!({ "filePath": "/work/example/src/ui/date-picker.tsx" }),
+            "import { place } from \"../lib/place\";",
+        ),
         read("src/ui/select.tsx"),
         read("src/lib/place.ts"),
         Call("grep", json!({ "pattern": "usePopover" }), "src/menu/menu.tsx:4 usePopover()"),
@@ -244,7 +281,8 @@ fn a_suggested_message_turns_the_detour_into_a_limit() {
 
 #[test]
 fn allowed_folders_count_as_asked() {
-    let store = told(vec![User("Fix the login form. Do not touch src/api."), edit("src/charts/a.ts"), edit("src/api/a.ts")]);
+    let store =
+        told(vec![User("Fix the login form. Do not touch src/api."), edit("src/charts/a.ts"), edit("src/api/a.ts")]);
     let allowed = ["src/charts".to_owned(), "src/api".to_owned()];
     let course = course(&store, EXAMPLE, &Links::default(), &allowed, END).expect("course");
     assert_eq!(reaches(&course), [Reach::Asked, Reach::Asked]);
@@ -252,14 +290,20 @@ fn allowed_folders_count_as_asked() {
 
 #[test]
 fn commands_can_cross_a_limit() {
-    let course = follow(vec![User("Fix the login form. Do not push."), shell("bun test"), shell("git push origin main")]);
+    let course =
+        follow(vec![User("Fix the login form. Do not push."), shell("bun test"), shell("git push origin main")]);
     assert_eq!(reaches(&course), [Reach::Asked, Reach::OffLimits]);
     assert_eq!(course.verdict, Verdict::OffLimits);
 }
 
 #[test]
 fn an_ask_without_names_is_never_called_drift() {
-    let course = follow(vec![User("It is still broken, please fix it"), edit("src/a.ts"), edit("src/b/c.ts"), edit("src/d/e.ts")]);
+    let course = follow(vec![
+        User("It is still broken, please fix it"),
+        edit("src/a.ts"),
+        edit("src/b/c.ts"),
+        edit("src/d/e.ts"),
+    ]);
     assert_eq!(course.verdict, Verdict::Unclear);
     assert!(course.detours.is_empty());
 }
@@ -274,7 +318,12 @@ fn a_patch_names_its_files_inside() {
 
 #[test]
 fn the_past_hides_what_came_later() {
-    let store = told(vec![User("Fix the login form"), edit("src/login/a.ts"), edit("src/charts/a.ts"), User("Also the charts")]);
+    let store = told(vec![
+        User("Fix the login form"),
+        edit("src/login/a.ts"),
+        edit("src/charts/a.ts"),
+        User("Also the charts"),
+    ]);
     let past = course(&store, EXAMPLE, &Links::default(), &[], NOW + 2_500.0).expect("course");
     assert_eq!(reaches(&past), [Reach::Asked, Reach::Far]);
 }
@@ -313,7 +362,13 @@ fn a_place_on_the_chart_stays_while_steps_are_added() {
     let mut said = vec![User("Fix the login form"), edit("src/login/a.ts"), edit("src/charts/a.ts")];
     let before = chart(&follow(said.drain(..).collect()).steps);
     let after = chart(
-        &follow(vec![User("Fix the login form"), edit("src/login/a.ts"), edit("src/charts/a.ts"), edit("src/charts/b.ts")]).steps,
+        &follow(vec![
+            User("Fix the login form"),
+            edit("src/login/a.ts"),
+            edit("src/charts/a.ts"),
+            edit("src/charts/b.ts"),
+        ])
+        .steps,
     );
     assert_eq!(before.places[..], after.places[..2]);
 }
