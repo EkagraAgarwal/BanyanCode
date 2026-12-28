@@ -102,7 +102,13 @@ struct Choice {
 impl Choice {
     /// What the recent list remembers.
     fn key(&self) -> String {
-        format!("{}:{}", self.kind.title(), self.label)
+        let name = match &self.command {
+            Command::Action(ix) => ACTIONS[*ix].label.to_owned(),
+            Command::Session(id) => id.to_string(),
+            Command::Model(model) => format!("{}/{}", model.provider, model.id),
+            Command::Project(name) | Command::File(name) | Command::Agent(name) | Command::Scheme(name) => name.clone(),
+        };
+        format!("{}:{name}", self.kind.title())
     }
 }
 
