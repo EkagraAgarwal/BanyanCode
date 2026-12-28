@@ -111,8 +111,7 @@ impl Shell {
             handle.update(cx, |_, window, _| window.activate_window()).ok();
         });
         let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        Self {
+        let shell = Self {
             focus,
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
@@ -125,7 +124,11 @@ impl Shell {
             state,
             alerts: Alerts::default(),
             _subscriptions: subscriptions,
+        };
+        if !Settings::get(cx).show_chat {
+            shell.focus.focus(window, cx);
         }
+        shell
     }
 
     /// Tells the user what they would miss while another window is in front.
