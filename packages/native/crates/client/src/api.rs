@@ -67,11 +67,12 @@ impl ApiError {
     fn response(status: u16, body: &[u8]) -> Self {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let text = |key: &str| body.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
+        let nested = || body.get("data")?.get("message")?.as_str().filter(|text| !text.is_empty());
         Self {
             status: Some(status),
             // RPC failures carry `type`; everything else carries `_tag`.
             kind: text("type").or_else(|| text("_tag")).or_else(|| text("name")).unwrap_or("Http").into(),
-            message: match text("message") {
+            message: match text("message").or_else(nested) {
                 Some(message) => message.into(),
                 None if status == 401 => "The BanyanCode service did not accept the password.".into(),
                 None if status == 503 => {
@@ -987,6 +988,14 @@ mod tests {
         assert_eq!(url("http://0.0.0.0:46272"), "http://127.0.0.1:46272/api");
         assert_eq!(url("http://[::]:46272"), "http://[::1]:46272/api");
         assert_eq!(url("http://192.168.1.4:46272"), "http://192.168.1.4:46272/api");
+    }
+
+    #[test]
+    fn a_failed_worktree_says_why() {
+        let body = br#"{"_tag":"WorktreeError","name":"WorktreeError","data":{"message":"Worktree destination already exists: /w"}}"#;
+        let error = ApiError::response(400, body);
+        assert_eq!(error.to_string(), "Worktree destination already exists: /w");
+        assert_eq!(error.kind, "WorktreeError");
     }
 
     #[test]
