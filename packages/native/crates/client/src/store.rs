@@ -232,8 +232,9 @@ impl Store {
 
     /// Marks exactly the listed sessions as running, after a (re)connect.
     pub fn set_active(&mut self, active: &[String]) {
+        let active: FxHashSet<&str> = active.iter().map(String::as_str).collect();
         for session in self.sessions.values_mut() {
-            let running = active.iter().any(|id| **id == *session.info.id);
+            let running = active.contains(&*session.info.id);
             if running && !session.run.is_live() {
                 session.run = RunState::Thinking;
             }

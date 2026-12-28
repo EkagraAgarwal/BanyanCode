@@ -213,6 +213,21 @@ fn permissions_are_asked_and_replied() {
 }
 
 #[test]
+fn only_listed_sessions_run_after_a_reconnect() {
+    let mut feed = Feed::new();
+    for id in ["ses_2", "ses_3", "ses_4"] {
+        feed.create(id, None);
+    }
+    feed.store.set_active(&["ses_1".into(), "ses_2".into(), "ses_9".into()]);
+    feed.store.sessions.get_mut("ses_2").unwrap().run = RunState::Working;
+    feed.store.sessions.get_mut("ses_4").unwrap().info.outcome = Some(Outcome::Failed);
+    feed.store.sessions.get_mut("ses_4").unwrap().run = RunState::Writing;
+    feed.store.set_active(&["ses_2".into(), "ses_3".into(), "ses_3".into()]);
+    let runs: Vec<_> = feed.store.sessions.values().map(|session| session.run).collect();
+    assert_eq!(runs, [RunState::Idle, RunState::Working, RunState::Thinking, RunState::Failed]);
+}
+
+#[test]
 fn a_retry_is_shown_until_the_step_fails() {
     let mut feed = Feed::new();
     feed.start_step("msg_a");
