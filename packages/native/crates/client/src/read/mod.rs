@@ -2,3 +2,4 @@
 
 pub mod compare;
 pub mod history;
+pub mod places;

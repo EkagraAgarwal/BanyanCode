@@ -5,6 +5,7 @@
 pub mod compare;
 pub mod history;
 
+pub mod places;
 use gpui_kit::{AnyView, App, Entity, Window};
 
 use super::Desk;
@@ -22,4 +23,5 @@ pub struct Tool {
 pub const TOOLS: &[&Tool] = &[
     &compare::TOOL,
     &history::TOOL,
+    &places::TOOL,
 ];
