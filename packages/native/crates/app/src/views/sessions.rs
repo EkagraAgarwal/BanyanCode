@@ -58,14 +58,22 @@ impl Sessions {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
         let subscriptions = vec![
-            cx.subscribe(&state, |this, _, signal, cx| {
+            cx.subscribe_in(&state, window, |this, _, signal, window, cx| {
                 // Streaming text changes nothing here, so it must not rebuild the list.
                 if matches!(
                     signal,
                     Signal::Active
                         | Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms)
                 ) {
+                    if window.is_window_active() {
+                        this.mark_seen(cx);
+                    }
                     this.rebuild(cx);
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.mark_seen(cx);
                 }
             }),
             cx.subscribe(&search, |this, _, event, cx| match event {
@@ -164,19 +172,25 @@ impl Sessions {
 
     fn open(&mut self, id: Id, cx: &mut Context<Self>) {
         self.selected = Some(id.clone());
-        let idle = self.state.read(cx).store.session(&id).and_then(|session| session.info.time.idle);
+        self.state.update(cx, |state, cx| state.open(id, cx));
+        self.mark_seen(cx);
+        cx.notify();
+    }
+
+    /// The open session is read, however it was opened, and stays read when it finishes in front of the user.
+    fn mark_seen(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(session) = state.active.as_ref().and_then(|id| state.store.session(id)) else { return };
+        let (id, time) = (session.info.id.clone(), &session.info.time);
+        let Some(idle) = time.idle.filter(|_| unread(time.idle, time.viewed, self.seen.get(&id).copied())) else {
+            return;
+        };
+        self.seen.insert(id.clone(), idle);
         self.state.update(cx, |state, cx| {
-            if let Some(idle) = idle
-                && state.api.is_some()
-            {
+            if state.api.is_some() {
                 state.call("mark it read", cx, |api| api.mark_viewed(&id, idle));
             }
-            state.open(id.clone(), cx);
         });
-        if let Some(idle) = idle {
-            self.seen.insert(id, idle);
-        }
-        cx.notify();
     }
 
     fn rename(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
