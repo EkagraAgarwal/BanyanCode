@@ -28,6 +28,12 @@ pub enum Connection {
     Demo,
 }
 
+impl Connection {
+    pub fn is_up(&self) -> bool {
+        matches!(self, Self::Live | Self::Demo)
+    }
+}
+
 /// The main area beside the chat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Stage {

@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::paint::Shapes;
+use crate::polish::motion;
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
@@ -70,7 +71,7 @@ struct Drag {
     moved: bool,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Hover {
     at: V2,
     text: SharedString,
@@ -330,7 +331,7 @@ impl Grove {
         cx.notify();
     }
 
-    fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
+    fn tags(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
         let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
         self.tags
@@ -340,12 +341,13 @@ impl Grove {
             .map(|(tag, limb)| {
                 let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - TAG_WIDTH };
                 let selected = focus.as_ref() == Some(&limb.id);
-                let dot = match limb.state {
+                let color = |state| match state {
                     Growth::Growing => p.lime,
                     Growth::Waiting => p.amber,
                     Growth::Failed => p.coral,
                     Growth::Done | Growth::Resting => p.moss,
                 };
+                let dot = motion::dot(SharedString::from(limb.id.to_string()), 6., limb.state, color, window, cx);
                 let id = limb.id.clone();
                 v_flex()
                     .id(SharedString::from(format!("limb-{}", limb.id)))
@@ -364,7 +366,7 @@ impl Grove {
                     .cursor_pointer()
                     .hover(|tag| tag.bg(p.lifted))
                     .child(
-                        h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
+                        h_flex().gap_1p5().child(dot).child(
                             div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),
                         ),
                     )
@@ -482,6 +484,8 @@ impl Render for Grove {
         )
         .absolute()
         .size_full();
+        let tags = self.tags(p, window, cx);
+        let hover = motion::linger("tree-name", self.hover.clone(), window, cx);
         div()
             .id("grove")
             .relative()
@@ -504,8 +508,8 @@ impl Render for Grove {
                 cx.notify();
             }))
             .child(scene)
-            .children(self.tags(p, cx))
-            .children(self.hover.as_ref().map(|hover| {
+            .children(tags)
+            .children(hover.map(|(hover, share)| {
                 div()
                     .absolute()
                     .left(px((hover.at.x + 14.0).min((self.camera.viewport.x - 240.0).max(0.0))))
@@ -517,9 +521,10 @@ impl Render for Grove {
                     .border_1()
                     .border_color(p.line_strong)
                     .bg(p.lifted)
+                    .opacity(share)
                     .text_xs()
                     .truncate()
-                    .child(hover.text.clone())
+                    .child(hover.text)
             }))
             .child(self.controls(cx))
     }

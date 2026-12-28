@@ -2,7 +2,7 @@
 
 mod density;
 mod icons;
-mod motion;
+pub mod motion;
 mod notices;
 mod numbers;
 mod panels;
