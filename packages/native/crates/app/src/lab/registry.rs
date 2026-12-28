@@ -2,4 +2,6 @@
 
 use super::Feature;
 
-pub const FEATURES: &[Feature] = &[];
+pub const FEATURES: &[Feature] = &[
+    super::radar::FEATURE,
+];

@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 mod acts;
+mod radar;
 mod registry;
 
 use std::collections::{BTreeMap, HashSet};
