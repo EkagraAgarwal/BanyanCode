@@ -711,7 +711,8 @@ impl Timeline {
     pub fn at(&self, time: Millis) -> Moment {
         let hi = self.marks.partition_point(|m| m.start <= time);
         let mut active = Vec::new();
-        collect_above(&self.scale, hi, time, &mut active);
+        // A running mark ends at infinity, and is still running even there.
+        collect_above(&self.scale, hi, time.min(f64::MAX), &mut active);
         let mut lanes_alive: Vec<u32> = self
             .lanes
             .iter()

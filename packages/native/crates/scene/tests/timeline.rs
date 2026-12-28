@@ -667,3 +667,79 @@ fn bars_and_density_match_a_plain_walk_over_every_mark() {
         }
     }
 }
+
+#[test]
+fn odd_sessions_still_give_a_sound_timeline() {
+    const TIMES: [Millis; 10] =
+        [0.0, 1_000.0, 1_000.0, 1_000.5, 30_000.0, 9.0e7, -5_000.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    for seed in 0..400 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |limit: usize| (rng.next_u64() % limit as u64) as usize;
+        let lane_count = pick(5);
+        let lanes: Vec<LaneInput> = (0..lane_count)
+            .map(|ix| {
+                let parent = (pick(2) == 0).then(|| pick(7) as u32);
+                let ended = (pick(2) == 0).then(|| TIMES[pick(10)]);
+                lane_in(&format!("l{ix}"), parent, TIMES[pick(10)], ended)
+            })
+            .collect();
+        let marks: Vec<MarkInput> = (0..pick(25))
+            .map(|ix| {
+                let lane = [pick(5) as u32, pick(9) as u32, u32::MAX][pick(3)];
+                let end = (pick(4) != 0).then(|| TIMES[pick(10)]);
+                inp(lane, ALL[pick(14)], TIMES[pick(10)], end, &format!("k{}", ix / 2))
+            })
+            .collect();
+        let now = TIMES[pick(10)];
+        let mut tl = Timeline::build(lanes, marks.clone(), now);
+        assert_eq!(tl.marks.len(), marks.len());
+        for step in 0..4 {
+            let sound = |at: f32| (0.0..=1.0).contains(&at);
+            assert!(tl.start.is_finite() && tl.end.is_finite() && tl.start <= tl.end);
+            assert!(tl.marks.is_sorted_by_key(|mark| mark.start));
+            for (ix, mark) in tl.marks.iter().enumerate() {
+                assert!(mark.start.is_finite() && mark.end.is_none_or(|end| end >= mark.start && end.is_finite()));
+                assert!(mark.row < tl.lanes[mark.lane as usize].rows);
+                for other in &tl.marks[ix + 1..] {
+                    if (mark.lane, mark.row) == (other.lane, other.row) {
+                        assert!(eff(mark, tl.end) <= other.start, "seed {seed} step {step}: marks cover each other");
+                    }
+                }
+            }
+            let mut last = (0.0, tl.start);
+            for ix in 0..=300 {
+                let x = ix as f32 / 300.0;
+                let time = tl.scale.to_time(x);
+                assert!(time >= last.1, "seed {seed}: time runs backwards at {x}");
+                let back = tl.scale.to_x(time);
+                assert!(sound(back) && back >= last.0, "seed {seed}: x runs backwards at {x}");
+                if tl.end > tl.start {
+                    // A stretch of time can be too short for a clock that counts from 1970, never wider than a step.
+                    assert!((back - x).abs() < 1e-3, "seed {seed}: {x} came back as {back}");
+                }
+                last = (back, time);
+            }
+            for at in TIMES {
+                assert!(sound(tl.scale.to_x(at)));
+                assert_eq!(format!("{:?}", tl.at(at)), format!("{:?}", naive_at(&tl, at)));
+                tl.next(at, &[]);
+                tl.previous(at, &[MarkKind::Edit]);
+            }
+            for x in [0.0, 0.3, 1.0, -4.0, 9.0, f32::NAN, f32::INFINITY] {
+                assert!(tl.snap(x, 0.1).is_finite());
+                assert!(tl.hit(x, 0, 0.1).is_none_or(|ix| tl.marks[ix as usize].lane == 0));
+                for bar in tl.visible(x, 1.0 - x, 800.0) {
+                    assert!(sound(bar.x0) && sound(bar.x1) && bar.x0 <= bar.x1 && bar.count > 0);
+                }
+                let ticks = tl.ticks(x, 1.0 - x, 800.0);
+                assert!(ticks.windows(2).all(|pair| (pair[1].x - pair[0].x) * 800.0 >= 69.9));
+            }
+            assert!(tl.density(37).iter().flatten().all(|share| sound(*share)));
+            match step {
+                0 => tl.extend(inp(pick(9) as u32, ALL[pick(14)], TIMES[pick(10)], None, "live"), TIMES[pick(10)]),
+                1 => tl.finish("live", TIMES[pick(10)], true),
+                _ => tl.tick(TIMES[pick(10)]),
+            }
+        }
+    }
+}
