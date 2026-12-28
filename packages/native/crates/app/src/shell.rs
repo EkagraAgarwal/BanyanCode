@@ -85,6 +85,7 @@ impl Shell {
                 Signal::Notice(text) => {
                     window.push_notification(Notification::warning(text.clone()).shadow(Vec::new()), cx);
                 }
+                Signal::Ask(_) => Settings::change(cx, |s| s.show_chat = true),
                 Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms) => {
                     shell.alert(window, cx);
                 }
