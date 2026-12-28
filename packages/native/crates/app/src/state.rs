@@ -1,6 +1,6 @@
 //! Everything the views share: the live store, the open session, the playhead.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -385,23 +385,37 @@ impl AppState {
     /// Loads a session with its subagents, so the whole tree has its leaves.
     fn load_family(&mut self, root: Id, cx: &mut Context<Self>) {
         self.load(root.clone(), cx);
-        if self.api.is_none() {
+        if self.api.is_some() {
+            self.load_agents(root.clone(), VecDeque::from([(root, None)]), cx);
+        }
+    }
+
+    /// Lists the subagents of each session in turn, and those of the subagents after them.
+    fn load_agents(&mut self, root: Id, mut parents: VecDeque<(Id, Option<String>)>, cx: &mut Context<Self>) {
+        if self.active.as_ref() != Some(&root) {
             return;
         }
-        let query = SessionQuery { parent: Some(Some(root.to_string())), limit: 100, ..Default::default() };
+        let Some((parent, cursor)) = parents.pop_front() else { return };
+        let query =
+            SessionQuery { parent: Some(Some(parent.to_string())), limit: SESSIONS, cursor, ..Default::default() };
         self.call_then(
             "load its agents",
             cx,
             |api| api.sessions(query),
-            |state, page, cx| {
+            move |state, page, cx| {
                 let mut children: Vec<_> = page.items.iter().map(|info| (info.time.created, info.id.clone())).collect();
                 children.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let change = state.store.set_sessions(page.items);
-                for (_, child) in children.into_iter().take(SUBAGENTS) {
-                    state.load(child, cx);
+                parents.extend(page.older.map(|cursor| (parent, Some(cursor))));
+                parents.extend(children.iter().map(|(_, child)| (child.clone(), None)));
+                if !children.is_empty() {
+                    let change = state.store.set_sessions(page.items);
+                    for (_, child) in children.into_iter().take(SUBAGENTS) {
+                        state.load(child, cx);
+                    }
+                    cx.emit(Signal::Store(change));
+                    cx.notify();
                 }
-                cx.emit(Signal::Store(change));
-                cx.notify();
+                state.load_agents(root, parents, cx);
             },
         );
     }
