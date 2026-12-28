@@ -6,6 +6,7 @@ pub mod kit;
 mod receipts;
 pub mod study;
 mod waste;
+mod why;
 
 pub use desk::{Desk, any_on, switches};
 
@@ -35,4 +36,5 @@ pub const LENSES: &[Lens] = &[
         about: "Finds steps that took time or money and led nowhere, and what to write down to avoid them.",
         build: waste::build,
     },
+    Lens { id: "why", name: "Why this line", about: "From a changed line back to its reasoning.", build: why::build },
 ];
