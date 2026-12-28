@@ -353,7 +353,7 @@ pub fn choose_project(state: &Entity<AppState>, directory: String, cx: &mut App)
         if state.directory == directory {
             return;
         }
-        state.directory = directory;
+        state.enter(directory, cx);
         state.close(cx);
     });
 }

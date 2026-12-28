@@ -165,15 +165,27 @@ impl AppState {
         if self.active.as_ref() != Some(&root) {
             self.active = Some(root.clone());
             self.playhead = None;
-            if let Some(session) = self.store.session(&root)
-                && !session.info.location.directory.is_empty()
-            {
-                self.directory = session.info.location.directory.clone();
+            let directory = self.store.session(&root).map(|session| session.info.location.directory.clone());
+            if let Some(directory) = directory.filter(|directory| !directory.is_empty()) {
+                self.enter(directory, cx);
             }
             self.load_family(root, cx);
         }
+        if let Some(focus) = self.focus.clone() {
+            self.load(focus, cx);
+        }
         cx.emit(Signal::Active);
         cx.notify();
+    }
+
+    pub fn enter(&mut self, directory: String, cx: &mut Context<Self>) {
+        if self.directory == directory {
+            return;
+        }
+        self.directory = directory;
+        if self.api.is_some() {
+            self.load_folder(cx);
+        }
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -282,6 +294,7 @@ impl AppState {
             |state, info, cx| {
                 let id = info.id.clone();
                 state.store.put_session(info);
+                state.store.set_messages(&id, Vec::new(), None);
                 state.open(id.clone(), cx);
                 state.deliver(id, prompt, cx);
             },
@@ -315,20 +328,7 @@ impl AppState {
 
     pub fn load_older(&mut self, id: &Id, cx: &mut Context<Self>) {
         let Some(cursor) = self.store.transcript(id).and_then(|transcript| transcript.older.clone()) else { return };
-        if !self.loading.insert(id.clone()) {
-            return;
-        }
-        let session = id.clone();
-        self.call_then(
-            "load older messages",
-            cx,
-            |api| api.messages(id, PAGE, Some(cursor)),
-            move |state, page, cx| {
-                state.loading.remove(&session);
-                let change = state.store.prepend_messages(&session, page.items, page.older);
-                cx.emit(Signal::Store(change));
-            },
-        );
+        self.load_page("load older messages", id.clone(), Some(cursor), Store::prepend_messages, cx);
     }
 
     fn load(&mut self, id: Id, cx: &mut Context<Self>) {
@@ -339,21 +339,38 @@ impl AppState {
     }
 
     fn reload(&mut self, id: Id, cx: &mut Context<Self>) {
-        if self.api.is_none() || !self.loading.insert(id.clone()) {
+        self.load_page("load the session", id, None, Store::set_messages, cx);
+    }
+
+    fn load_page(
+        &mut self,
+        what: &'static str,
+        id: Id,
+        cursor: Option<String>,
+        put: fn(&mut Store, &Id, Vec<Message>, Option<String>) -> Change,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(api) = &self.api else { return };
+        if !self.loading.insert(id.clone()) {
             return;
         }
-        let session = id.clone();
-        self.call_then(
-            "load the session",
-            cx,
-            |api| api.messages(&id, PAGE, None),
-            move |state, page, cx| {
-                state.loading.remove(&session);
-                let change = state.store.set_messages(&session, page.items, page.older);
-                cx.emit(Signal::Store(change));
-                cx.notify();
-            },
-        );
+        let request = api.messages(&id, PAGE, cursor);
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |state, cx| {
+                state.loading.remove(&id);
+                match answer {
+                    Ok(page) => {
+                        let change = put(&mut state.store, &id, page.items, page.older);
+                        cx.emit(Signal::Store(change));
+                        cx.notify();
+                    }
+                    Err(error) => state.notice(format!("Could not {what}: {error}"), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Loads a session with its subagents, so the whole tree has its leaves.
@@ -382,6 +399,9 @@ impl AppState {
 
     pub fn apply(&mut self, event: &Event, cx: &mut Context<Self>) {
         let changes = self.store.apply(event);
+        if event.kind == "session.deleted" {
+            self.forget(event.str("sessionID").unwrap_or_default(), cx);
+        }
         for change in changes {
             // A subagent that starts while its lead is open belongs on the tree at once.
             if change == Change::Sessions {
@@ -392,6 +412,15 @@ impl AppState {
             cx.emit(Signal::Store(change));
         }
         cx.notify();
+    }
+
+    fn forget(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.active.as_deref() == Some(id) {
+            return self.close(cx);
+        }
+        if self.focus.as_deref() == Some(id) {
+            self.focus_on(None, cx);
+        }
     }
 
     fn play(&mut self, beats: Vec<demo::Beat>, cx: &mut Context<Self>) {
@@ -460,75 +489,80 @@ impl AppState {
                 cx.emit(Signal::Store(Change::Catalog));
             },
         );
-        let dir = self.directory.clone();
-        self.call_then(
-            "list agents",
-            cx,
-            |api| api.agents(&dir),
-            |state, agents, cx| {
-                state.store.agents = agents;
-                cx.emit(Signal::Store(Change::Catalog));
-            },
-        );
-        self.call_then(
-            "list models",
-            cx,
-            |api| api.models(&dir),
-            |state, models, cx| {
-                state.store.models = models;
-                cx.emit(Signal::Store(Change::Catalog));
-            },
-        );
-        self.call_then(
-            "list providers",
-            cx,
-            |api| api.providers(&dir),
-            |state, providers, cx| {
-                state.store.providers = providers;
-                cx.emit(Signal::Store(Change::Catalog));
-            },
-        );
-        self.call_then(
-            "list commands",
-            cx,
-            |api| api.commands(&dir),
-            |state, commands, cx| {
-                state.store.commands = commands;
-                cx.emit(Signal::Store(Change::Catalog));
-            },
-        );
-        self.call_then(
-            "read permissions",
-            cx,
-            |api| api.permissions(&dir),
-            |state, permissions, cx| {
-                state.store.permissions = permissions;
-                cx.emit(Signal::Store(Change::Permissions));
-            },
-        );
-        self.call_then(
-            "read questions",
-            cx,
-            |api| api.forms(&dir),
-            |state, forms, cx| {
-                state.store.forms = forms;
-                cx.emit(Signal::Store(Change::Forms));
-            },
-        );
-        self.call_then(
-            "read usage limits",
-            cx,
-            |api| api.limits(&dir),
-            |state, limits, cx| {
-                state.store.limits = limits;
-                cx.emit(Signal::Store(Change::Catalog));
-            },
-        );
-        // Events were missed while disconnected, so open transcripts are fetched again.
-        for id in self.family() {
+        self.load_folder(cx);
+        let family = self.family();
+        self.store.keep_transcripts(&family);
+        for id in family {
             self.loading.remove(&id);
             self.reload(id, cx);
         }
+        if let Some(root) = self.active.clone() {
+            self.load_family(root, cx);
+        }
+    }
+
+    fn load_folder(&mut self, cx: &mut Context<Self>) {
+        self.fetch("list agents", Change::Catalog, cx, |api, dir| api.agents(dir), |store, _, it| store.agents = it);
+        self.fetch("list models", Change::Catalog, cx, |api, dir| api.models(dir), |store, _, it| store.models = it);
+        self.fetch(
+            "list providers",
+            Change::Catalog,
+            cx,
+            |api, dir| api.providers(dir),
+            |store, _, it| store.providers = it,
+        );
+        self.fetch(
+            "list commands",
+            Change::Catalog,
+            cx,
+            |api, dir| api.commands(dir),
+            |store, _, it| store.commands = it,
+        );
+        self.fetch(
+            "read permissions",
+            Change::Permissions,
+            cx,
+            |api, dir| api.permissions(dir),
+            |store, dir, it| store.set_permissions(dir, it),
+        );
+        self.fetch(
+            "read questions",
+            Change::Forms,
+            cx,
+            |api, dir| api.forms(dir),
+            |store, dir, it| store.set_forms(dir, it),
+        );
+        self.fetch(
+            "read usage limits",
+            Change::Catalog,
+            cx,
+            |api, dir| api.limits(dir),
+            |store, _, it| store.limits = it,
+        );
+    }
+
+    fn fetch<T, F>(
+        &mut self,
+        what: &'static str,
+        change: Change,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&Api, &str) -> F,
+        put: impl FnOnce(&mut Store, &str, T) + 'static,
+    ) where
+        T: 'static,
+        F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
+    {
+        let dir = self.directory.clone();
+        self.call_then(what, cx, |api| request(api, &dir), {
+            let dir = dir.clone();
+            move |state, answer, cx| {
+                if state.directory != dir {
+                    return;
+                }
+                put(&mut state.store, &dir, answer);
+                cx.emit(Signal::Store(change));
+            }
+        });
     }
 }
 
