@@ -285,7 +285,7 @@ impl Global for KitFonts {}
 
 /// Applies the user's colours and window effect to the window and every kit component.
 pub fn install(window: &mut Window, cx: &mut App) {
-    let settings = Settings::get(cx).clone();
+    let settings = crate::own::trial::over(cx);
     window.set_background_appearance(settings.window.backdrop.into());
     let mode = match settings.appearance {
         Appearance::System => ThemeMode::from(window.appearance()),
