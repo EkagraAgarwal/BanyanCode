@@ -245,6 +245,10 @@ impl Review {
         self.pieces.clear();
     }
 
+    fn marks_of(&mut self, session: &Option<Id>) -> &mut Marks {
+        if self.session == *session { &mut self.marks } else { self.shelved.entry(session.clone()).or_default() }
+    }
+
     /// A comment still being typed becomes a comment, so leaving it does not lose the words.
     fn keep_draft(&mut self, cx: &App) {
         let text = self.note_input.read(cx).value().trim().to_owned();
@@ -439,6 +443,7 @@ impl Review {
             return;
         }
         let dir = state.directory.clone();
+        let session = self.session.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let job = change.clone();
@@ -448,10 +453,10 @@ impl Review {
                 this.busy.remove(&id);
                 match done {
                     Ok(()) if restore => {
-                        this.marks.undone.remove(&id);
+                        this.marks_of(&session).undone.remove(&id);
                     }
                     Ok(()) => {
-                        this.marks.undone.insert(id, change);
+                        this.marks_of(&session).undone.insert(id, change);
                     }
                     Err(error) => {
                         let what = if restore { "put back" } else { "undo" };
