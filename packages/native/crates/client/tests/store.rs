@@ -158,6 +158,16 @@ fn inbox_items_change_and_cancel() {
 }
 
 #[test]
+fn an_inbox_item_already_listed_is_not_listed_twice() {
+    let mut feed = Feed::new();
+    feed.enqueue("inb_1", "one", "queue");
+    feed.enqueue("inb_2", "two", "queue");
+    feed.enqueue("inb_1", "one", "steer");
+    let items: Vec<_> = feed.store.inbox["ses_1"].iter().map(|item| (&*item.id, item.delivery.as_str())).collect();
+    assert_eq!(items, [("inb_1", "steer"), ("inb_2", "queue")]);
+}
+
+#[test]
 fn revert_is_staged_cleared_and_committed() {
     let mut feed = Feed::new();
     for id in ["msg_1", "msg_2"] {

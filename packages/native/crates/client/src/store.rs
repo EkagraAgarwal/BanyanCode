@@ -437,7 +437,12 @@ impl Store {
                     map.insert("sessionID".into(), Value::from(&*id));
                 }
                 if let Some(item) = decode::<InboxItem>(item) {
-                    self.inbox.entry(id.clone()).or_default().push(item);
+                    let items = self.inbox.entry(id.clone()).or_default();
+                    // A list fetched after the server published this already has it.
+                    match items.iter_mut().find(|known| known.id == item.id) {
+                        Some(known) => *known = item,
+                        None => items.push(item),
+                    }
                 }
                 vec![Change::Inbox(id)]
             }
