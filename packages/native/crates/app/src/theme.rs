@@ -6,6 +6,7 @@ use banyan_client::{RunState, ToolKind};
 use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
 use gpui_kit::{App, Global, Hsla, Rgba, SharedString, Window, px, rgb};
 
+use crate::polish::density;
 use crate::settings::{Appearance, CustomScheme, Settings};
 
 /// Declares the palette once, so settings can list and edit every role by name.
@@ -302,7 +303,7 @@ pub fn install(window: &mut Window, cx: &mut App) {
     cx.set_global(Active(p));
     Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
-        theme.font_size = px(settings.font_size.clamp(11.0, 20.0));
+        theme.font_size = px(density::rem_size(&settings));
         theme.mono_font_size = px(settings.code_font_size.clamp(10.0, 20.0));
         theme.font_family = family(&settings.font, fonts.0.clone());
         theme.mono_font_family = family(&settings.code_font, fonts.1.clone());

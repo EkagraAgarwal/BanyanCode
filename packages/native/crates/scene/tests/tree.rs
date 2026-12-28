@@ -31,10 +31,10 @@ fn camera() -> Camera {
     camera
 }
 
-fn tags(count: usize, now: f32) -> Vec<Tag> {
+fn tags(count: usize, now: f32, row: f32) -> Vec<Tag> {
     let mut tree = Tree::new(0.0);
     tree.sync(&limbs(count), &[]);
-    tree.tags(now, &camera())
+    tree.tags(now, &camera(), row)
 }
 
 #[test]
@@ -61,19 +61,22 @@ fn the_newest_calls_stay_when_there_are_too_many() {
 
 #[test]
 fn every_agent_but_the_lead_has_a_name_once_its_limb_grew() {
-    assert!(tags(5, -1.0).is_empty());
-    let mut named: Vec<_> = tags(5, 60.0).iter().map(|tag| (tag.limb, tag.alpha)).collect();
+    assert!(tags(5, -1.0, 50.0).is_empty());
+    let mut named: Vec<_> = tags(5, 60.0, 50.0).iter().map(|tag| (tag.limb, tag.alpha)).collect();
     named.sort_by_key(|tag| tag.0);
     assert_eq!(named, [(1, 1.0), (2, 1.0), (3, 1.0), (4, 1.0)]);
 }
 
 #[test]
 fn names_on_one_side_do_not_cover_each_other() {
-    let tags = tags(11, 60.0);
-    for (ix, first) in tags.iter().enumerate() {
-        for second in &tags[ix + 1..] {
-            let close = (first.anchor.x - second.anchor.x).abs() < 190.0 && first.side == second.side;
-            assert!(!close || (first.anchor.y - second.anchor.y).abs() >= 30.0, "{first:?} covers {second:?}");
+    for row in [50.0, 72.0] {
+        let tags = tags(11, 60.0, row);
+        for (ix, first) in tags.iter().enumerate() {
+            for second in &tags[ix + 1..] {
+                let close = (first.anchor.x - second.anchor.x).abs() < 3.8 * row && first.side == second.side;
+                let apart = (first.anchor.y - second.anchor.y).abs() >= 0.6 * row;
+                assert!(!close || apart, "{first:?} covers {second:?}");
+            }
         }
     }
 }

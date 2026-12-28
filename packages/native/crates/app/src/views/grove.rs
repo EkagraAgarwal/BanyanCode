@@ -12,14 +12,15 @@ use banyan_scene::tree::{
     self, Facet, Growth, LeafInput, LimbInput, Neighbour, Role, Sapling, Tag, Tree, Voxels, saplings,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
-    SharedString, Subscription, Window, canvas, div, px,
+    App, Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollEvent, SharedString, Subscription, Window, canvas, div, px, rems,
 };
 
 use crate::paint::Shapes;
+use crate::polish::density::{self, Step};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
@@ -27,8 +28,10 @@ use crate::words;
 
 /// Sessions shown as small trees beside the open one.
 const NEIGHBOURS: usize = 6;
+/// A name tag at the default text size. It grows with the text, and never shrinks.
 const TAG_WIDTH: f32 = 176.0;
 const TAG_HEIGHT: f32 = 44.0;
+const TAG_GAP: f32 = 6.0;
 
 pub struct Grove {
     state: Entity<AppState>,
@@ -238,7 +241,7 @@ impl Grove {
             self.camera.yaw.snap(self.camera.yaw.value + dt * 0.05 * self.wind.value);
         }
         moving |= self.voxels.facets(&self.tree, time, &self.camera, alive).moving && state.is_live();
-        self.tags = self.tree.tags(time, &self.camera);
+        self.tags = self.tree.tags(time, &self.camera, TAG_HEIGHT * larger_text(cx) + TAG_GAP);
         let neighbours = if effects.scenery { self.neighbours.as_slice() } else { &[] };
         let (behind, known) = saplings(neighbours, &self.camera);
         (self.behind, self.saplings) = (Rc::new(behind), known);
@@ -333,12 +336,13 @@ impl Grove {
     fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
         let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
+        let (tag_width, tag_height) = (TAG_WIDTH * larger_text(cx), TAG_HEIGHT * larger_text(cx));
         self.tags
             .iter()
             .filter(|tag| tag.alpha > 0.02)
             .filter_map(|tag| Some((tag, self.limbs.get(tag.limb)?)))
             .map(|(tag, limb)| {
-                let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - TAG_WIDTH };
+                let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - tag_width };
                 let selected = focus.as_ref() == Some(&limb.id);
                 let dot = match limb.state {
                     Growth::Growing => p.lime,
@@ -350,10 +354,10 @@ impl Grove {
                 v_flex()
                     .id(SharedString::from(format!("limb-{}", limb.id)))
                     .absolute()
-                    .left(px(beside.clamp(8.0, (width - TAG_WIDTH - 8.0).max(8.0))))
-                    .top(px((tag.anchor.y - TAG_HEIGHT / 2.0).clamp(8.0, (height - TAG_HEIGHT - 8.0).max(8.0))))
-                    .w(px(TAG_WIDTH))
-                    .h(px(TAG_HEIGHT))
+                    .left(px(beside.clamp(8.0, (width - tag_width - 8.0).max(8.0))))
+                    .top(px((tag.anchor.y - tag_height / 2.0).clamp(8.0, (height - tag_height - 8.0).max(8.0))))
+                    .w(px(tag_width))
+                    .h(px(tag_height))
                     .px_2()
                     .justify_center()
                     .rounded(px(8.))
@@ -365,10 +369,18 @@ impl Grove {
                     .hover(|tag| tag.bg(p.lifted))
                     .child(
                         h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
-                            div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),
+                            density::even(
+                                div().min_w_0().truncate().text_size(rems(13. / 14.)).font_medium(),
+                                Step::Strong,
+                                cx,
+                            )
+                            .child(limb.name.clone()),
                         ),
                     )
-                    .child(div().truncate().text_xs().text_color(p.muted).child(limb.status.clone()))
+                    .child(
+                        density::even(div().truncate().text_xs().text_color(p.muted), Step::Caption, cx)
+                            .child(limb.status.clone()),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let id = id.clone();
                         this.state.update(cx, |state, cx| {
@@ -404,6 +416,11 @@ impl Grove {
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             )
     }
+}
+
+/// How much larger than the default the user made the text, at least 1.
+fn larger_text(cx: &App) -> f32 {
+    (f32::from(cx.theme().font_size) / 14.0).max(1.0)
 }
 
 /// How far an agent was at a moment.

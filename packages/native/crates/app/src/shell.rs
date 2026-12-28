@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::polish::density::{self, Bars, Step};
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -159,22 +160,23 @@ impl Shell {
             Connection::Failed(_) => ("Not connected".to_owned(), p.coral),
         };
         let context = state.shown().and_then(|id| state.store.context_used(id));
-        TitleBar::new().h(px(44.)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
+        let bars = Bars::of(cx);
+        TitleBar::new().h(px(bars.title)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
             h_flex()
                 .w_full()
                 .pr_2()
-                .gap_3()
+                .gap(bars.gap)
                 .child(
                     Button::new("toggle-sessions")
                         .ghost()
-                        .small()
+                        .with_size(bars.buttons)
                         .icon(IconName::PanelLeft)
                         .selected(settings.show_sessions)
                         .tooltip("Sessions")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
                 )
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
-                .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
+                .child(density::even(div().flex_1().min_w_0().truncate().font_medium(), Step::Title, cx).child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
                 .when_some(context, |bar, used| {
@@ -183,7 +185,7 @@ impl Shell {
                 .child(
                     Button::new("open-palette")
                         .ghost()
-                        .small()
+                        .with_size(bars.buttons)
                         .icon(IconName::Search)
                         .tooltip("Search commands, sessions and files")
                         .on_click(cx.listener(|this, _, window, cx| palette::open(this.state.clone(), window, cx))),
@@ -191,7 +193,7 @@ impl Shell {
                 .child(
                     Button::new("open-settings")
                         .ghost()
-                        .small()
+                        .with_size(bars.buttons)
                         .icon(IconName::Settings)
                         .tooltip("Settings")
                         .on_click(cx.listener(|this, _, window, cx| settings::open(this.state.clone(), window, cx))),
@@ -199,7 +201,7 @@ impl Shell {
                 .child(
                     Button::new("toggle-chat")
                         .ghost()
-                        .small()
+                        .with_size(bars.buttons)
                         .icon(IconName::PanelRight)
                         .selected(settings.show_chat)
                         .tooltip("Chat")
@@ -243,6 +245,7 @@ impl Shell {
 
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
+        let bars = Bars::of(cx);
         let tabs = Stage::ALL.map(|(stage, label)| {
             let active = stage == current;
             div()
@@ -250,8 +253,8 @@ impl Shell {
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
-                .px_3()
-                .h(px(30.))
+                .px(bars.tab_pad)
+                .h(px(bars.tab))
                 .flex()
                 .items_center()
                 .rounded(px(7.))
@@ -275,7 +278,7 @@ impl Shell {
             .min_w_0()
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
             .child(
-                h_flex().h(px(48.)).px_3().flex_none().child(
+                h_flex().h(px(bars.stage)).px_3().flex_none().child(
                     h_flex()
                         .p(px(3.))
                         .gap(px(2.))
@@ -290,7 +293,7 @@ impl Shell {
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
                     div()
-                        .h(px(116.))
+                        .h(px(bars.time))
                         .flex_none()
                         .border_t_1()
                         .border_color(p.line)
@@ -312,7 +315,7 @@ impl Render for Shell {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
         let stage = self.stage(p, cx).into_any_element();
-        v_flex()
+        density::even_lines(v_flex(), cx)
             .id("shell")
             .track_focus(&self.focus)
             .size_full()
@@ -347,7 +350,7 @@ impl Render for Shell {
                     .when(settings.show_sessions, |row| {
                         row.child(
                             div()
-                                .w(px(250.))
+                                .w(px(Bars::of(cx).sessions))
                                 .flex_none()
                                 .border_r_1()
                                 .border_color(p.line)

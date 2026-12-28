@@ -99,14 +99,19 @@ pub enum Density {
     Compact,
     #[default]
     Comfortable,
+    Roomy,
 }
 
 impl Density {
-    /// A row height designed for comfortable spacing, tightened when asked.
+    pub const ALL: [(Self, &'static str); 3] =
+        [(Self::Compact, "Compact"), (Self::Comfortable, "Comfortable"), (Self::Roomy, "Roomy")];
+
+    /// A row height designed for comfortable spacing, tightened or loosened when asked.
     pub fn row(self, comfortable: f32) -> f32 {
         match self {
             Self::Compact => (comfortable * 0.84).round(),
             Self::Comfortable => comfortable,
+            Self::Roomy => (comfortable * 1.2).round(),
         }
     }
 }
@@ -218,11 +223,21 @@ impl Settings {
     pub fn parse(text: &str, reduce_motion: bool) -> Self {
         let value = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
         let chose_motion = value.pointer("/effects/motion").is_some();
-        let mut settings = serde_json::from_value::<Self>(value).unwrap_or_default();
+        let mut settings = serde_json::from_value::<Self>(value.clone()).unwrap_or_else(|_| Self::readable(value));
         if !chose_motion {
             settings.effects.motion = !reduce_motion;
         }
         settings
+    }
+
+    /// One value this version does not know must not cost the user every other setting.
+    fn readable(value: serde_json::Value) -> Self {
+        let serde_json::Value::Object(mut fields) = value else { return Self::default() };
+        fields.retain(|name, value| {
+            let alone = serde_json::Map::from_iter([(name.clone(), value.clone())]);
+            serde_json::from_value::<Self>(alone.into()).is_ok()
+        });
+        serde_json::from_value(fields.into()).unwrap_or_default()
     }
 
     pub fn overrides(&self, dark: bool) -> &BTreeMap<String, String> {
@@ -310,6 +325,29 @@ mod tests {
         assert!(settings.notifications);
         assert_eq!((settings.font_size, settings.radius), (14.0, 8.0));
         assert!(settings.custom_schemes.is_empty());
+    }
+
+    #[test]
+    fn a_value_from_a_later_version_costs_only_itself() {
+        let text = r#"{"scheme":"tide","density":"airy","font_size":"big","effects":{"motion":false},"radius":4}"#;
+        let settings = Settings::parse(text, false);
+        assert_eq!((settings.scheme.as_str(), settings.radius), ("tide", 4.0));
+        assert!(!settings.effects.motion);
+        assert_eq!((settings.density, settings.font_size), (Density::Comfortable, 14.0));
+        assert_eq!(Settings::parse("[1]", false), Settings::default());
+    }
+
+    #[test]
+    fn every_density_is_kept_and_orders_the_rows() {
+        for (density, name) in Density::ALL {
+            let text = format!(r#"{{"density":"{}"}}"#, name.to_lowercase());
+            let settings = Settings::parse(&text, false);
+            assert_eq!(settings.density, density);
+            assert_eq!(Settings::parse(&serde_json::to_string(&settings).unwrap(), false).density, density);
+        }
+        assert_eq!(Settings::parse(r#"{"radius":4}"#, false).density, Density::Comfortable);
+        let heights = Density::ALL.map(|(density, _)| density.row(50.0));
+        assert_eq!(heights, [42.0, 50.0, 60.0]);
     }
 
     #[test]

@@ -24,7 +24,8 @@ pub struct Tag {
 
 impl Tree {
     /// One label for every limb that has started to grow, beside its canopy.
-    pub fn tags(&self, now: f32, camera: &Camera) -> Vec<Tag> {
+    /// `row` is the height one name needs, with its gap.
+    pub fn tags(&self, now: f32, camera: &Camera, row: f32) -> Vec<Tag> {
         let view = View::new(camera);
         let tag = |(limb, known): (usize, &Limb)| {
             let grown = progress(now, known.born, GROW_SECONDS);
@@ -37,21 +38,20 @@ impl Tree {
             Some(Tag { limb, anchor, side, alpha: ease_in_out((grown - 0.5) / 0.5) })
         };
         let mut tags: Vec<_> = self.limbs.iter().enumerate().filter_map(tag).collect();
-        spread(&mut tags);
+        spread(&mut tags, row);
         tags
     }
 }
 
 /// Pushes names on the same side apart so none cover each other.
-fn spread(tags: &mut [Tag]) {
-    const ROW: f32 = 50.0;
+fn spread(tags: &mut [Tag], row: f32) {
     tags.sort_by(|a, b| (a.side, a.anchor.y).partial_cmp(&(b.side, b.anchor.y)).unwrap_or(std::cmp::Ordering::Equal));
     for ix in 1..tags.len() {
         let (before, after) = tags.split_at_mut(ix);
         let (above, tag) = (&before[ix - 1], &mut after[0]);
-        let near = (above.anchor.x - tag.anchor.x).abs() < 190.0;
-        if above.side == tag.side && near && tag.anchor.y - above.anchor.y < ROW {
-            tag.anchor.y = above.anchor.y + ROW;
+        let near = (above.anchor.x - tag.anchor.x).abs() < 3.8 * row;
+        if above.side == tag.side && near && tag.anchor.y - above.anchor.y < row {
+            tag.anchor.y = above.anchor.y + row;
         }
     }
 }

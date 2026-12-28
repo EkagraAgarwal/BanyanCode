@@ -1,6 +1,6 @@
 //! Optional polish. Every feature lives in its own file with its own switch, off until the user turns it on.
 
-mod density;
+pub mod density;
 mod icons;
 mod motion;
 mod notices;

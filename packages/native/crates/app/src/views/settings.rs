@@ -498,7 +498,7 @@ impl SettingsView {
                 .child(labelled("Interface", div().w(px(280.)).child(Select::new(&fonts.ui).small())))
                 .child(labelled("Code", div().w(px(280.)).child(Select::new(&fonts.code).small())))
         });
-        let densities = [(Density::Comfortable, "Comfortable"), (Density::Compact, "Compact")];
+        let densities = Density::ALL;
         page()
             .child(heading("Interface text size", p))
             .child(range(&self.font_size, format!("{} px", settings.font_size), false, p))
