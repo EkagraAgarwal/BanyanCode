@@ -1,6 +1,6 @@
 //! What the user chose, kept in one small JSON file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -139,6 +139,8 @@ pub struct Settings {
     pub light_colors: BTreeMap<String, String>,
     pub window: WindowStyle,
     pub effects: Effects,
+    /// Optional polish the user turned on, see `polish::Switch`.
+    pub polish: BTreeSet<String>,
     pub show_sessions: bool,
     pub show_chat: bool,
     pub show_timeline: bool,
@@ -172,6 +174,7 @@ impl Default for Settings {
             light_colors: BTreeMap::new(),
             window: WindowStyle::default(),
             effects: Effects::default(),
+            polish: BTreeSet::new(),
             show_sessions: true,
             show_chat: true,
             show_timeline: true,

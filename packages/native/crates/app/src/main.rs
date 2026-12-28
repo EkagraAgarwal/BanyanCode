@@ -3,6 +3,7 @@
 
 mod alerts;
 mod paint;
+mod polish;
 mod settings;
 mod shell;
 mod state;

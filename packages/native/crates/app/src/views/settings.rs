@@ -543,6 +543,7 @@ impl SettingsView {
                 p,
                 |s, on| s.effects.scenery = on,
             ))
+            .child(crate::polish::switches(p, cx))
     }
 
     fn behaviour_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
