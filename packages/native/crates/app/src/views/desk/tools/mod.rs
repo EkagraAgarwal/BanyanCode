@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "a build may carry any set of tools")]
 
 pub mod compare;
+pub mod history;
 
 use gpui_kit::{AnyView, App, Entity, Window};
 
@@ -20,4 +21,5 @@ pub struct Tool {
 #[rustfmt::skip]
 pub const TOOLS: &[&Tool] = &[
     &compare::TOOL,
+    &history::TOOL,
 ];
