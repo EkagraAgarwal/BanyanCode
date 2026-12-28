@@ -3,9 +3,9 @@
 mod figures;
 mod names;
 
-pub use figures::{context, cost, done};
+pub use figures::{context, cost, digits, done};
 pub use names::{fitted, line};
 
 use super::Switch;
 
-pub const SWITCHES: &[Switch] = &[figures::PLAIN, names::SWITCH];
+pub const SWITCHES: &[Switch] = &[figures::PLAIN, names::SWITCH, figures::STEADY];

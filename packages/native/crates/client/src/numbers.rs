@@ -140,6 +140,20 @@ pub fn ago(then: Millis, now: Millis) -> String {
     }
 }
 
+/// The widest text a number may grow to without a new digit before the point,
+/// with room for two: "$3.20" gives "$00.00", "7% of context" gives "00% of context".
+pub fn widest(text: &str) -> String {
+    let start = text.len() - text.trim_start_matches('$').len();
+    let digits = text[start..].bytes().take_while(u8::is_ascii_digit).count();
+    let zeros = text.chars().map(|c| if c.is_ascii_digit() { '0' } else { c });
+    if digits != 1 {
+        return zeros.collect();
+    }
+    let mut wide: String = zeros.collect();
+    wide.insert(start, '0');
+    wide
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +227,15 @@ mod tests {
     fn a_clock_set_back_reads_as_now() {
         assert_eq!(ago(DAY, 0.0), "now");
         assert_eq!(ago(f64::NAN, 0.0), "now");
+    }
+
+    #[test]
+    fn room_is_kept_for_one_more_digit() {
+        assert_eq!(widest("$3.20"), "$00.00");
+        assert_eq!(widest("$12.45"), "$00.00");
+        assert_eq!(widest("7% of context"), "00% of context");
+        assert_eq!(widest("100% of context"), "000% of context");
+        assert_eq!(widest("under $0.01"), "under $0.00");
+        assert_eq!(widest(""), "");
     }
 }

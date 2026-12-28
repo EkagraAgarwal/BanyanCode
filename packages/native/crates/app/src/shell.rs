@@ -176,7 +176,7 @@ impl Shell {
                 )
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
                 .child(numbers::fitted(div().flex_1().min_w_0().font_medium(), "session-title", title, cx))
-                .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
+                .child(numbers::digits(h_flex(), cx).gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(numbers::cost(cost, family.len(), p, cx)))
                 .when_some(context, |bar, used| bar.child(numbers::context(used, state, p, cx)))
                 .child(
