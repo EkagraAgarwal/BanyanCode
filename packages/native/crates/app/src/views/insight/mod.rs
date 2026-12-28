@@ -10,6 +10,7 @@ mod gantt;
 pub mod kit;
 mod ledger;
 mod receipts;
+mod search;
 mod story;
 pub mod study;
 mod versus;
@@ -81,5 +82,11 @@ pub const LENSES: &[Lens] = &[
         name: "Context X-ray",
         about: "What fills an agent's context window at every step, and what is carried for nothing.",
         build: context::build,
+    },
+    Lens {
+        id: "search",
+        name: "Search everything",
+        about: "Find any prompt, answer, thought, command, output or change across your sessions.",
+        build: search::build,
     },
 ];

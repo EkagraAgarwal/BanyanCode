@@ -11,6 +11,7 @@ pub mod gantt;
 pub mod ledger;
 pub mod receipts;
 pub mod sample;
+pub mod search;
 pub mod story;
 pub mod versus;
 pub mod waste;
