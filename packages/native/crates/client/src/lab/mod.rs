@@ -9,3 +9,4 @@ pub mod playbooks;
 pub mod away;
 pub mod scores;
 pub mod fuel;
+pub mod lessons;

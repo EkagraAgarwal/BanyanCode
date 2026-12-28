@@ -13,3 +13,5 @@ pub const FEATURES: &[Feature] = &[super::playbooks::FEATURE];
 ];
 pub const FEATURES: &[Feature] = &[super::scores::FEATURE];
 pub const FEATURES: &[Feature] = &[super::fuel::FEATURE];
+    super::lessons::FEATURE,
+];

@@ -15,6 +15,7 @@ mod board;
 mod playbooks;
 mod away;
 mod fuel;
+mod lessons;
 mod registry;
 mod scores;
 
