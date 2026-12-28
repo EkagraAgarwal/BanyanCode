@@ -776,16 +776,7 @@ impl Store {
             *status = text("status");
             *exit = shell.get("exit").and_then(Value::as_f64);
             *slot = output;
-            return;
         }
-        let body = MessageBody::Shell {
-            command: text("command"),
-            status: text("status"),
-            exit: None,
-            output,
-            shell: shell_id,
-        };
-        self.append(id, event, body);
     }
 
     fn apply_compaction(&mut self, kind: &str, id: &Id, event: &Event) {

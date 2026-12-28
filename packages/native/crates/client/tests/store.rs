@@ -439,6 +439,28 @@ fn a_retry_of_a_failed_step_ends_when_the_next_step_starts() {
 }
 
 #[test]
+fn a_shell_whose_start_is_not_loaded_adds_nothing_when_it_ends() {
+    let mut feed = Feed::new();
+    let shell = json!({ "id": "sh_1", "status": "exited", "command": "npm run dev", "exit": 0, "metadata": {} });
+    feed.session("shell.ended", json!({ "shell": shell, "output": { "output": "bye", "truncated": false } }));
+    assert!(feed.ids().is_empty());
+}
+
+#[test]
+fn a_shell_runs_and_ends() {
+    let mut feed = Feed::new();
+    let shell = |status: &str| json!({ "id": "sh_1", "status": status, "command": "ls", "exit": 0, "metadata": {} });
+    let started = json!({ "shell": shell("running") });
+    feed.session("shell.started", started);
+    feed.session("shell.ended", json!({ "shell": shell("exited"), "output": { "output": "a", "truncated": false } }));
+    assert_eq!(feed.ids().len(), 1);
+    let message = &feed.transcript().messages[0];
+    assert_eq!(message.time.completed, Some(3.0));
+    assert!(matches!(&message.body, MessageBody::Shell { output: Some(output), status, .. }
+        if output.output == "a" && status == "exited"));
+}
+
+#[test]
 fn committing_a_revert_drops_what_was_queued_after_its_boundary() {
     let mut feed = Feed::new();
     feed.enqueue("msg_1", "one", "steer");
