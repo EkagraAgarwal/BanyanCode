@@ -422,6 +422,18 @@ fn single_large_folder_packs_without_overlap() {
     assert!(ratio >= 0.95, "3d ball worst node spacing ratio {ratio}");
 }
 
+#[test]
+fn one_big_folder_among_many_small_ones_is_laid_out_quickly() {
+    let big = (0..2500u32).map(|ix| file(&format!("src/f{ix}.ts"), ix % 40));
+    let small = (0..1200u32).map(|ix| file(&format!("lib/m{}/f{ix}.ts", ix / 3), 0));
+    let started = std::time::Instant::now();
+    let graph = Graph::layout(big.chain(small).collect(), Vec::new(), 2);
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 12, "layout took {elapsed:?}");
+    assert_finite(&graph);
+    assert_clusters_disjoint(&graph);
+}
+
 #[cfg(not(debug_assertions))]
 #[test]
 fn large_graph_layout_and_detail_timing() {

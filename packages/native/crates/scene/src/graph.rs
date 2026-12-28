@@ -609,6 +609,7 @@ fn separate_clusters(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f
         }
         return;
     }
+    let mut near: Vec<usize> = Vec::new();
     let mut stamp = vec![0u32; count];
     for sweep in 0..max_sweeps {
         let mut grid: Grid3 = HashMap::with_capacity(count * 4);
@@ -616,12 +617,7 @@ fn separate_clusters(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f
             let r = radii[ix];
             let (x0, x1) = (cell_of(pos.x - r, cell), cell_of(pos.x + r, cell));
             let (y0, y1) = (cell_of(pos.y - r, cell), cell_of(pos.y + r, cell));
-            let (z0, z1) = if three_d {
-                (cell_of(pos.z - r, cell), cell_of(pos.z + r, cell))
-            } else {
-                (cell_of(-r, cell), cell_of(0.0 + r, cell))
-            };
-            let _ = z1;
+            let (z0, z1) = if three_d { (cell_of(pos.z - r, cell), cell_of(pos.z + r, cell)) } else { (0, 0) };
             for cx in x0..=x1 {
                 for cy in y0..=y1 {
                     for cz in z0..=z1 {
@@ -640,22 +636,19 @@ fn separate_clusters(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f
             let (pos_i, r_i) = (positions[i], radii[i]);
             let (x0, x1) = (cell_of(pos_i.x - r_i, cell), cell_of(pos_i.x + r_i, cell));
             let (y0, y1) = (cell_of(pos_i.y - r_i, cell), cell_of(pos_i.y + r_i, cell));
-            let (z0, z1) = if three_d {
-                (cell_of(pos_i.z - r_i, cell), cell_of(pos_i.z + r_i, cell))
-            } else {
-                (cell_of(-r_i, cell), cell_of(r_i, cell))
-            };
+            let (z0, z1) = if three_d { (cell_of(pos_i.z - r_i, cell), cell_of(pos_i.z + r_i, cell)) } else { (0, 0) };
             for cx in x0..=x1 {
                 for cy in y0..=y1 {
                     for cz in z0..=z1 {
                         let Some(members) = grid.get(&(cx, cy, cz)) else {
                             continue;
                         };
-                        for &j_raw in members.iter() {
-                            let j = j_raw as usize;
-                            if j <= i || stamp[j] == mark {
-                                continue;
-                            }
+                        near.clear();
+                        near.extend(members.iter().map(|j| *j as usize).filter(|&j| j > i && stamp[j] != mark));
+                        if !three_d {
+                            near.sort_by_key(|&j| cell_of(-r_i.min(radii[j]), cell));
+                        }
+                        for &j in &near {
                             stamp[j] = mark;
                             let delta = positions[j] - positions[i];
                             let dist = delta.length();
