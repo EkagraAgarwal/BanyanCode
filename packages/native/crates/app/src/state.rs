@@ -706,7 +706,7 @@ async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
 }
 
 /// Feeds the stream to the state in short turns until either of them is gone.
-async fn follow(this: WeakEntity<AppState>, stream: Receiver<StreamItem>, cx: &mut AsyncApp) {
+pub async fn follow(this: WeakEntity<AppState>, stream: Receiver<StreamItem>, cx: &mut AsyncApp) {
     while let Ok(item) = stream.recv().await {
         let until = Instant::now() + TURN;
         let mut next = Some(item);

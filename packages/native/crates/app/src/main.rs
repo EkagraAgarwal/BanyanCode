@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alerts;
+#[cfg(all(test, feature = "driver"))]
+mod bench;
 mod paint;
 mod settings;
 mod shell;
