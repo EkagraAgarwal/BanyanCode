@@ -2,11 +2,11 @@ export * as ClaudeProvider from "./provider.js"
 
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, Option, Schema, Stream, SubscriptionRef } from "effect"
+import { Clock, Duration, Effect, Option, Schema, Stream, SubscriptionRef } from "effect"
 import { Model } from "../../../model.js"
 import { Provider } from "../../../provider.js"
 import type { ClaudeIO } from "./claude/io.js"
-import type { ClaudeProbe } from "./claude/probe.js"
+import { ClaudeProbe } from "./claude/probe.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
 import type { ClaudeStatus } from "./claude/status.js"
 
@@ -28,6 +28,9 @@ const Catalog = Schema.Struct({
 })
 type Catalog = typeof Catalog.Type
 const CATALOG_KEY = "models"
+// When a logged-in Claude Code last reported its models
+const CHECKED_KEY = "checked"
+const CHECK_AGAIN = Duration.toMillis("1 day")
 
 // Mantle is Bedrock serving Anthropic's API, and opencode drops most of its `anthropic.…` IDs from Bedrock's list,
 // so it uses Anthropic's prices.
@@ -68,9 +71,16 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
       Effect.gen(function* () {
         if (state.type !== "ready") return
         const baseURL = (yield* connection(ctx)).ANTHROPIC_BASE_URL ?? io.env().ANTHROPIC_BASE_URL
+        const saved = current.catalog.models
+        const models = fromClaude(state.probe.models, saved)
+        const loggedIn = ClaudeProbe.isLoggedIn(state.probe.account)
+        if (loggedIn) yield* ctx.storage.set(CHECKED_KEY, yield* Clock.currentTimeMillis)
         const next = {
           priceSource: priceSource(state.probe.account, baseURL),
-          models: fromClaude(state.probe.models, current.catalog.models),
+          // Claude Code lists only its aliases while logged out, so keep the other saved models.
+          models: loggedIn
+            ? models
+            : [...models, ...saved.filter((model) => !models.some((listed) => listed.id === model.id))],
         }
         if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
         current.catalog = next
@@ -82,7 +92,13 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   )
 
   // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
+  // A saved list goes stale too: Claude Code updates itself, and its aliases move to newer models.
+  const checked = Option.getOrElse(
+    Schema.decodeUnknownOption(Schema.Number)(yield* ctx.storage.get(CHECKED_KEY)),
+    () => 0,
+  )
+  const stale = current.catalog.models.length === 0 || (yield* Clock.currentTimeMillis) - checked > CHECK_AGAIN
+  if (stale && (yield* ctx.integration.connection.active(ID))) {
     yield* status.refresh().pipe(Effect.forkScoped)
   }
 })
@@ -129,7 +145,7 @@ function toModel(model: CatalogModel, prices: ReadonlyMap<string, Model.Info> | 
   const priced = prices?.get(id) ?? prices?.get(id.replace(/^anthropic\./, "")) ?? prices?.get(`${id}@default`)
   return {
     ...defaults,
-    name: model.name,
+    name: versionedName(model),
     // The SDK reports context windows before a prompt, but not output limits. 0 means unknown in OpenCode.
     limit: { context: model.contextWindow ?? defaults.limit.context, output: 0 },
     // OpenCode picks the title model by family (Model.small).
@@ -138,4 +154,13 @@ function toModel(model: CatalogModel, prices: ReadonlyMap<string, Model.Info> | 
     variants: model.efforts.map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
     cost: priced?.cost ?? [],
   }
+}
+
+// Claude Code can call an alias just "Opus", which hides the version it runs: `claude-opus-5-6` makes it "Opus 5.6".
+function versionedName(model: CatalogModel) {
+  const match = /claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(model.resolvedModel ?? model.id)
+  if (!match) return model.name
+  const version = match[3] ? `${match[2]}.${match[3]}` : match[2]
+  if (model.name.includes(version)) return model.name
+  return model.name.replace(new RegExp(`\\b${match[1]}\\b`, "i"), (family) => `${family} ${version}`)
 }

@@ -119,7 +119,8 @@ Users can configure the `claude-agent` provider and its models in opencode confi
 - Why not Claude's own cost: it is a running total for the turn, so it cannot be split per response.
 - Claude Code reports usage for one model response several times while it streams, and again as a total for the turn. Adding these up would count the same response several times and make opencode compact too early. We keep the highest count for each response, and use the last response's input as the context size.
 - Each model's context size comes from Claude. Without it, opencode's 200k default applies.
-- The model list is refreshed whenever Claude reports it: on `/connect`, when the login changes, and each time a new Claude process starts. It is saved, with where the login's prices come from, so opencode can show models and costs at startup without running `claude`.
+- The model list is refreshed whenever Claude reports it: on `/connect`, when the login changes, and each time a new Claude process starts. It is saved, with where the login's prices come from, so opencode can show models and costs at startup without running `claude`. If the last check is more than a day old, opencode shows the saved list and checks again in the background, because a Claude Code update can add models.
+- A logged-out Claude Code lists only its aliases, under names without a version. Those update the list, the other saved models stay, and opencode checks again at the next start. Names always show the version the alias runs, such as "Opus 5.5" for `opus`.
 
 ### Titles, Summaries and Compaction
 
