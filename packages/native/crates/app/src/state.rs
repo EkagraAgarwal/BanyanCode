@@ -2,8 +2,9 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use async_channel::Receiver;
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
 use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, store::Store};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
@@ -13,6 +14,9 @@ const PAGE: u32 = 80;
 const SESSIONS: u32 = 200;
 /// Subagents whose steps load with their lead, newest first.
 const SUBAGENTS: usize = 24;
+/// Longest stretch spent on a burst of events before the window may draw and take input.
+const TURN: Duration = Duration::from_millis(4);
+const REST: Duration = Duration::from_millis(1);
 
 pub enum Source {
     Demo,
@@ -398,17 +402,66 @@ impl AppState {
     }
 
     pub fn apply(&mut self, event: &Event, cx: &mut Context<Self>) {
-        let changes = self.store.apply(event);
-        if event.kind == "session.deleted" {
-            self.forget(event.str("sessionID").unwrap_or_default(), cx);
-        }
-        for change in changes {
-            // A subagent that starts while its lead is open belongs on the tree at once.
-            if change == Change::Sessions {
-                for id in self.family() {
-                    self.load(id, cx);
+        let mut changes = Vec::new();
+        self.absorb(event, &mut changes, cx);
+        self.tell(&mut changes, cx);
+    }
+
+    /// Applies `first` and what waits behind it as one update, so views react to a burst once.
+    fn take(&mut self, first: StreamItem, stream: &Receiver<StreamItem>, until: Instant, cx: &mut Context<Self>) {
+        let mut changes = Vec::new();
+        let mut next = Some(first);
+        while let Some(item) = next {
+            match item {
+                StreamItem::Event(event) => {
+                    self.absorb(&event, &mut changes, cx);
+                    // A run that ends and starts again inside one update would never be told as finished.
+                    if event.kind.starts_with("session.execution.") {
+                        break;
+                    }
+                }
+                StreamItem::Connected => {
+                    self.tell(&mut changes, cx);
+                    self.connection = Connection::Live;
+                    cx.emit(Signal::Connection);
+                    self.refresh(cx);
+                    break;
+                }
+                StreamItem::Disconnected { reason } => {
+                    self.tell(&mut changes, cx);
+                    self.connection = Connection::Lost(reason.into());
+                    cx.emit(Signal::Connection);
+                    break;
                 }
             }
+            next = if Instant::now() < until { stream.try_recv().ok() } else { None };
+        }
+        self.tell(&mut changes, cx);
+    }
+
+    /// Folds one event into the store and notes what changed, each equal change once.
+    fn absorb(&mut self, event: &Event, changes: &mut Vec<Change>, cx: &mut Context<Self>) {
+        let new = self.store.apply(event);
+        if event.kind == "session.deleted" {
+            self.tell(changes, cx);
+            self.forget(event.str("sessionID").unwrap_or_default(), cx);
+        }
+        for change in new {
+            let repeats = !matches!(change, Change::Rpc { .. }) && changes.iter().rev().any(|known| *known == change);
+            if !repeats {
+                changes.push(change);
+            }
+        }
+    }
+
+    fn tell(&mut self, changes: &mut Vec<Change>, cx: &mut Context<Self>) {
+        // A subagent that starts while its lead is open belongs on the tree at once.
+        if changes.contains(&Change::Sessions) {
+            for id in self.family() {
+                self.load(id, cx);
+            }
+        }
+        for change in changes.drain(..) {
             cx.emit(Signal::Store(change));
         }
         cx.notify();
@@ -602,23 +655,116 @@ async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
     if this.update(cx, |state, _| state.api = Some(api)).is_err() {
         return;
     }
+    follow(this, stream, cx).await;
+}
+
+/// Feeds the stream to the state in short turns until either of them is gone.
+async fn follow(this: WeakEntity<AppState>, stream: Receiver<StreamItem>, cx: &mut AsyncApp) {
     while let Ok(item) = stream.recv().await {
-        let alive = this.update(cx, |state, cx| match item {
-            StreamItem::Connected => {
-                state.connection = Connection::Live;
-                cx.emit(Signal::Connection);
-                state.refresh(cx);
-                cx.notify();
+        let until = Instant::now() + TURN;
+        let mut next = Some(item);
+        while let Some(item) = next {
+            if this.update(cx, |state, cx| state.take(item, &stream, until, cx)).is_err() {
+                return;
             }
-            StreamItem::Event(event) => state.apply(&event, cx),
-            StreamItem::Disconnected { reason } => {
-                state.connection = Connection::Lost(reason.into());
-                cx.emit(Signal::Connection);
-                cx.notify();
-            }
-        });
-        if alive.is_err() {
-            return;
+            next = if Instant::now() < until { stream.try_recv().ok() } else { None };
         }
+        // A full channel answers at once, and then nothing else on this thread would get a turn.
+        if !stream.is_empty() {
+            cx.background_executor().timer(REST).await;
+        }
+    }
+}
+
+#[cfg(all(test, feature = "driver"))]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::{AppContext, Entity, TestAppContext};
+    use serde_json::json;
+
+    use super::*;
+
+    fn open(cx: &mut TestAppContext) -> (Entity<AppState>, Id, Rc<RefCell<Vec<Signal>>>) {
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(Source::Demo, cx)));
+        let id = state.read_with(cx, |state, _| state.active.clone()).unwrap();
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let list = told.clone();
+        cx.update(|cx| cx.subscribe(&state, move |_, signal: &Signal, _| list.borrow_mut().push(signal.clone())))
+            .detach();
+        (state, id, told)
+    }
+
+    fn event(kind: &str, data: serde_json::Value) -> StreamItem {
+        let (id, kind) = ("evt_1".into(), kind.into());
+        StreamItem::Event(Event { id, kind, created: now(), data: Arc::new(data), location: None })
+    }
+
+    fn feed(state: &Entity<AppState>, items: Vec<StreamItem>, cx: &mut TestAppContext) -> usize {
+        let (sender, stream) = async_channel::unbounded();
+        items.into_iter().for_each(|item| sender.try_send(item).unwrap());
+        let mut updates = 0;
+        while let Ok(item) = stream.try_recv() {
+            let until = Instant::now() + Duration::from_secs(60);
+            state.update(cx, |state, cx| state.take(item, &stream, until, cx));
+            updates += 1;
+        }
+        updates
+    }
+
+    #[gpui_kit::test]
+    fn a_burst_is_told_once_and_keeps_every_plugin_event(cx: &mut TestAppContext) {
+        let (state, id, told) = open(cx);
+        let start = json!({ "sessionID": id, "assistantMessageID": "msg_x", "agent": "build" });
+        let mut items =
+            vec![event("session.step.started", start.clone()), event("session.text.started", start.clone())];
+        for ix in 0..500 {
+            let delta = json!({ "sessionID": id, "assistantMessageID": "msg_x", "ordinal": 0, "delta": "word " });
+            items.push(event("session.text.delta", delta));
+            if ix % 250 == 0 {
+                items.push(event("rpc.guard", json!({ "same": true })));
+            }
+        }
+        assert_eq!(feed(&state, items, cx), 1);
+        let told = told.borrow();
+        let count = |change: &Change| told.iter().filter(|one| **one == Signal::Store(change.clone())).count();
+        assert_eq!(count(&Change::Message { session: id.clone(), message: "msg_x".into() }), 1);
+        assert_eq!(count(&Change::Rpc { name: "guard".into(), data: Arc::new(json!({ "same": true })) }), 2);
+        state.read_with(cx, |state, _| {
+            let message = state.store.transcript(&id).and_then(|known| known.get("msg_x")).unwrap();
+            let MessageBody::Assistant(assistant) = &message.body else { panic!("not an answer") };
+            assert_eq!(assistant.content, [Part::Text { text: "word ".repeat(500) }]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn runs_and_dropped_connections_end_an_update(cx: &mut TestAppContext) {
+        let (state, id, told) = open(cx);
+        let run = |kind: &str| event(kind, json!({ "sessionID": id }));
+        let items = vec![
+            run("session.renamed"),
+            run("session.execution.succeeded"),
+            run("session.execution.started"),
+            run("session.renamed"),
+            StreamItem::Disconnected { reason: "gone".into() },
+            run("session.renamed"),
+        ];
+        assert_eq!(feed(&state, items, cx), 4);
+        let told = told.borrow();
+        let lost = told.iter().position(|signal| *signal == Signal::Connection).unwrap();
+        let session = Signal::Store(Change::Session(id.clone()));
+        assert_eq!(told[..lost].iter().filter(|signal| **signal == session).count(), 3);
+        assert_eq!(told[lost + 1..], [session]);
+    }
+
+    #[gpui_kit::test]
+    fn deleting_the_open_session_closes_it_in_order(cx: &mut TestAppContext) {
+        let (state, id, told) = open(cx);
+        let named = |kind: &str| event(kind, json!({ "sessionID": id }));
+        assert_eq!(feed(&state, vec![named("session.renamed"), named("session.deleted")], cx), 1);
+        let expected = [Signal::Store(Change::Session(id.clone())), Signal::Active, Signal::Store(Change::Sessions)];
+        assert_eq!(*told.borrow(), expected);
+        state.read_with(cx, |state, _| assert_eq!(state.active, None));
     }
 }
