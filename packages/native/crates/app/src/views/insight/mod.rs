@@ -1,6 +1,7 @@
 //! Lenses that help someone understand what their agents did. Every lens has a switch and is off
 //! until chosen. Merging keeps both sides of this file: one `mod` line and one list line per lens.
 
+mod catchup;
 mod decisions;
 mod desk;
 mod gantt;
@@ -59,5 +60,11 @@ pub const LENSES: &[Lens] = &[
         name: "Story",
         about: "The session told in chapters, with quotes from the agents. Can be saved as a web page.",
         build: story::build,
+    },
+    Lens {
+        id: "catchup",
+        name: "While you were away",
+        about: "What finished, failed or waits for you in all sessions since you last looked.",
+        build: catchup::build,
     },
 ];
