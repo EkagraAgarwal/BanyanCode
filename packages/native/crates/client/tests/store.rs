@@ -568,6 +568,15 @@ fn a_question_asked_while_the_list_was_on_its_way_stays() {
     assert_eq!(feed.store.forms.len(), 1);
 }
 
+#[test]
+fn stopping_a_session_takes_its_question_back() {
+    let mut feed = Feed::new();
+    feed.send("permission.asked", json!({ "id": "per_1", "sessionID": "ses_1", "action": "shell" }));
+    let changes = feed.session("execution.interrupted", json!({ "reason": "user" }));
+    assert!(feed.store.permissions.is_empty());
+    assert!(changes.contains(&Change::Permissions));
+}
+
 /// One session's events in the order a server sends them. `ties` puts several in each millisecond.
 fn log(ties: bool) -> Vec<Event> {
     let model = json!({ "id": "m", "providerID": "p" });

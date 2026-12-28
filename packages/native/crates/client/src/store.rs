@@ -440,7 +440,9 @@ impl Store {
                 self.recent.remove(&id);
                 self.running.remove(&id);
                 self.deleted.insert(id.clone());
-                vec![Change::Sessions]
+                self.forms.retain(|form| form.session != id);
+                self.drop_permissions(&id);
+                vec![Change::Sessions, Change::Permissions, Change::Forms]
             }
             "archived" | "unarchived" => {
                 self.update(&id, |known| {
@@ -559,6 +561,8 @@ impl Store {
                 let shutdown = event.str("reason") == Some("shutdown");
                 self.running.remove(&id);
                 self.heard.insert(id.clone());
+                // An interrupted tool takes its question back without an event of its own.
+                let withdrawn = kind == "execution.interrupted" && self.drop_permissions(&id);
                 self.update(&id, |known| {
                     known.run = run;
                     if !shutdown {
@@ -570,7 +574,8 @@ impl Store {
                 if let Some((_, assistant)) = known.and_then(Transcript::last_assistant) {
                     assistant.retry = None;
                 }
-                let changes = vec![session(), transcript()];
+                let mut changes = vec![session(), transcript()];
+                changes.extend(withdrawn.then_some(Change::Permissions));
                 if shutdown {
                     return changes;
                 }
@@ -856,6 +861,19 @@ impl Store {
     fn inbox_item(&self, id: &Id, event: &Event) -> Option<&InboxItem> {
         let inbox = event.str("inboxID")?;
         self.inbox.get(id)?.iter().find(|item| *item.id == *inbox)
+    }
+
+    fn drop_permissions(&mut self, session: &Id) -> bool {
+        let before = self.permissions.len();
+        let heard = &mut self.heard;
+        self.permissions.retain(|ask| {
+            let keep = ask.session != *session;
+            if !keep {
+                heard.insert(ask.id.as_str().into());
+            }
+            keep
+        });
+        self.permissions.len() != before
     }
 
     fn take_inbox(&mut self, id: &Id, event: &Event) -> Option<InboxItem> {
