@@ -190,7 +190,10 @@ impl CodeMap {
                     this.stale = true;
                     cx.notify();
                 }
-                Signal::Stage => cx.notify(),
+                Signal::Stage => {
+                    this.was_map &= this.state.read(cx).stage == Stage::Map;
+                    cx.notify();
+                }
                 _ => {}
             }),
             cx.subscribe(&search_input, |this, _, event, cx| match event {
@@ -387,6 +390,10 @@ impl CodeMap {
         let end = ends.filter(|end| (0.0..TOUCH_MS).contains(&(end - moment))).min_by(f64::total_cmp);
         self.darken_at(end, moment, cx);
         self.draw(moment, Palette::of(cx));
+        // The map may have moved under a pointer that stays.
+        if let Some(at) = self.hover.as_ref().map(|hover| hover.at) {
+            self.hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
+        }
         if (moving || end.is_some()) && effects.motion && window.is_window_active() {
             window.request_animation_frame();
         }
@@ -1210,6 +1217,11 @@ impl Render for CodeMap {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over && this.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
