@@ -226,7 +226,10 @@ impl Sessions {
         let dot = p.run(session.run);
         let renaming = self.renaming.as_ref().filter(|renaming| renaming.id == id);
         let name = match renaming {
-            Some(renaming) => div().child(Input::new(&renaming.input).xsmall()),
+            Some(renaming) => div()
+                // A click in the field must not also open the session.
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Input::new(&renaming.input).xsmall()),
             None => div().truncate().text_sm().when(unread, |title| title.font_weight(FontWeight::MEDIUM)).child(title),
         };
         let group = SharedString::from(format!("session-{ix}"));
