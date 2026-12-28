@@ -605,16 +605,16 @@ fn offset_seconds(at: Millis) -> i64 {
     struct Tm {
         fields: [i32; 9],
         offset: core::ffi::c_long,
-        zone: *const u8,
+        zone: *const core::ffi::c_char,
     }
     unsafe extern "C" {
-        fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
+        fn localtime_r(time: *const core::ffi::c_long, out: *mut Tm) -> *mut Tm;
     }
     let time = (at / 1000.0) as i64;
     let mut out = Tm { fields: [0; 9], offset: 0, zone: std::ptr::null() };
     // SAFETY: `Tm` matches the layout of `struct tm` on Linux and macOS.
     let filled = unsafe { localtime_r(&time, &mut out) };
-    if filled.is_null() { 0 } else { out.offset.into() }
+    if filled.is_null() { 0 } else { out.offset }
 }
 
 #[cfg(test)]
