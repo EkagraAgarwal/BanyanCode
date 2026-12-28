@@ -297,15 +297,18 @@ impl Store {
         let Some(kind) = event.kind.strip_prefix("session.") else {
             return self.apply_global(event);
         };
-        let Some(id) = event.str("sessionID").map(Id::from) else {
+        let Some(id) = event.str("sessionID") else {
             return Vec::new();
         };
-        if let Some(session) = self.sessions.get_mut(&id) {
-            session.last_activity = event.created;
-            if touches(kind) {
-                session.info.time.updated = event.created;
-            }
+        // Text arrives hundreds of times a second, so known ids are shared instead of copied.
+        let Some((_, known, session)) = self.sessions.get_full_mut(id) else {
+            return self.apply_session(kind, id.into(), event);
+        };
+        session.last_activity = event.created;
+        if touches(kind) {
+            session.info.time.updated = event.created;
         }
+        let id = known.clone();
         self.apply_session(kind, id, event)
     }
 
@@ -582,7 +585,7 @@ impl Store {
 
     /// Everything that happens inside one assistant message.
     fn apply_step(&mut self, kind: &str, id: Id, event: &Event) -> Vec<Change> {
-        let Some(message) = event.str("assistantMessageID").map(Id::from) else {
+        let Some(message) = event.str("assistantMessageID") else {
             return Vec::new();
         };
         let run = match kind {
@@ -601,12 +604,13 @@ impl Store {
         }
 
         if kind == "step.started" {
-            changes.push(self.start_step(id, message, event));
+            changes.push(self.start_step(id, message.into(), event));
             return changes;
         }
 
         let Some(transcript) = self.transcripts.get_mut(&id) else { return changes };
-        apply_part(transcript, kind, &message, event);
+        apply_part(transcript, kind, message, event);
+        let message = transcript.get(message).map_or_else(|| message.into(), |known| known.id.clone());
         changes.push(Change::Message { session: id, message });
         changes
     }
@@ -776,7 +780,7 @@ fn resting(outcome: Option<Outcome>) -> RunState {
 }
 
 fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Event) {
-    let tool = event.str("id").unwrap_or_default();
+    let tool = || event.str("id").unwrap_or_default();
     match kind {
         "text.started" => push_part(transcript, message, Part::Text { text: String::new() }),
         "reasoning.started" => push_part(
@@ -791,18 +795,7 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             let reasoning = kind.starts_with("reasoning");
             let ordinal = event.f64("ordinal").unwrap_or_default() as usize;
             let Some(assistant) = transcript.assistant(message) else { return };
-            let Some(part) = assistant
-                .content
-                .iter_mut()
-                .filter(|part| match part {
-                    Part::Text { .. } => !reasoning,
-                    Part::Reasoning { .. } => reasoning,
-                    _ => false,
-                })
-                .nth(ordinal)
-            else {
-                return;
-            };
+            let Some(part) = written(&mut assistant.content, reasoning, ordinal) else { return };
             match part {
                 Part::Text { text } | Part::Reasoning { text, .. } if kind.ends_with("delta") => {
                     text.push_str(event.str("delta").unwrap_or_default());
@@ -821,14 +814,14 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             transcript,
             message,
             Part::Tool(ToolPart {
-                id: tool.to_owned(),
+                id: tool().to_owned(),
                 name: event.str("name").unwrap_or_default().to_owned(),
                 state: ToolState::Streaming { input: String::new() },
                 time: PartTime { created: event.created, ..Default::default() },
             }),
         ),
         "tool.input.delta" | "tool.input.ended" => {
-            if let Some(ToolPart { state: ToolState::Streaming { input }, .. }) = transcript.tool(message, tool) {
+            if let Some(ToolPart { state: ToolState::Streaming { input }, .. }) = transcript.tool(message, tool()) {
                 match event.str("delta") {
                     Some(delta) => input.push_str(delta),
                     None => *input = event.str("text").unwrap_or_default().to_owned(),
@@ -836,19 +829,20 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             }
         }
         "tool.called" => {
-            if let Some(part) = transcript.tool(message, tool) {
+            if let Some(part) = transcript.tool(message, tool()) {
                 part.time.ran = Some(event.created);
                 let metadata = Value::Object(Default::default());
                 part.state = ToolState::Running { input: event.payload("input"), metadata };
             }
         }
         "tool.progress" => {
-            if let Some(ToolPart { state: ToolState::Running { metadata, .. }, .. }) = transcript.tool(message, tool) {
+            if let Some(ToolPart { state: ToolState::Running { metadata, .. }, .. }) = transcript.tool(message, tool())
+            {
                 *metadata = event.payload("metadata");
             }
         }
         "tool.success" | "tool.failed" => {
-            let Some(part) = transcript.tool(message, tool) else { return };
+            let Some(part) = transcript.tool(message, tool()) else { return };
             // A call that failed while its input was still streaming has none.
             let input = part.state.input().cloned().unwrap_or_else(|| Value::Object(Default::default()));
             let content = decode(event.payload("content")).unwrap_or_default();
@@ -900,6 +894,18 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
         }
         _ => {}
     }
+}
+
+/// The text or reasoning part an event's `ordinal` names. Each kind is counted on its own.
+fn written(parts: &mut [Part], reasoning: bool, mut ordinal: usize) -> Option<&mut Part> {
+    for part in parts {
+        let same = if reasoning { matches!(part, Part::Reasoning { .. }) } else { matches!(part, Part::Text { .. }) };
+        if same && ordinal == 0 {
+            return Some(part);
+        }
+        ordinal -= usize::from(same);
+    }
+    None
 }
 
 fn push_part(transcript: &mut Transcript, message: &str, part: Part) {
