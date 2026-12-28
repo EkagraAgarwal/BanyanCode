@@ -248,6 +248,33 @@ fn a_restarted_step_keeps_its_content() {
 }
 
 #[test]
+fn a_tool_that_reports_after_the_end_does_not_restart_the_run() {
+    for (end, reason, rest) in [
+        ("execution.interrupted", "user", RunState::Interrupted),
+        ("execution.interrupted", "shutdown", RunState::Interrupted),
+        ("execution.succeeded", "", RunState::Idle),
+    ] {
+        let mut feed = Feed::new();
+        feed.session("execution.started", json!({}));
+        feed.start_step("msg_a");
+        feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "shell" }));
+        feed.session(end, json!({ "reason": reason }));
+        feed.step("tool.failed", "msg_a", json!({ "id": "call_1", "error": { "type": "x", "message": "stopped" } }));
+        assert_eq!(feed.run(), rest);
+        assert!(matches!(&feed.content("msg_a")[0], Part::Tool(tool) if !tool.state.is_live()));
+        feed.start_step("msg_b");
+        assert_eq!(feed.run(), RunState::Thinking);
+    }
+}
+
+#[test]
+fn a_run_joined_in_the_middle_shows_as_running() {
+    let mut feed = Feed::new();
+    feed.step("tool.called", "msg_a", json!({ "id": "call_1", "input": {} }));
+    assert_eq!(feed.run(), RunState::Working);
+}
+
+#[test]
 fn a_shutdown_interruption_adds_no_message() {
     let mut feed = Feed::new();
     feed.session("execution.interrupted", json!({ "reason": "shutdown" }));

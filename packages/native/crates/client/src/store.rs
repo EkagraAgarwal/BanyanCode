@@ -595,8 +595,12 @@ impl Store {
             _ => None,
         };
         let mut changes = Vec::with_capacity(2);
+        // A tool that reports back after its run ended starts nothing. A run the app missed the start of has no outcome.
         if let Some(run) = run
-            && self.sessions.get(&id).is_some_and(|known| known.run != run)
+            && self.sessions.get(&id).is_some_and(|known| {
+                let unfinished = known.run == RunState::Idle && known.info.outcome.is_none();
+                known.run != run && (kind == "step.started" || known.run.is_live() || unfinished)
+            })
         {
             self.update(&id, |known| known.run = run);
             changes.push(Change::Session(id.clone()));
