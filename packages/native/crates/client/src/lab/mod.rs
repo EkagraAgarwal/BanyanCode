@@ -3,3 +3,4 @@ pub mod inbox;
 pub mod radar;
 
 pub mod pulse;
+pub mod claims;

@@ -10,6 +10,7 @@
 mod acts;
 mod radar;
 mod pulse;
+mod claims;
 mod registry;
 
 use std::collections::{BTreeMap, HashSet};

@@ -6,3 +6,4 @@ pub const FEATURES: &[Feature] = &[
     super::radar::FEATURE,
 ];
 pub const FEATURES: &[Feature] = &[super::pulse::FEATURE];
+pub const FEATURES: &[Feature] = &[super::claims::FEATURE];
