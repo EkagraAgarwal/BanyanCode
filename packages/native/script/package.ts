@@ -64,8 +64,11 @@ const README = `BanyanCode Native (preview)
 BanyanCode Native is a desktop window for the BanyanCode service.
 
 Start it:
-  Windows: run banyancode-desktop.exe.
-  Linux: run ./banyancode-desktop, or open banyancode-native.desktop.
+  Windows: run banyancode-desktop.exe. It is unsigned, so if SmartScreen
+           blocks it, choose More info, then Run anyway.
+  Linux: run ./banyancode-desktop. For a menu entry, put the binary on your
+         PATH, banyancode-native.desktop in ~/.local/share/applications and
+         banyancode-native.png in ~/.local/share/icons.
   macOS: open BanyanCode Native.app. It is unsigned, so if Gatekeeper
          blocks it, open it from System Settings, Privacy and Security.
 
@@ -84,7 +87,7 @@ Type=Application
 Name=BanyanCode Native
 GenericName=BanyanCode Native (preview)
 Comment=Desktop window for the BanyanCode service
-Exec=banyancode-desktop %U
+Exec=banyancode-desktop %f
 Icon=banyancode-native
 Terminal=false
 Categories=Development;
