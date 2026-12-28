@@ -36,13 +36,40 @@ impl Default for Effects {
 }
 
 /// Help for people who see less well. Everything is off or neutral until asked for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Access {
     /// Moves the lightness of colours that are hard to read just far enough, in any scheme.
     pub readable_colors: bool,
     /// Status marks differ in shape as well as colour.
     pub shapes: bool,
+    /// Size of the whole interface in percent, on top of the font sizes.
+    pub zoom: f32,
+}
+
+impl Default for Access {
+    fn default() -> Self {
+        Self { readable_colors: false, shapes: false, zoom: 100.0 }
+    }
+}
+
+impl Access {
+    const ZOOM: [f32; 7] = [100.0, 110.0, 125.0, 140.0, 160.0, 180.0, 200.0];
+
+    pub fn scale(self) -> f32 {
+        // A damaged file may hold anything, and text without a size cannot be drawn.
+        if self.zoom.is_finite() { self.zoom.clamp(100.0, 200.0) / 100.0 } else { 1.0 }
+    }
+
+    pub fn zoom_in(&mut self) {
+        let now = self.scale() * 100.0;
+        self.zoom = Self::ZOOM.into_iter().find(|step| *step > now + 0.5).unwrap_or(200.0);
+    }
+
+    pub fn zoom_out(&mut self) {
+        let now = self.scale() * 100.0;
+        self.zoom = Self::ZOOM.into_iter().rev().find(|step| *step < now - 0.5).unwrap_or(100.0);
+    }
 }
 
 /// What shows through the window. The Windows 11 materials fall back to solid elsewhere.
@@ -364,6 +391,22 @@ mod tests {
         assert!(settings.notifications);
         assert_eq!((settings.font_size, settings.radius), (14.0, 8.0));
         assert!(settings.custom_schemes.is_empty());
+    }
+
+    #[test]
+    fn zoom_steps_up_and_down_and_survives_junk() {
+        let mut access = Access::default();
+        assert_eq!(access.scale(), 1.0);
+        access.zoom_out();
+        assert_eq!(access.zoom, 100.0);
+        for _ in 0..9 {
+            access.zoom_in();
+        }
+        assert_eq!(access.scale(), 2.0);
+        access.zoom_out();
+        assert_eq!(access.zoom, 180.0);
+        assert_eq!(Access { zoom: f32::NAN, ..access }.scale(), 1.0);
+        assert_eq!(Settings::parse(r#"{"access":{"zoom":9000}}"#, false).access.scale(), 2.0);
     }
 
     #[test]

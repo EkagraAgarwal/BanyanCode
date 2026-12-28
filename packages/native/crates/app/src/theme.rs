@@ -316,8 +316,8 @@ pub fn install(window: &mut Window, cx: &mut App) {
     cx.set_global(Active(p));
     Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
-        theme.font_size = px(settings.font_size.clamp(11.0, 20.0));
-        theme.mono_font_size = px(settings.code_font_size.clamp(10.0, 20.0));
+        theme.font_size = px(settings.font_size.clamp(11.0, 20.0) * settings.access.scale());
+        theme.mono_font_size = px(settings.code_font_size.clamp(10.0, 20.0) * settings.access.scale());
         theme.font_family = family(&settings.font, fonts.0.clone());
         theme.mono_font_family = family(&settings.code_font, fonts.1.clone());
         theme.radius = px(settings.radius.clamp(0.0, 16.0));

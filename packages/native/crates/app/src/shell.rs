@@ -33,7 +33,10 @@ actions!(
         ShowReview,
         ShowTerminal,
         StopAgent,
-        GoLive
+        GoLive,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
     ]
 );
 
@@ -60,6 +63,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("5"), ShowTerminal, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
+        KeyBinding::new(main_key!("="), ZoomIn, None),
+        KeyBinding::new(main_key!("+"), ZoomIn, None),
+        KeyBinding::new(main_key!("-"), ZoomOut, None),
+        KeyBinding::new(main_key!("0"), ZoomReset, None),
     ]);
 }
 
@@ -339,6 +346,9 @@ impl Render for Shell {
             .on_action(|_: &ToggleSessions, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions))
             .on_action(|_: &ToggleChat, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat))
             .on_action(|_: &ToggleTimeline, _, cx| Settings::change(cx, |s| s.show_timeline = !s.show_timeline))
+            .on_action(|_: &ZoomIn, _, cx| Settings::change(cx, |s| s.access.zoom_in()))
+            .on_action(|_: &ZoomOut, _, cx| Settings::change(cx, |s| s.access.zoom_out()))
+            .on_action(|_: &ZoomReset, _, cx| Settings::change(cx, |s| s.access.zoom = 100.0))
             .on_action(cx.listener(|this, _: &ShowGrove, _, cx| this.show(Stage::Grove, cx)))
             .on_action(cx.listener(|this, _: &ShowMap, _, cx| this.show(Stage::Map, cx)))
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
