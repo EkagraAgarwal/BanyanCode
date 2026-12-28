@@ -341,12 +341,7 @@ impl AppState {
                     state.starting = None;
                 }
                 let prompts = waiting.take();
-                let Some(info) = info else {
-                    if here {
-                        state.give_back(prompts, cx);
-                    }
-                    return;
-                };
+                let Some(info) = info else { return };
                 let id = info.id.clone();
                 state.store.put_session(info);
                 state.store.set_messages(&id, Vec::new(), None);
@@ -357,12 +352,6 @@ impl AppState {
                 state.deliver(id, prompts.into(), cx);
             },
         );
-    }
-
-    /// Puts messages that could not be sent back into the chat input.
-    fn give_back(&mut self, prompts: impl IntoIterator<Item = Prompt>, cx: &mut Context<Self>) {
-        let text: Vec<_> = prompts.into_iter().map(|prompt| prompt.text).collect();
-        cx.emit(Signal::Ask(text.join("\n").into()));
     }
 
     /// A known `/name` runs that command, everything else is a prompt. Each message waits for the one before.
@@ -377,19 +366,11 @@ impl AppState {
             // A command answers only once its work is done.
             return self.deliver(id, prompts, cx);
         }
-        prompts.push_front(prompt.clone());
         let request = {
             let id = id.clone();
             move |api: &Api| api.prompt(&id, prompt)
         };
-        self.attempt("send the message", cx, request, move |state, sent, cx| {
-            if sent.is_some() {
-                prompts.pop_front();
-                state.deliver(id, prompts, cx);
-            } else if state.shown() == Some(&id) {
-                state.give_back(prompts, cx);
-            }
-        });
+        self.attempt("send the message", cx, request, move |state, _, cx| state.deliver(id, prompts, cx));
     }
 
     pub fn interrupt(&mut self, id: &Id, cx: &mut Context<Self>) {
