@@ -1,0 +1,88 @@
+From 946b2968dc5870d2b24a1672eb987081a94f672b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 19:00:24 +0000
+Subject: [PATCH] fix(native): send attached files and the queue choice with a
+ command
+
+A slash command went out with its name and text only, so attached files were dropped and "Queue for after" ran it at once. The server's command route takes the same fields as a prompt. Proven by commands_carry_what_was_attached and a driver run that logs the request.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ packages/native/crates/app/src/state.rs  |  4 +++-
+ packages/native/crates/client/src/api.rs | 29 ++++++++++++++++++++++--
+ 2 files changed, 30 insertions(+), 3 deletions(-)
+
+diff --git a/packages/native/crates/app/src/state.rs b/packages/native/crates/app/src/state.rs
+index 43b766be4..112e21fa7 100644
+--- a/packages/native/crates/app/src/state.rs
++++ b/packages/native/crates/app/src/state.rs
+@@ -308,7 +308,9 @@ impl AppState {
+             self.store.commands.iter().any(|command| command.name == name).then(|| (name.to_owned(), rest.to_owned()))
+         });
+         match command {
+-            Some((name, text)) => self.call("run the command", cx, |api| api.run_command(&id, &name, &text)),
++            Some((name, text)) => {
++                self.call("run the command", cx, |api| api.run_command(&id, &name, Prompt { text, ..prompt }))
++            }
+             None => self.call("send the message", cx, |api| api.prompt(&id, prompt)),
+         }
+     }
+diff --git a/packages/native/crates/client/src/api.rs b/packages/native/crates/client/src/api.rs
+index 422af5b4a..d3c74ac77 100644
+--- a/packages/native/crates/client/src/api.rs
++++ b/packages/native/crates/client/src/api.rs
+@@ -344,10 +344,10 @@ impl Api {
+         &self,
+         id: &str,
+         name: &str,
+-        text: &str,
++        prompt: Prompt,
+     ) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
+         let request = self.post(&["api", "session", id, "command"]).timeout(LONG_TIMEOUT);
+-        unit(request.json(&json!({ "name": name, "text": text })))
++        unit(request.json(&command_body(name, prompt)))
+     }
+ 
+     pub fn run_shell(
+@@ -894,6 +894,12 @@ fn put(body: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>
+     }
+ }
+ 
++fn command_body(name: &str, prompt: Prompt) -> Value {
++    let mut body = prompt_body(Prompt { metadata: IndexMap::new(), ..prompt });
++    body["name"] = name.into();
++    body
++}
++
+ fn prompt_body(prompt: Prompt) -> Value {
+     let mut body = Map::new();
+     body.insert("text".into(), prompt.text.into());
+@@ -950,6 +956,25 @@ mod tests {
+         assert_eq!(message.body, MessageBody::Unknown);
+     }
+ 
++    #[test]
++    fn commands_carry_what_was_attached() {
++        let prompt = Prompt {
++            text: "the login page".into(),
++            files: vec![PromptFile { uri: "file:///a.png".into(), name: Some("a.png".into()) }],
++            agents: vec!["explore".into()],
++            delivery: Some(Delivery::Queue),
++            ..Default::default()
++        };
++        let expected = json!({
++            "name": "review",
++            "text": "the login page",
++            "files": [{ "uri": "file:///a.png", "name": "a.png" }],
++            "agents": [{ "name": "explore" }],
++            "delivery": "queue",
++        });
++        assert_eq!(command_body("review", prompt), expected);
++    }
++
+     #[test]
+     fn prompts_omit_what_is_empty() {
+         let body = prompt_body(Prompt { text: "hi".into(), delivery: Some(Delivery::Queue), ..Default::default() });
+-- 
+2.43.0
+

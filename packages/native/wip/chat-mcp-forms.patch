@@ -1,0 +1,330 @@
+From 9357d024336e84530328c63c7555b61650a0236a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 19:03:13 +0000
+Subject: [PATCH] fix(native): show the questions of MCP servers and fields
+ that depend on another
+
+The server files an MCP server's question under the session "global" and its folder, so no chat showed it and the agent waited for good. A field with a condition was always asked for, so a form could not be sent without an answer the server then rejects. Proven by two tests and a driver run that answers such a form.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../native/crates/app/src/views/chat/asks.rs  | 66 ++++++++++++++++---
+ .../native/crates/client/examples/live.rs     |  4 +-
+ packages/native/crates/client/src/api.rs      | 22 ++++---
+ packages/native/crates/client/src/model.rs    | 21 ++++++
+ packages/native/crates/client/src/store.rs    | 18 ++++-
+ packages/native/crates/client/tests/store.rs  | 20 ++++++
+ 6 files changed, 129 insertions(+), 22 deletions(-)
+
+diff --git a/packages/native/crates/app/src/views/chat/asks.rs b/packages/native/crates/app/src/views/chat/asks.rs
+index 53ba5ba14..73d3fe7e4 100644
+--- a/packages/native/crates/app/src/views/chat/asks.rs
++++ b/packages/native/crates/app/src/views/chat/asks.rs
+@@ -156,6 +156,9 @@ impl Asks {
+     fn collect(&self, form: &FormInfo, cx: &Context<Self>) -> Result<IndexMap<String, Value>, String> {
+         let mut answers = IndexMap::new();
+         for field in &form.fields {
++            if !active(field, &answers) {
++                continue;
++            }
+             if field.hidden || field.kind == "external" {
+                 answers.extend(preset(field).map(|value| (field.key.clone(), value)));
+                 continue;
+@@ -173,9 +176,30 @@ impl Asks {
+         Ok(answers)
+     }
+ 
++    fn hidden(&self, form: &FormInfo, cx: &Context<Self>) -> FxHashSet<String> {
++        let mut answers = IndexMap::new();
++        let mut hidden = FxHashSet::default();
++        for field in &form.fields {
++            if !active(field, &answers) {
++                hidden.insert(field.key.clone());
++                continue;
++            }
++            let slot = (form.id.clone(), field.key.clone());
++            let typed = self.typed.get(&slot).map(|input| input.read(cx).value().trim().to_owned()).unwrap_or_default();
++            let given = if field.hidden {
++                preset(field)
++            } else {
++                answer(field, self.choices(&slot, field), &typed).ok().flatten()
++            };
++            answers.extend(given.map(|value| (field.key.clone(), value)));
++        }
++        hidden
++    }
++
+     fn form(&mut self, form: &FormInfo, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+         let mut body = v_flex().id("ask-fields").max_h(px(300.)).overflow_y_scroll().gap_3();
+-        for field in form.fields.iter().filter(|field| !field.hidden) {
++        let hidden = self.hidden(form, cx);
++        for field in form.fields.iter().filter(|field| !field.hidden && !hidden.contains(&field.key)) {
+             let slot = (form.id.clone(), field.key.clone());
+             let chosen = self.choices(&slot, field);
+             let multiple = field.kind == "multiselect";
+@@ -260,10 +284,12 @@ impl Asks {
+             }
+             body = body.child(rows.children(input.map(|input| Input::new(&input).small())));
+         }
+-        let (session, id) = (form.session.clone(), form.id.clone());
+-        let submit = form.clone();
++        let id = form.id.clone();
++        let (submit, skip) = (form.clone(), form.clone());
++        let message = form.metadata.get("message").and_then(Value::as_str).map(str::to_owned);
+         card(p)
+             .child(div().text_sm().font_semibold().child(form.title.clone()))
++            .children(message.map(|message| div().text_sm().text_color(p.muted).child(message)))
+             .child(body)
+             .child(
+                 h_flex()
+@@ -278,10 +304,9 @@ impl Asks {
+                                     return;
+                                 }
+                                 let answers = this.collect(&submit, cx);
+-                                let (session, id) = (submit.session.clone(), submit.id.clone());
+                                 this.state.update(cx, |state, cx| match answers {
+                                     Ok(answers) => {
+-                                        state.call("send your answer", cx, |api| api.reply_form(&session, &id, answers))
++                                        state.call("send your answer", cx, |api| api.reply_form(&submit, answers))
+                                     }
+                                     Err(missing) => state.notice(missing, cx),
+                                 });
+@@ -293,9 +318,8 @@ impl Asks {
+                                 if this.again() {
+                                     return;
+                                 }
+-                                let (session, id) = (session.clone(), id.clone());
+                                 this.state.update(cx, |state, cx| {
+-                                    state.call("skip the question", cx, |api| api.cancel_form(&session, &id))
++                                    state.call("skip the question", cx, |api| api.cancel_form(&skip))
+                                 });
+                             }),
+                         ),
+@@ -316,7 +340,11 @@ impl Render for Asks {
+         let family: FxHashSet<_> = state.family().into_iter().collect();
+         let permissions: Vec<_> =
+             state.store.permissions.iter().filter(|ask| family.contains(&ask.session)).cloned().collect();
+-        let forms: Vec<_> = state.store.forms.iter().filter(|form| family.contains(&form.session)).cloned().collect();
++        let here = |form: &FormInfo| match &form.location {
++            Some(location) => location.directory == state.directory,
++            None => family.contains(&form.session),
++        };
++        let forms: Vec<_> = state.store.forms.iter().filter(|form| here(form)).cloned().collect();
+         self.typed.retain(|(form, _), _| state_has(&forms, form));
+         self.chosen.retain(|(form, _), _| state_has(&forms, form));
+         let waiting = permissions.len() + forms.len();
+@@ -367,6 +395,16 @@ fn describe(action: &str) -> String {
+     }
+ }
+ 
++fn active(field: &FormField, answers: &IndexMap<String, Value>) -> bool {
++    field.when.iter().all(|when| {
++        let Some(given) = answers.get(&when.key) else { return false };
++        let same =
++            |value: &Value| *value == when.value || value.as_f64().is_some_and(|it| Some(it) == when.value.as_f64());
++        let hit = given.as_array().map_or_else(|| same(given), |all| all.iter().any(same));
++        if when.op == "eq" { hit } else { !hit }
++    })
++}
++
+ fn preset(field: &FormField) -> Option<Value> {
+     if field.kind == "external" { Some(Value::Bool(true)) } else { field.default.clone() }
+ }
+@@ -396,6 +434,7 @@ fn answer(field: &FormField, chosen: Vec<String>, typed: &str) -> Result<Option<
+ 
+ #[cfg(test)]
+ mod tests {
++    use banyan_client::FormWhen;
+     use serde_json::json;
+ 
+     use super::*;
+@@ -414,6 +453,17 @@ mod tests {
+         assert_eq!(answer(&field("string"), Vec::new(), ""), Ok(None));
+     }
+ 
++    #[test]
++    fn a_field_waits_for_its_condition() {
++        let when = |op: &str| vec![FormWhen { key: "region".into(), op: op.into(), value: json!("eu") }];
++        let on = FormField { when: when("eq"), ..field("string") };
++        let off = FormField { when: when("neq"), ..field("string") };
++        let given = |value: Value| IndexMap::from([("region".to_owned(), value)]);
++        assert!(!active(&on, &IndexMap::new()) && !active(&off, &IndexMap::new()));
++        assert!(active(&on, &given(json!("eu"))) && !active(&off, &given(json!("eu"))));
++        assert!(active(&on, &given(json!(["us", "eu"]))) && active(&off, &given(json!(["us"]))));
++    }
++
+     #[test]
+     fn fields_nobody_fills_in_are_still_answered() {
+         assert_eq!(preset(&field("external")), Some(json!(true)));
+diff --git a/packages/native/crates/client/examples/live.rs b/packages/native/crates/client/examples/live.rs
+index dbafaabb3..863f2cf4f 100644
+--- a/packages/native/crates/client/examples/live.rs
++++ b/packages/native/crates/client/examples/live.rs
+@@ -577,7 +577,7 @@ fn form(live: &mut Live) -> anyhow::Result<()> {
+                 (field.key.clone(), value)
+             })
+             .collect();
+-        block_on(live.api.reply_form(&id, &local.id, answers))?;
++        block_on(live.api.reply_form(&local, answers))?;
+         live.wait("the answered form to close", 10, |state| state.store.forms.iter().all(|form| form.id != local.id))?;
+     };
+     live.check("answer the form", ok_if(end == "succeeded", format!("run {end}")));
+@@ -586,7 +586,7 @@ fn form(live: &mut Live) -> anyhow::Result<()> {
+     let mark = live.ask(&id, "Call the question tool once more: tea or coffee?")?;
+     live.wait("a second form", 90, |state| state.store.forms.iter().any(|form| form.session == id))?;
+     let form = live.state().store.forms.iter().find(|form| form.session == id).cloned().context("gone")?;
+-    block_on(live.api.cancel_form(&id, &form.id))?;
++    block_on(live.api.cancel_form(&form))?;
+     live.wait("the cancel event", 10, |state| state.store.forms.iter().all(|known| known.id != form.id))?;
+     live.check("cancel a form", Ok(String::new()));
+     block_on(live.api.interrupt(&id))?;
+diff --git a/packages/native/crates/client/src/api.rs b/packages/native/crates/client/src/api.rs
+index 422af5b4a..337f79ac4 100644
+--- a/packages/native/crates/client/src/api.rs
++++ b/packages/native/crates/client/src/api.rs
+@@ -485,22 +485,26 @@ impl Api {
+         list(self.located(&["api", "form"], dir))
+     }
+ 
++    fn form_request(&self, method: Method, form: &FormInfo, action: &[&str]) -> RequestBuilder {
++        let segments = [&["api", "session", &form.session, "form", &form.id], action].concat();
++        let request = self.request(method, &segments).timeout(TIMEOUT);
++        match &form.location {
++            Some(location) => at(request, &location.directory),
++            None => request,
++        }
++    }
++
+     pub fn reply_form(
+         &self,
+-        session: &str,
+-        form: &str,
++        form: &FormInfo,
+         answers: IndexMap<String, Value>,
+     ) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
+-        let request = self.post(&["api", "session", session, "form", form, "reply"]);
++        let request = self.form_request(Method::POST, form, &["reply"]);
+         unit(request.json(&json!({ "answer": answers })))
+     }
+ 
+-    pub fn cancel_form(
+-        &self,
+-        session: &str,
+-        form: &str,
+-    ) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
+-        unit(self.delete(&["api", "session", session, "form", form]))
++    pub fn cancel_form(&self, form: &FormInfo) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
++        unit(self.form_request(Method::DELETE, form, &[]))
+     }
+ 
+     pub fn agents(&self, dir: &str) -> impl Future<Output = Result<Vec<AgentInfo>, ApiError>> + Send + 'static + use<> {
+diff --git a/packages/native/crates/client/src/model.rs b/packages/native/crates/client/src/model.rs
+index a116da2e6..bd6c3a931 100644
+--- a/packages/native/crates/client/src/model.rs
++++ b/packages/native/crates/client/src/model.rs
+@@ -459,7 +459,27 @@ pub struct FormInfo {
+     #[serde(default)]
+     pub title: String,
+     #[serde(default)]
++    pub metadata: Value,
++    #[serde(default)]
+     pub fields: Vec<FormField>,
++    #[serde(default)]
++    pub location: Option<Location>,
++}
++
++impl FormInfo {
++    pub const GLOBAL: &str = "global";
++
++    pub fn is_global(&self) -> bool {
++        &*self.session == Self::GLOBAL
++    }
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct FormWhen {
++    pub key: String,
++    pub op: String,
++    pub value: Value,
+ }
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+@@ -477,6 +497,7 @@ pub struct FormField {
+     pub custom: bool,
+     pub default: Option<Value>,
+     pub url: Option<String>,
++    pub when: Vec<FormWhen>,
+ }
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+diff --git a/packages/native/crates/client/src/store.rs b/packages/native/crates/client/src/store.rs
+index 01bd6a410..a2b1a0dd9 100644
+--- a/packages/native/crates/client/src/store.rs
++++ b/packages/native/crates/client/src/store.rs
+@@ -250,9 +250,18 @@ impl Store {
+         self.permissions = known;
+     }
+ 
+-    pub fn set_forms(&mut self, dir: &str, listed: Vec<FormInfo>) {
++    pub fn set_forms(&mut self, dir: &str, mut listed: Vec<FormInfo>) {
++        for form in listed.iter_mut().filter(|form| form.is_global()) {
++            form.location = Some(Location { directory: dir.to_owned() });
++        }
+         let mut known = std::mem::take(&mut self.forms);
+-        known.retain(|form| self.elsewhere(&form.session, dir) && listed.iter().all(|other| other.id != form.id));
++        known.retain(|form| {
++            let elsewhere = match &form.location {
++                Some(location) => location.directory != dir,
++                None => self.elsewhere(&form.session, dir),
++            };
++            elsewhere && listed.iter().all(|other| other.id != form.id)
++        });
+         known.extend(listed);
+         self.forms = known;
+     }
+@@ -322,9 +331,12 @@ impl Store {
+                 vec![Change::Permissions]
+             }
+             "form.created" => {
+-                let Some(form) = decode::<FormInfo>(event.payload("form")) else {
++                let Some(mut form) = decode::<FormInfo>(event.payload("form")) else {
+                     return vec![Change::Forms];
+                 };
++                if form.is_global() {
++                    form.location = event.location.clone();
++                }
+                 self.forms.retain(|known| known.id != form.id);
+                 self.forms.push(form);
+                 vec![Change::Forms]
+diff --git a/packages/native/crates/client/tests/store.rs b/packages/native/crates/client/tests/store.rs
+index d615beb08..0a22a9159 100644
+--- a/packages/native/crates/client/tests/store.rs
++++ b/packages/native/crates/client/tests/store.rs
+@@ -413,3 +413,23 @@ fn a_folder_replaces_only_its_own_permissions() {
+     let ids: Vec<_> = feed.store.permissions.iter().map(|ask| ask.id.as_str()).collect();
+     assert_eq!(ids, ["per_2", "per_3"]);
+ }
++
++#[test]
++fn a_question_of_the_folder_goes_with_its_folder() {
++    let mut feed = Feed::new();
++    let form =
++        |id: &str| json!({ "id": id, "sessionID": "global", "title": "github is requesting input", "fields": [] });
++    feed.store.apply(&Event {
++        id: "evt_form".into(),
++        kind: "form.created".into(),
++        created: 1.0,
++        data: Arc::new(json!({ "form": form("frm_1") })),
++        location: Some(banyan_client::Location { directory: "/repo".into() }),
++    });
++    let folder = |feed: &Feed, ix: usize| feed.store.forms[ix].location.clone().map(|location| location.directory);
++    assert_eq!(folder(&feed, 0).as_deref(), Some("/repo"));
++    feed.store.set_forms("/other", vec![serde_json::from_value(form("frm_2")).unwrap()]);
++    assert_eq!((feed.store.forms.len(), folder(&feed, 1).as_deref()), (2, Some("/other")));
++    feed.store.set_forms("/repo", Vec::new());
++    assert_eq!((feed.store.forms.len(), folder(&feed, 0).as_deref()), (1, Some("/other")));
++}
+-- 
+2.43.0
+
