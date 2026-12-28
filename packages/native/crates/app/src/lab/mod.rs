@@ -17,6 +17,8 @@ pub mod library;
 pub mod parts;
 pub mod poster;
 pub mod sheets;
+pub mod pip;
+pub mod twins;
 
 use std::collections::HashMap;
 
@@ -49,6 +51,8 @@ views! {
     cutaway;
     poster;
     flipbook;
+    pip;
+    twins;
 }
 
 /// What a lab view gets to work with.

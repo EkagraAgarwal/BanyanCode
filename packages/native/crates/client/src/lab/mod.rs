@@ -13,3 +13,6 @@ pub mod metro;
 pub mod touches;
 pub mod tour;
 pub mod walk;
+pub mod pip;
+pub mod touches;
+pub mod twins;
