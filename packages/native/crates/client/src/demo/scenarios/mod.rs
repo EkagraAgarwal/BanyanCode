@@ -5,9 +5,11 @@ use super::{Beat, Seed};
 use crate::model::{Id, Millis};
 
 mod bug_hunt;
+mod kit;
 mod migration;
 mod race;
 mod recovery;
+mod steer;
 
 pub struct Scenario {
     pub id: &'static str,
@@ -28,7 +30,7 @@ const PASSKEY: Option<Scenario> = Some(Scenario {
 });
 
 const SLOTS: &[Option<Scenario>] =
-    &[PASSKEY, bug_hunt::SCENARIO, race::SCENARIO, recovery::SCENARIO, migration::SCENARIO];
+    &[PASSKEY, bug_hunt::SCENARIO, race::SCENARIO, recovery::SCENARIO, migration::SCENARIO, steer::SCENARIO];
 
 pub fn all() -> impl Iterator<Item = &'static Scenario> {
     SLOTS.iter().flatten()
