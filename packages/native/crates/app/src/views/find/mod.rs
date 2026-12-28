@@ -26,9 +26,9 @@ mod search;
 //
 // saved
 //
-// trail
+mod trail;
 //
-// switcher
+mod switcher;
 //
 mod bookmarks;
 //
@@ -69,9 +69,9 @@ pub const FEATURES: &[Feature] = &[
     //
     // saved
     //
-    // trail
+    trail::FEATURE,
     //
-    // switcher
+    switcher::FEATURE,
     //
     bookmarks::FEATURE,
     //
