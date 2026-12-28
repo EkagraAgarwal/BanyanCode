@@ -1,6 +1,7 @@
 //! Optional ways to make the app your own. Each one is a [`Feature`] with a switch under
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
+pub mod hints;
 pub mod hub;
 pub mod keys;
 
@@ -56,6 +57,7 @@ pub const FEATURES: &[Feature] = &[
     // Shortcuts
     keys::FEATURE,
     // Shortcut hints
+    hints::FEATURE,
     // Layouts
     // Split view
     // Focus mode

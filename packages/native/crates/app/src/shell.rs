@@ -322,6 +322,7 @@ impl Render for Shell {
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
             .text_color(p.text)
+            .on_modifiers_changed(own::hints::held)
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| palette::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| settings::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| this.state.update(cx, |state, cx| state.close(cx))))
