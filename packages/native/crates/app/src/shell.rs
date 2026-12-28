@@ -273,6 +273,8 @@ impl Shell {
                 .text_color(if active { p.text } else { p.muted })
                 .when(active, |tab| tab.bg(p.bg))
                 .hover(|tab| tab.text_color(p.text))
+                .tab_index(0)
+                .focus_visible(|tab| tab.text_color(p.text).bg(p.line_strong))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
