@@ -3,5 +3,6 @@
 pub mod atlas;
 pub mod history;
 pub mod timelapse;
+pub mod layers;
 pub mod touches;
 pub mod tunnels;
