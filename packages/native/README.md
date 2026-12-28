@@ -33,6 +33,8 @@ Use `--demo` to run a scripted session. The demo needs no server and no model.
 banyancode-desktop --demo
 ```
 
+Use `--stress` to see how the app copes with a huge made-up session. `--stress=small`, `large` and `huge` pick the size.
+
 ## Build
 
 Rust is pinned in `rust-toolchain.toml`.

@@ -10,6 +10,7 @@ mod theme;
 mod views;
 mod words;
 
+use banyan_client::stress::Size;
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
@@ -28,6 +29,10 @@ fn main() {
         .init();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let demo = arguments.iter().any(|argument| argument == "--demo");
+    let stress = arguments.iter().find_map(|argument| match argument.strip_prefix("--stress")? {
+        "" => Some(Size::LARGE),
+        size => Size::named(size.strip_prefix('=')?),
+    });
     let directory = arguments
         .iter()
         .find(|argument| !argument.starts_with("--"))
@@ -45,7 +50,11 @@ fn main() {
             app_id: Some("banyancode-desktop".into()),
             ..TitleBar::window_options()
         };
-        let source = if demo { Source::Demo } else { Source::Service { directory } };
+        let source = match stress {
+            Some(size) => Source::Stress(size),
+            None if demo => Source::Demo,
+            None => Source::Service { directory },
+        };
         gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("BanyanCode");
             theme::install(window, cx);

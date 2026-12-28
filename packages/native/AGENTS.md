@@ -35,6 +35,7 @@ cargo check -p banyan-app
 cargo test -p banyan-client -p banyan-scene
 cargo clippy --workspace -- -D warnings
 cargo run -p banyan-app -- --demo       # scripted session: no server, no model
+cargo run -p banyan-app -- --stress     # huge made-up session, for speed work (small, large, huge)
 ```
 
 ## Working on a view

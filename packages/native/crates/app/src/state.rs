@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_channel::Receiver;
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
 use banyan_client::store::{Session, Store};
-use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*};
+use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, stress};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use rustc_hash::FxHashMap;
 
@@ -22,7 +22,11 @@ const REST: Duration = Duration::from_millis(1);
 
 pub enum Source {
     Demo,
-    Service { directory: Option<String> },
+    /// A made-up session as large as asked for, with every agent working at once.
+    Stress(stress::Size),
+    Service {
+        directory: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,7 +126,16 @@ impl AppState {
             _link: None,
         };
         match source {
-            Source::Demo => state.start_demo(cx),
+            Source::Demo => {
+                let at = now();
+                state.start_with(demo::seed(at), cx);
+                state.play(demo::script(at), cx);
+            }
+            Source::Stress(size) => {
+                let at = now();
+                state.start_with(stress::seed(size, at), cx);
+                state.stream(stress::events(size, at), cx);
+            }
             Source::Service { directory } => {
                 if let Some(directory) = directory {
                     state.directory = directory;
@@ -472,6 +485,10 @@ impl AppState {
         // A subagent that starts while its lead is open belongs on the tree at once.
         if changes.contains(&Change::Sessions) {
             for id in self.family() {
+                if self.demo.is_some() && self.store.transcript(&id).is_none() {
+                    // Without a server, a new agent's transcript starts empty.
+                    self.store.set_messages(&id, Vec::new(), None);
+                }
                 self.load(id, cx);
             }
         }
@@ -504,9 +521,26 @@ impl AppState {
         .detach();
     }
 
-    fn start_demo(&mut self, cx: &mut Context<Self>) {
-        let at = now();
-        let seed = demo::seed(at);
+    /// Sends events through the same path as the service's, each at its own time.
+    fn stream(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        let (sender, stream) = async_channel::unbounded();
+        self._link = Some(cx.spawn(async move |this, cx| follow(this, stream, cx).await));
+        let timers = cx.background_executor().clone();
+        let feed = async move {
+            for event in events {
+                let early = event.created - now();
+                if early > 0.0 {
+                    timers.timer(Duration::from_secs_f64(early / 1000.0)).await;
+                }
+                if sender.send(StreamItem::Event(event)).await.is_err() {
+                    return;
+                }
+            }
+        };
+        cx.background_executor().spawn(feed).detach();
+    }
+
+    fn start_with(&mut self, seed: demo::Seed, cx: &mut Context<Self>) {
         self.store.set_sessions(seed.sessions.clone());
         for (id, messages) in &seed.messages {
             self.store.set_messages(id, messages.clone(), None);
@@ -521,7 +555,6 @@ impl AppState {
         let active = seed.active.clone();
         self.demo = Some(Arc::new(seed));
         self.open(active, cx);
-        self.play(demo::script(at), cx);
     }
 
     /// Fetches everything that is not tied to one open session.
