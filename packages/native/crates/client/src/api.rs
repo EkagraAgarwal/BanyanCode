@@ -185,8 +185,13 @@ struct Cursors {
 
 impl Api {
     pub fn new(endpoint: Endpoint) -> anyhow::Result<Api> {
-        let base = Url::parse(&endpoint.url)?;
+        let mut base = Url::parse(&endpoint.url)?;
         anyhow::ensure!(base.scheme() == "http" && base.has_host(), "The server address must start with http://.");
+        match base.host_str() {
+            Some("0.0.0.0") => base.set_host(Some("127.0.0.1"))?,
+            Some("[::]") => base.set_host(Some("[::1]"))?,
+            _ => {}
+        }
         let mut http = reqwest::Client::builder().connect_timeout(Duration::from_secs(5));
         // A system proxy cannot reach this machine's loopback.
         if matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
@@ -971,6 +976,17 @@ mod tests {
     fn segments_are_encoded() {
         let url = api().url(&["api", "fs", "read", "a b", "c#?.rs"]);
         assert_eq!(url.as_str(), "http://127.0.0.1:4096/api/fs/read/a%20b/c%23%3F.rs");
+    }
+
+    #[test]
+    fn a_service_on_every_address_is_reached_on_this_machine() {
+        let url = |address: &str| {
+            let endpoint = Endpoint { url: address.into(), ..api().endpoint().clone() };
+            Api::new(endpoint).unwrap().url(&["api"]).to_string()
+        };
+        assert_eq!(url("http://0.0.0.0:46272"), "http://127.0.0.1:46272/api");
+        assert_eq!(url("http://[::]:46272"), "http://[::1]:46272/api");
+        assert_eq!(url("http://192.168.1.4:46272"), "http://192.168.1.4:46272/api");
     }
 
     #[test]
