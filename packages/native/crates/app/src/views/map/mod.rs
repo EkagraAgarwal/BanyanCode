@@ -12,7 +12,9 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use banyan_client::{Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart};
+use banyan_client::{
+    Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
+};
 use banyan_scene::Camera;
 use banyan_scene::graph::{Detail, Edge, EdgeInput, FileInput, Graph};
 use banyan_scene::math::{Rng, V2, V3, v2, v3};
@@ -90,6 +92,8 @@ pub struct CodeMap {
     hits: Vec<u32>,
     hit_ix: usize,
     touches: Vec<Touch>,
+    /// Wakes the map when the oldest lit file goes dark, at the moment beside it.
+    fade: Option<(Millis, Task<()>)>,
     edited: HashSet<u32>,
     notes: HashMap<u32, Note>,
     agents: Vec<Agent>,
@@ -234,6 +238,7 @@ impl CodeMap {
             hits: Vec::new(),
             hit_ix: 0,
             touches: Vec::new(),
+            fade: None,
             edited: HashSet::new(),
             notes: HashMap::new(),
             agents: Vec::new(),
@@ -370,11 +375,32 @@ impl CodeMap {
             agent.at = agent.target + (agent.at - agent.target) * keep;
             moving |= agent.at.distance(agent.target) > 0.01;
         }
-        let lit = live && self.touches.iter().any(|touch| touch.at <= moment && moment - touch.at < TOUCH_MS);
+        let ends = self.touches.iter().filter(|_| live).map(|touch| touch.at + TOUCH_MS);
+        let end = ends.filter(|end| (0.0..TOUCH_MS).contains(&(end - moment))).min_by(f64::total_cmp);
+        self.darken_at(end, moment, cx);
         self.draw(moment, Palette::of(cx));
-        if (moving || lit) && effects.motion && window.is_window_active() {
+        if (moving || end.is_some()) && effects.motion && window.is_window_active() {
             window.request_animation_frame();
         }
+    }
+
+    /// Reads the agents again once a file stops being lit. Without motion no other frame would show it.
+    fn darken_at(&mut self, end: Option<Millis>, moment: Millis, cx: &mut Context<Self>) {
+        if self.fade.as_ref().map(|fade| fade.0) == end {
+            return;
+        }
+        self.fade = end.map(|end| {
+            let wait = Duration::from_secs_f64((end - moment + 20.0) / 1000.0);
+            let wake = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    this.stale = true;
+                    cx.notify();
+                })
+                .ok();
+            });
+            (end, wake)
+        });
     }
 
     fn fit_all(&mut self) {
@@ -1339,7 +1365,7 @@ fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph, root: &str) 
         let mut last = None;
         for node in tool_files(input.tool).iter().filter_map(|path| file_at(graph, path, input.folder, root)) {
             activity.touches.push(Touch { node, kind, at });
-            if kind == ToolKind::Edit {
+            if kind == ToolKind::Edit && !matches!(input.tool.state, ToolState::Error { .. }) {
                 activity.edited.insert(node);
             }
             let fresher = activity.notes.get(&node).is_none_or(|note| at >= note.at);
@@ -1354,6 +1380,8 @@ fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph, root: &str) 
             activity.last_by_agent.insert(input.session.to_owned(), (node, at));
         }
     }
+    // Agents take turns on a file; what was done last is what shows.
+    activity.touches.sort_by(|a, b| a.at.total_cmp(&b.at));
     activity
 }
 
@@ -1473,7 +1501,7 @@ fn width(text: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use banyan_client::{PartTime, ToolState};
+    use banyan_client::PartTime;
     use banyan_scene::graph::{EdgeInput, FileInput, Graph};
 
     fn small_graph() -> Graph {
@@ -1593,6 +1621,29 @@ mod tests {
         assert_eq!(name("C:\\work\\harbor\\src\\new\\index.ts", folder), None);
         assert_eq!(name("C:\\other\\index.ts", folder), None);
         assert_eq!(name("lib/src/auth/session.ts", folder), None);
+    }
+
+    #[test]
+    fn a_failed_edit_changes_nothing_and_the_last_touch_shows() {
+        let graph = small_graph();
+        let mut edit = read_at("src/auth/tokens.ts", 4_000.0);
+        edit.name = "edit".into();
+        let mut failed = read_at("src/payments/invoices.ts", 4_000.0);
+        failed.name = "edit".into();
+        failed.state = ToolState::Error {
+            input: serde_json::json!({ "path": "src/payments/invoices.ts" }),
+            error: Default::default(),
+            content: Vec::new(),
+            metadata: serde_json::Value::Null,
+        };
+        let read = read_at("src/auth/tokens.ts", 1_000.0);
+        let inputs = [("lead", &edit), ("lead", &failed), ("scout", &read)];
+        let inputs = inputs.map(|(session, tool)| ToolInput { session, folder: "", agent: "Mira", tool });
+        let seen = collect(&inputs, 5_000.0, &graph, "/work/harbor");
+        let tokens = graph.index_of("src/auth/tokens.ts").expect("a file of the map");
+        assert_eq!(seen.edited, HashSet::from([tokens]));
+        let last = seen.touches.iter().rfind(|touch| touch.node == tokens).expect("a touch");
+        assert_eq!((last.kind, last.at), (ToolKind::Edit, 4_000.0));
     }
 
     #[test]
