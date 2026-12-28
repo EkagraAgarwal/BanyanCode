@@ -28,6 +28,7 @@ fn output(dir: &str, program: &str, args: &[&str], input: Option<&str>) -> Resul
         // Nothing can answer a prompt from here, so fail instead of hanging.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
+        .env("SSH_ASKPASS_REQUIRE", "force")
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -658,6 +659,19 @@ mod tests {
             turn(&dir, &asked(&dir, &["HEAD"], name, "deleted"), 0, true).unwrap();
         }
         assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_never_waits_for_a_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, _) = with_origin("ssh");
+        let ssh = Path::new(&dir).join("ssh.sh");
+        std::fs::write(&ssh, "#!/bin/sh\necho \"askpass $SSH_ASKPASS_REQUIRE\" >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&ssh, PermissionsExt::from_mode(0o755)).unwrap();
+        git(&dir, &["config", "core.sshCommand", &ssh.display().to_string()]);
+        git(&dir, &["remote", "set-url", "origin", "git@host.invalid:a/b.git"]);
+        assert!(push(&dir).is_err_and(|said| said.contains("askpass force")));
     }
 
     #[test]
