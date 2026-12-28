@@ -6,6 +6,8 @@ pub mod compare;
 pub mod history;
 
 pub mod places;
+pub mod conflicts;
+
 use gpui_kit::{AnyView, App, Entity, Window};
 
 use super::Desk;
@@ -24,4 +26,5 @@ pub const TOOLS: &[&Tool] = &[
     &compare::TOOL,
     &history::TOOL,
     &places::TOOL,
+    &conflicts::TOOL,
 ];
