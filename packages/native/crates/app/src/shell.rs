@@ -82,7 +82,9 @@ impl Shell {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
-                Signal::Notice(text) => window.push_notification(Notification::warning(text.clone()), cx),
+                Signal::Notice(text) => {
+                    window.push_notification(Notification::warning(text.clone()).shadow(Vec::new()), cx);
+                }
                 Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms) => {
                     shell.alert(window, cx);
                 }

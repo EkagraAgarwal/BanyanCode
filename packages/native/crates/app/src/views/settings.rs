@@ -96,6 +96,7 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
         let height = (size.height - px(150.)).clamp(px(300.), px(640.));
         dialog
             .title("Settings")
+            .shadow(Vec::new())
             .w((size.width - px(48.)).min(px(900.)))
             .margin_top(((size.height - height - px(90.)) / 2.).max(px(12.)))
             .child(div().h(height).child(view.clone()))

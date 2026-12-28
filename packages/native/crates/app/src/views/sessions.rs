@@ -439,6 +439,7 @@ fn confirm_delete(state: Entity<AppState>, id: Id, window: &mut Window, cx: &mut
         let (state, id) = (state.clone(), id.clone());
         dialog
             .title("Delete this session?")
+            .shadow(Vec::new())
             .description(format!("\"{title}\" and its messages will be deleted. This cannot be undone."))
             .button_props(
                 DialogButtonProps::default()
