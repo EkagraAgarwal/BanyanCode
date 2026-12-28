@@ -22,6 +22,13 @@ fn variant<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<S
     Ok(Option::<String>::deserialize(deserializer)?.filter(|variant| variant != "default"))
 }
 
+/// A value this app does not know yet reads as absent, so it does not hide the entry it sits in.
+fn known<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
 impl ModelRef {
     /// `provider/model` or `provider/model#variant`.
     pub fn label(&self) -> String {
@@ -101,7 +108,7 @@ pub struct SessionInfo {
     pub cost: f64,
     #[serde(default)]
     pub tokens: Tokens,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known")]
     pub outcome: Option<Outcome>,
     #[serde(default)]
     pub time: SessionTime,
@@ -361,7 +368,7 @@ pub enum MessageBody {
     },
     #[serde(rename = "idle")]
     Idle {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "known")]
         outcome: Option<Outcome>,
         #[serde(default)]
         error: Option<StructuredError>,

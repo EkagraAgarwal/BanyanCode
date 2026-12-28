@@ -879,13 +879,25 @@ fn lenient<T: DeserializeOwned>(values: Vec<Value>) -> Vec<T> {
 }
 
 /// A message the app cannot read keeps its place in the transcript as unknown.
-fn message(value: Value) -> Option<Message> {
+fn message(mut value: Value) -> Option<Message> {
     let id = value.get("id").and_then(Value::as_str).map(Id::from)?;
+    if let Some(Value::Array(parts)) = value.get_mut("content") {
+        for part in parts.iter_mut().filter(|part| foreign(part)) {
+            *part = json!({ "type": "unknown" });
+        }
+    }
     Some(crate::store::decode(value).unwrap_or(Message {
         id,
         time: MessageTime::default(),
         body: MessageBody::Unknown,
     }))
+}
+
+/// A tool state from a newer server would make the whole message unreadable.
+fn foreign(part: &Value) -> bool {
+    let text = |path: &str| part.pointer(path).and_then(Value::as_str);
+    text("/type") == Some("tool")
+        && !matches!(text("/state/status"), Some("streaming" | "running" | "completed" | "error"))
 }
 
 fn put(body: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
@@ -989,6 +1001,19 @@ mod tests {
     fn unreadable_messages_stay_in_place() {
         let message = message(json!({ "id": "msg_1", "type": "user", "text": 5 })).unwrap();
         assert_eq!(message.body, MessageBody::Unknown);
+    }
+
+    #[test]
+    fn a_tool_state_from_a_newer_server_hides_only_its_tool() {
+        let message = message(json!({ "id": "msg_1", "type": "assistant", "content": [
+            { "type": "text", "text": "before" },
+            { "type": "hologram", "depth": 3 },
+            { "type": "tool", "id": "c", "name": "read", "state": { "status": "teleporting" } },
+            { "type": "tool", "id": "d", "name": "read", "state": { "status": "running", "input": {} } },
+        ] }));
+        let MessageBody::Assistant(assistant) = message.unwrap().body else { panic!("expected an assistant message") };
+        assert_eq!(assistant.content[..3], [Part::Text { text: "before".into() }, Part::Unknown, Part::Unknown]);
+        assert!(matches!(&assistant.content[3], Part::Tool(tool) if tool.state.is_live()));
     }
 
     #[test]
