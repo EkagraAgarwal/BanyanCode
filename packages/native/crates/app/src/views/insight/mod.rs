@@ -1,6 +1,7 @@
 //! Lenses that help someone understand what their agents did. Every lens has a switch and is off
 //! until chosen. Merging keeps both sides of this file: one `mod` line and one list line per lens.
 
+mod decisions;
 mod desk;
 pub mod kit;
 mod receipts;
@@ -37,4 +38,5 @@ pub const LENSES: &[Lens] = &[
         build: waste::build,
     },
     Lens { id: "why", name: "Why this line", about: "From a changed line back to its reasoning.", build: why::build },
+    Lens { id: "decisions", name: "Decisions", about: "What agents chose and turned down.", build: decisions::build },
 ];
