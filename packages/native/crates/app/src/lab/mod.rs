@@ -4,6 +4,7 @@
 
 pub mod eye;
 pub mod layers;
+pub mod forest;
 pub mod library;
 pub mod parts;
 pub mod timelapse;
@@ -36,6 +37,7 @@ views! {
     tunnels;
     layers;
     tour;
+    forest;
 }
 
 /// What a lab view gets to work with.

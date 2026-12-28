@@ -1,6 +1,7 @@
 //! Data for the lab views: the code graph joined up, the git history, and what agents touched.
 
 pub mod atlas;
+pub mod forest;
 pub mod history;
 pub mod timelapse;
 pub mod layers;
