@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::alerts::Alerts;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, scaled};
 use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
 
 actions!(
@@ -164,7 +164,7 @@ impl Shell {
             Connection::Failed(_) => ("Not connected".to_owned(), p.coral),
         };
         let context = state.shown().and_then(|id| state.store.context_used(id));
-        TitleBar::new().h(px(44.)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
+        TitleBar::new().h(scaled(44., cx)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
             h_flex()
                 .w_full()
                 .pr_2()
@@ -226,7 +226,7 @@ impl Shell {
         Some(
             h_flex()
                 .flex_none()
-                .min_h(px(36.))
+                .min_h(scaled(36., cx))
                 .px_4()
                 .py_1()
                 .gap_3()
@@ -248,6 +248,7 @@ impl Shell {
 
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
+        let tab_height = scaled(30., cx);
         let tabs = Stage::ALL.map(|(stage, label)| {
             let active = stage == current;
             div()
@@ -256,7 +257,7 @@ impl Shell {
                 .aria_label(label)
                 .aria_selected(active)
                 .px_3()
-                .h(px(30.))
+                .h(tab_height)
                 .flex()
                 .items_center()
                 .rounded(px(7.))
@@ -280,7 +281,7 @@ impl Shell {
             .min_w_0()
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
             .child(
-                h_flex().h(px(48.)).px_3().flex_none().child(
+                h_flex().h(scaled(48., cx)).px_3().flex_none().child(
                     h_flex()
                         .p(px(3.))
                         .gap(px(2.))
@@ -295,7 +296,7 @@ impl Shell {
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
                     div()
-                        .h(px(116.))
+                        .h(scaled(116., cx))
                         .flex_none()
                         .border_t_1()
                         .border_color(p.line)
@@ -313,13 +314,16 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if Settings::motion_is_stale(cx) {
             cx.defer(Settings::follow_motion);
         }
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
         let stage = self.stage(p, cx).into_any_element();
+        // Large text widens the list only while the stage and the chat keep their least widths.
+        let spare = window.viewport_size().width - px(610.);
+        let list_width = scaled(250., cx).min(spare.max(px(250.)));
         v_flex()
             .id("shell")
             .track_focus(&self.focus)
@@ -355,7 +359,7 @@ impl Render for Shell {
                     .when(settings.show_sessions, |row| {
                         row.child(
                             div()
-                                .w(px(250.))
+                                .w(list_width)
                                 .flex_none()
                                 .border_r_1()
                                 .border_color(p.line)

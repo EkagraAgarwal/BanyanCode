@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use banyan_client::{RunState, ToolKind};
 use gpui_kit::base::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
-use gpui_kit::{App, Global, Hsla, Rgba, SharedString, Window, px, rgb};
+use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, Window, px, rgb};
 
 use crate::settings::{Appearance, CustomScheme, Settings};
 
@@ -262,6 +262,12 @@ pub fn contrast(a: Hsla, b: Hsla) -> f32 {
     };
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A size drawn for 14 px text, grown or shrunk with the text the user picked.
+pub fn scaled(size: f32, cx: &App) -> Pixels {
+    let text = f32::from(cx.try_global::<Theme>().map_or(px(14.0), |theme| theme.font_size));
+    if text == 14.0 { px(size) } else { px((size * text / 14.0).round()) }
 }
 
 /// A scheme being tried out. It is shown but never saved.

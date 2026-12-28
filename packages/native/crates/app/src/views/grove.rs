@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::paint::Shapes;
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
-use crate::theme::Palette;
+use crate::theme::{Palette, scaled};
 use crate::words;
 
 /// Sessions shown as small trees beside the open one.
@@ -239,6 +239,7 @@ impl Grove {
         }
         moving |= self.voxels.facets(&self.tree, time, &self.camera, alive).moving && state.is_live();
         self.tags = self.tree.tags(time, &self.camera);
+        make_room(&mut self.tags, f32::from(scaled(TAG_HEIGHT, cx)));
         let neighbours = if effects.scenery { self.neighbours.as_slice() } else { &[] };
         let (behind, known) = saplings(neighbours, &self.camera);
         (self.behind, self.saplings) = (Rc::new(behind), known);
@@ -333,12 +334,16 @@ impl Grove {
     fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
         let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
+        let (tag_width, tag_height) = (f32::from(scaled(TAG_WIDTH, cx)), f32::from(scaled(TAG_HEIGHT, cx)));
+        // Two names fit side by side in a narrow window, as they do with normal text.
+        let tag_width = tag_width.min(((width - 24.0) * 0.5).max(TAG_WIDTH));
+        let name_size = scaled(13., cx);
         self.tags
             .iter()
             .filter(|tag| tag.alpha > 0.02)
             .filter_map(|tag| Some((tag, self.limbs.get(tag.limb)?)))
             .map(|(tag, limb)| {
-                let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - TAG_WIDTH };
+                let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - tag_width };
                 let selected = focus.as_ref() == Some(&limb.id);
                 let dot = match limb.state {
                     Growth::Growing => p.lime,
@@ -350,10 +355,10 @@ impl Grove {
                 v_flex()
                     .id(SharedString::from(format!("limb-{}", limb.id)))
                     .absolute()
-                    .left(px(beside.clamp(8.0, (width - TAG_WIDTH - 8.0).max(8.0))))
-                    .top(px((tag.anchor.y - TAG_HEIGHT / 2.0).clamp(8.0, (height - TAG_HEIGHT - 8.0).max(8.0))))
-                    .w(px(TAG_WIDTH))
-                    .h(px(TAG_HEIGHT))
+                    .left(px(beside.clamp(8.0, (width - tag_width - 8.0).max(8.0))))
+                    .top(px((tag.anchor.y - tag_height / 2.0).clamp(8.0, (height - tag_height - 8.0).max(8.0))))
+                    .w(px(tag_width))
+                    .h(px(tag_height))
                     .px_2()
                     .justify_center()
                     .rounded(px(8.))
@@ -365,7 +370,7 @@ impl Grove {
                     .hover(|tag| tag.bg(p.lifted))
                     .child(
                         h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
-                            div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),
+                            div().min_w_0().truncate().text_size(name_size).font_medium().child(limb.name.clone()),
                         ),
                     )
                     .child(div().truncate().text_xs().text_color(p.muted).child(limb.status.clone()))
@@ -403,6 +408,21 @@ impl Grove {
                 toggle("tree-reset", "icons/maximize.svg", false, "Fit the whole tree")
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             )
+    }
+}
+
+/// The tree spaces names for the normal text size. Larger text needs taller rows.
+fn make_room(tags: &mut [Tag], height: f32) {
+    if height <= TAG_HEIGHT {
+        return;
+    }
+    let (row, near) = (height + 6.0, 190.0 * height / TAG_HEIGHT);
+    for ix in 1..tags.len() {
+        let (above, side) = (tags[ix - 1].anchor, tags[ix - 1].side);
+        let tag = &mut tags[ix];
+        if side == tag.side && (above.x - tag.anchor.x).abs() < near {
+            tag.anchor.y = tag.anchor.y.max(above.y + row);
+        }
     }
 }
 
@@ -510,7 +530,7 @@ impl Render for Grove {
                     .absolute()
                     .left(px((hover.at.x + 14.0).min((self.camera.viewport.x - 240.0).max(0.0))))
                     .top(px((hover.at.y + 16.0).min((self.camera.viewport.y - 36.0).max(0.0))))
-                    .max_w(px(320.))
+                    .max_w(scaled(320., cx))
                     .px_2()
                     .py_1()
                     .rounded(px(6.))
