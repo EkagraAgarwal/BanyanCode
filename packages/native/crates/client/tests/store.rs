@@ -428,6 +428,17 @@ fn provider_error() -> Value {
 }
 
 #[test]
+fn a_retry_of_a_failed_step_ends_when_the_next_step_starts() {
+    let mut feed = Feed::new();
+    feed.start_step("msg_a");
+    feed.step("step.failed", "msg_a", json!({ "error": provider_error() }));
+    feed.step("retry.scheduled", "msg_a", json!({ "attempt": 1, "at": 99, "error": provider_error() }));
+    assert!(assistant(&feed, "msg_a").retry.is_some());
+    feed.start_step("msg_b");
+    assert!(assistant(&feed, "msg_a").retry.is_none());
+}
+
+#[test]
 fn committing_a_revert_drops_what_was_queued_after_its_boundary() {
     let mut feed = Feed::new();
     feed.enqueue("msg_1", "one", "steer");

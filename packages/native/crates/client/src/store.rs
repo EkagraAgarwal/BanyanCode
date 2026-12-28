@@ -737,8 +737,9 @@ impl Store {
             known.time = MessageTime { created: started, ..Default::default() };
             return Change::Message { session: id, message };
         }
-        // A step a crash cut off never ended: the next one closes it.
-        if let Some((time, _)) = self.transcripts.get_mut(&id).and_then(Transcript::last_assistant) {
+        // A failed step shows its retry until the next one starts, and a step a crash cut off never ended.
+        if let Some((time, assistant)) = self.transcripts.get_mut(&id).and_then(Transcript::last_assistant) {
+            assistant.retry = None;
             time.completed.get_or_insert(event.created);
         }
         let snapshot = start.map(|start| Snapshots { start: Some(start), ..Default::default() });
