@@ -102,7 +102,7 @@ fn coder_model() -> ModelRef {
     model_ref("deepseek-v4.1-flash", "opencode-go", None)
 }
 
-fn model_for_agent(agent: &str) -> ModelRef {
+pub(crate) fn model_for_agent(agent: &str) -> ModelRef {
     match agent {
         "orchestrator" => lead_model(),
         "reviewer" => model_ref("muse-ember-1.1", "opencode-go", Some("medium")),
@@ -111,11 +111,11 @@ fn model_for_agent(agent: &str) -> ModelRef {
     }
 }
 
-fn tokens(input: f64, output: f64, reasoning: f64, cache_read: f64, cache_write: f64) -> Tokens {
+pub(crate) fn tokens(input: f64, output: f64, reasoning: f64, cache_read: f64, cache_write: f64) -> Tokens {
     Tokens { input, output, reasoning, cache: CacheTokens { read: cache_read, write: cache_write } }
 }
 
-fn sess(
+pub(crate) fn sess(
     session: &str,
     parent: Option<&str>,
     project: &str,
@@ -141,7 +141,7 @@ fn sess(
     }
 }
 
-fn with_meta(
+pub(crate) fn with_meta(
     mut session: SessionInfo,
     agent: &str,
     model: ModelRef,
@@ -157,7 +157,7 @@ fn with_meta(
     session
 }
 
-fn user_msg(message: &str, created: Millis, text: &str) -> Message {
+pub(crate) fn user_msg(message: &str, created: Millis, text: &str) -> Message {
     Message {
         id: id(message),
         time: MessageTime { created, ..Default::default() },
@@ -173,7 +173,7 @@ fn synthetic_msg(message: &str, created: Millis, text: &str, description: &str) 
     }
 }
 
-fn idle_msg(message: &str, created: Millis, outcome: Outcome) -> Message {
+pub(crate) fn idle_msg(message: &str, created: Millis, outcome: Outcome) -> Message {
     Message {
         id: id(message),
         time: MessageTime { created, ..Default::default() },
@@ -181,7 +181,13 @@ fn idle_msg(message: &str, created: Millis, outcome: Outcome) -> Message {
     }
 }
 
-fn assistant_msg(message: &str, created: Millis, agent: &str, model: ModelRef, content: Vec<Part>) -> Message {
+pub(crate) fn assistant_msg(
+    message: &str,
+    created: Millis,
+    agent: &str,
+    model: ModelRef,
+    content: Vec<Part>,
+) -> Message {
     Message {
         id: id(message),
         time: MessageTime { created, ..Default::default() },
@@ -199,7 +205,13 @@ fn assistant_msg(message: &str, created: Millis, agent: &str, model: ModelRef, c
     }
 }
 
-fn finish_msg(mut message: Message, completed: Millis, finish: &str, cost: f64, message_tokens: Tokens) -> Message {
+pub(crate) fn finish_msg(
+    mut message: Message,
+    completed: Millis,
+    finish: &str,
+    cost: f64,
+    message_tokens: Tokens,
+) -> Message {
     message.time.completed = Some(completed);
     if let MessageBody::Assistant(assistant) = &mut message.body {
         assistant.finish = Some(finish.to_owned());
@@ -209,15 +221,15 @@ fn finish_msg(mut message: Message, completed: Millis, finish: &str, cost: f64, 
     message
 }
 
-fn text_part(text: &str) -> Part {
+pub(crate) fn text_part(text: &str) -> Part {
     Part::Text { text: text.to_owned() }
 }
 
-fn reasoning_part(text: &str, created: Millis, completed: Millis) -> Part {
+pub(crate) fn reasoning_part(text: &str, created: Millis, completed: Millis) -> Part {
     Part::Reasoning { text: text.to_owned(), time: Some(PartTime { created, ran: None, completed: Some(completed) }) }
 }
 
-fn completed_tool(
+pub(crate) fn completed_tool(
     call: &str,
     name: &str,
     created: Millis,
@@ -1186,20 +1198,20 @@ fn limits(now: Millis) -> UsageLimits {
     }
 }
 
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         self.0 >> 33
     }
 
-    fn below(&mut self, limit: usize) -> usize {
+    pub(crate) fn below(&mut self, limit: usize) -> usize {
         (self.next() % limit as u64) as usize
     }
 }
 
-fn pascal(stem: &str) -> String {
+pub(crate) fn pascal(stem: &str) -> String {
     stem.trim_end_matches(".spec")
         .split('-')
         .map(|part| {
@@ -1669,19 +1681,19 @@ fn diffs() -> Vec<FileDiff> {
     ]
 }
 
-struct Builder {
-    now: Millis,
+pub(crate) struct Builder {
+    pub(crate) now: Millis,
     prefix: String,
     seq: u32,
     items: Vec<(u64, u32, Event)>,
 }
 
 impl Builder {
-    fn new(now: Millis, prefix: String) -> Self {
+    pub(crate) fn new(now: Millis, prefix: String) -> Self {
         Self { now, prefix, seq: 0, items: Vec::new() }
     }
 
-    fn push(&mut self, at: u64, kind: &str, data: Value) -> u64 {
+    pub(crate) fn push(&mut self, at: u64, kind: &str, data: Value) -> u64 {
         self.seq += 1;
         let event = Event {
             id: format!("{}_{:04}", self.prefix, self.seq),
@@ -1694,7 +1706,7 @@ impl Builder {
         at
     }
 
-    fn finish(mut self) -> Vec<Beat> {
+    pub(crate) fn finish(mut self) -> Vec<Beat> {
         self.items.sort_by_key(|(at, seq, _)| (*at, *seq));
         let mut previous = 0_u64;
         self.items
@@ -1761,7 +1773,7 @@ fn stream_part(
     at
 }
 
-fn reasoning_stream(
+pub(crate) fn reasoning_stream(
     builder: &mut Builder,
     start: u64,
     session: &str,
@@ -1772,11 +1784,18 @@ fn reasoning_stream(
     stream_part(builder, start, session, message, ordinal, text, true)
 }
 
-fn text_stream(builder: &mut Builder, start: u64, session: &str, message: &str, ordinal: usize, text: &str) -> u64 {
+pub(crate) fn text_stream(
+    builder: &mut Builder,
+    start: u64,
+    session: &str,
+    message: &str,
+    ordinal: usize,
+    text: &str,
+) -> u64 {
     stream_part(builder, start, session, message, ordinal, text, false)
 }
 
-struct ToolSpec<'a> {
+pub(crate) struct ToolSpec<'a> {
     name: &'a str,
     input: Value,
     output: &'a str,
@@ -1785,11 +1804,17 @@ struct ToolSpec<'a> {
     error: Option<Value>,
 }
 
-fn ok_tool<'a>(name: &'a str, input: Value, output: &'a str, metadata: Value, duration: u64) -> ToolSpec<'a> {
+pub(crate) fn ok_tool<'a>(
+    name: &'a str,
+    input: Value,
+    output: &'a str,
+    metadata: Value,
+    duration: u64,
+) -> ToolSpec<'a> {
     ToolSpec { name, input, output, metadata, duration, error: None }
 }
 
-fn bad_tool<'a>(
+pub(crate) fn bad_tool<'a>(
     name: &'a str,
     input: Value,
     output: &'a str,
@@ -1800,7 +1825,14 @@ fn bad_tool<'a>(
     ToolSpec { name, input, output, metadata, duration, error: Some(error) }
 }
 
-fn tool_run(builder: &mut Builder, start: u64, session: &str, message: &str, call: &str, spec: &ToolSpec<'_>) -> u64 {
+pub(crate) fn tool_run(
+    builder: &mut Builder,
+    start: u64,
+    session: &str,
+    message: &str,
+    call: &str,
+    spec: &ToolSpec<'_>,
+) -> u64 {
     let input_text = serde_json::to_string(&spec.input).unwrap_or_default();
     builder.push(
         start,
@@ -1846,7 +1878,14 @@ fn tool_run(builder: &mut Builder, start: u64, session: &str, message: &str, cal
     end
 }
 
-fn step_started(builder: &mut Builder, at: u64, session: &str, message: &str, agent: &str, model: &ModelRef) {
+pub(crate) fn step_started(
+    builder: &mut Builder,
+    at: u64,
+    session: &str,
+    message: &str,
+    agent: &str,
+    model: &ModelRef,
+) {
     builder.push(
         at,
         "session.step.started",
@@ -1861,22 +1900,22 @@ fn step_started(builder: &mut Builder, at: u64, session: &str, message: &str, ag
     );
 }
 
-fn step_streamed(builder: &mut Builder, at: u64, session: &str, message: &str) {
+pub(crate) fn step_streamed(builder: &mut Builder, at: u64, session: &str, message: &str) {
     builder.push(at, "session.step.streamed", json!({"sessionID": session, "assistantMessageID": message}));
 }
 
-struct StepEnd<'a> {
-    finish: &'a str,
-    cost: f64,
-    tokens: Tokens,
-    files: &'a [&'a str],
+pub(crate) struct StepEnd<'a> {
+    pub(crate) finish: &'a str,
+    pub(crate) cost: f64,
+    pub(crate) tokens: Tokens,
+    pub(crate) files: &'a [&'a str],
 }
 
 fn end_spec<'a>(finish: &'a str, cost: f64, end_tokens: Tokens, files: &'a [&'static str]) -> StepEnd<'a> {
     StepEnd { finish, cost, tokens: end_tokens, files }
 }
 
-fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end: &StepEnd<'_>) {
+pub(crate) fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end: &StepEnd<'_>) {
     builder.push(
         at,
         "session.step.ended",
@@ -1892,11 +1931,11 @@ fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end:
     );
 }
 
-fn usage(builder: &mut Builder, at: u64, session: &str, cost: f64, usage_tokens: Tokens) {
+pub(crate) fn usage(builder: &mut Builder, at: u64, session: &str, cost: f64, usage_tokens: Tokens) {
     builder.push(at, "session.usage.updated", json!({"sessionID": session, "cost": cost, "tokens": usage_tokens}));
 }
 
-fn execution(builder: &mut Builder, at: u64, session: &str, kind: &str) {
+pub(crate) fn execution(builder: &mut Builder, at: u64, session: &str, kind: &str) {
     builder.push(at, kind, json!({"sessionID": session}));
 }
 

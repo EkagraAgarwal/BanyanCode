@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::events::Event;
@@ -179,6 +179,27 @@ impl Store {
         children
     }
 
+    /// A session and all its subagents, parents before children, siblings oldest first.
+    pub fn family(&self, id: &Id) -> Vec<Id> {
+        let mut children: FxHashMap<&str, Vec<&Session>> = FxHashMap::default();
+        for session in self.sessions.values() {
+            if let Some(parent) = session.info.parent.as_deref() {
+                children.entry(parent).or_default().push(session);
+            }
+        }
+        let mut family = vec![id.clone()];
+        let mut ix = 0;
+        while ix < family.len() {
+            if let Some(mut found) = children.remove(&*family[ix]) {
+                found.sort_by(|a, b| a.info.time.created.total_cmp(&b.info.time.created));
+                // Only `id` could come up twice: every other session is listed under one parent.
+                family.extend(found.into_iter().map(|child| child.info.id.clone()).filter(|child| child != id));
+            }
+            ix += 1;
+        }
+        family
+    }
+
     /// The session at the top of the tree `id` belongs to.
     pub fn root_of(&self, id: &str) -> Option<&Session> {
         let mut current = self.sessions.get(id)?;
@@ -241,8 +262,9 @@ impl Store {
 
     /// Marks exactly the listed sessions as running, after a (re)connect.
     pub fn set_active(&mut self, active: &[String]) {
+        let active: FxHashSet<&str> = active.iter().map(String::as_str).collect();
         for session in self.sessions.values_mut() {
-            let running = active.iter().any(|id| **id == *session.info.id);
+            let running = active.contains(&*session.info.id);
             if running && !session.run.is_live() {
                 session.run = RunState::Thinking;
             }
@@ -313,10 +335,13 @@ impl Store {
     pub fn prepend_messages(&mut self, session: &Id, mut messages: Vec<Message>, older: Option<String>) -> Change {
         let transcript = self.transcripts.entry(session.clone()).or_default();
         messages.retain(|message| !transcript.index.contains_key(&message.id));
+        for ix in transcript.index.values_mut() {
+            *ix += messages.len();
+        }
+        transcript.index.extend(messages.iter().enumerate().map(|(ix, message)| (message.id.clone(), ix)));
         messages.append(&mut transcript.messages);
         transcript.messages = messages;
         transcript.older = older;
-        transcript.reindex();
         Change::Transcript(session.clone())
     }
 
@@ -340,22 +365,25 @@ impl Store {
         let Some(kind) = event.kind.strip_prefix("session.") else {
             return self.apply_global(event);
         };
-        let Some(id) = event.str("sessionID").map(Id::from) else {
+        let Some(id) = event.str("sessionID") else {
             return Vec::new();
         };
-        if let Some(session) = self.sessions.get_mut(&id) {
-            session.last_activity = event.created;
-            if touches(kind) {
-                session.info.time.updated = event.created;
-            }
+        // Text arrives hundreds of times a second, so known ids are shared instead of copied.
+        let Some((_, known, session)) = self.sessions.get_full_mut(id) else {
+            return self.apply_session(kind, id.into(), event);
+        };
+        session.last_activity = event.created;
+        if touches(kind) {
+            session.info.time.updated = event.created;
         }
+        let id = known.clone();
         self.apply_session(kind, id, event)
     }
 
     fn apply_global(&mut self, event: &Event) -> Vec<Change> {
         match event.kind.as_str() {
             "permission.asked" => {
-                let Some(request) = decode::<PermissionRequest>((*event.data).clone()) else {
+                let Some(request) = read::<PermissionRequest>(Some(&event.data)) else {
                     return vec![Change::Permissions];
                 };
                 self.permissions.retain(|known| known.id != request.id);
@@ -368,7 +396,7 @@ impl Store {
                 vec![Change::Permissions]
             }
             "form.created" => {
-                let Some(form) = decode::<FormInfo>(event.payload("form")) else {
+                let Some(form) = read::<FormInfo>(event.data.get("form")) else {
                     return vec![Change::Forms];
                 };
                 self.forms.retain(|known| known.id != form.id);
@@ -451,7 +479,7 @@ impl Store {
                 vec![session()]
             }
             "metadata.updated" => {
-                let metadata = decode(event.payload("metadata")).unwrap_or_default();
+                let metadata = read(event.data.get("metadata")).unwrap_or_default();
                 self.update(&id, |known| known.info.metadata = metadata);
                 vec![session()]
             }
@@ -462,14 +490,14 @@ impl Store {
                 vec![session(), transcript()]
             }
             "model.selected" => {
-                let Some(model) = decode::<ModelRef>(event.payload("model")) else { return Vec::new() };
+                let Some(model) = read::<ModelRef>(event.data.get("model")) else { return Vec::new() };
                 self.update(&id, |known| known.info.model = Some(model.clone()));
                 self.append(&id, event, MessageBody::ModelSwitched { model });
                 vec![session(), transcript()]
             }
             "usage.updated" => {
                 let cost = event.f64("cost");
-                let tokens = decode::<Tokens>(event.payload("tokens"));
+                let tokens = read::<Tokens>(event.data.get("tokens"));
                 self.update(&id, |known| {
                     known.info.cost = cost.unwrap_or(known.info.cost);
                     known.info.tokens = tokens.unwrap_or(known.info.tokens);
@@ -512,10 +540,7 @@ impl Store {
                 };
                 let text = item.text().to_owned();
                 let body = match item.kind.as_str() {
-                    "user" => MessageBody::User {
-                        text,
-                        files: decode(item.payload.get("files").cloned().unwrap_or_default()).unwrap_or_default(),
-                    },
+                    "user" => MessageBody::User { text, files: read(item.payload.get("files")).unwrap_or_default() },
                     "synthetic" => MessageBody::Synthetic {
                         text,
                         description: item.payload.get("description").and_then(Value::as_str).map(str::to_owned),
@@ -557,7 +582,7 @@ impl Store {
                 self.append(
                     &id,
                     event,
-                    MessageBody::Idle { outcome: Some(outcome), error: decode(event.payload("error")) },
+                    MessageBody::Idle { outcome: Some(outcome), error: read(event.data.get("error")) },
                 );
                 vec![session(), transcript()]
             }
@@ -581,7 +606,7 @@ impl Store {
                 vec![transcript()]
             }
             "moved" => {
-                let Some(location) = decode(event.payload("location")) else { return Vec::new() };
+                let Some(location) = read(event.data.get("location")) else { return Vec::new() };
                 self.update(&id, |known| {
                     known.info.location = location;
                     if let Some(project) = event.str("projectID") {
@@ -605,7 +630,7 @@ impl Store {
                 vec![transcript()]
             }
             "revert.staged" => {
-                let revert = decode::<Revert>(event.payload("revert"));
+                let revert = read::<Revert>(event.data.get("revert"));
                 self.update(&id, |known| known.info.revert = revert);
                 vec![session(), transcript()]
             }
@@ -630,7 +655,7 @@ impl Store {
 
     /// Everything that happens inside one assistant message.
     fn apply_step(&mut self, kind: &str, id: Id, event: &Event) -> Vec<Change> {
-        let Some(message) = event.str("assistantMessageID").map(Id::from) else {
+        let Some(message) = event.str("assistantMessageID") else {
             return Vec::new();
         };
         let run = match kind {
@@ -653,12 +678,13 @@ impl Store {
         }
 
         if kind == "step.started" {
-            changes.push(self.start_step(id, message, event));
+            changes.push(self.start_step(id, message.into(), event));
             return changes;
         }
 
         let Some(transcript) = self.transcripts.get_mut(&id) else { return changes };
-        apply_part(transcript, kind, &message, event);
+        apply_part(transcript, kind, message, event);
+        let message = transcript.get(message).map_or_else(|| message.into(), |known| known.id.clone());
         changes.push(Change::Message { session: id, message });
         changes
     }
@@ -678,7 +704,7 @@ impl Store {
         // The server dates a step by when its request was sent, not by when the event was.
         let started = event.f64("started").unwrap_or(event.created);
         let agent = event.str("agent").unwrap_or_default().to_owned();
-        let model = decode(event.payload("model")).unwrap_or_default();
+        let model = read(event.data.get("model")).unwrap_or_default();
         let start = event.str("snapshot").map(str::to_owned);
         // A retried step reuses its message: keep what it already wrote.
         if let Some(known) = self.transcripts.get_mut(&id).and_then(|known| known.get_mut(&message))
@@ -707,10 +733,11 @@ impl Store {
     }
 
     fn apply_shell(&mut self, kind: &str, id: &Id, event: &Event) {
-        let shell = event.payload("shell");
-        let text = |key: &str| shell.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let shell = event.data.get("shell");
+        let field = |key: &str| shell.and_then(|shell| shell.get(key));
+        let text = |key: &str| field(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let shell_id = text("id");
-        let output = decode::<ShellOutput>(event.payload("output"));
+        let output = read::<ShellOutput>(event.data.get("output"));
         let Some(transcript) = self.transcripts.get_mut(id) else { return };
         let known = transcript.messages.iter_mut().rev().find_map(|message| match &mut message.body {
             MessageBody::Shell { shell, status, exit, output, .. } if *shell == shell_id => {
@@ -725,7 +752,7 @@ impl Store {
             }
             time.completed = Some(event.created);
             *status = text("status");
-            *exit = shell.get("exit").and_then(Value::as_f64);
+            *exit = field("exit").and_then(Value::as_f64);
             *slot = output;
             return;
         }
@@ -838,7 +865,7 @@ fn resting(outcome: Option<Outcome>) -> RunState {
 }
 
 fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Event) {
-    let tool = event.str("id").unwrap_or_default();
+    let tool = || event.str("id").unwrap_or_default();
     // A transcript fetched after the server published this start already holds its part.
     let started =
         kind.ends_with(".started") && transcript.assistant(message).is_some_and(|known| holds(known, kind, event));
@@ -857,9 +884,7 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             let reasoning = kind.starts_with("reasoning");
             let ordinal = event.f64("ordinal").unwrap_or_default() as usize;
             let Some(assistant) = transcript.assistant(message) else { return };
-            let Some(part) = assistant.content.iter_mut().filter(|part| writes(part, reasoning)).nth(ordinal) else {
-                return;
-            };
+            let Some(part) = written(&mut assistant.content, reasoning, ordinal) else { return };
             match part {
                 Part::Text { text } | Part::Reasoning { text, .. } if kind.ends_with("delta") => {
                     text.push_str(event.str("delta").unwrap_or_default());
@@ -878,14 +903,14 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             transcript,
             message,
             Part::Tool(ToolPart {
-                id: tool.to_owned(),
+                id: tool().to_owned(),
                 name: event.str("name").unwrap_or_default().to_owned(),
                 state: ToolState::Streaming { input: String::new() },
                 time: PartTime { created: event.created, ..Default::default() },
             }),
         ),
         "tool.input.delta" | "tool.input.ended" => {
-            if let Some(ToolPart { state: ToolState::Streaming { input }, .. }) = transcript.tool(message, tool) {
+            if let Some(ToolPart { state: ToolState::Streaming { input }, .. }) = transcript.tool(message, tool()) {
                 match event.str("delta") {
                     Some(delta) => input.push_str(delta),
                     None => *input = event.str("text").unwrap_or_default().to_owned(),
@@ -893,28 +918,34 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             }
         }
         "tool.called" => {
-            if let Some(part) = transcript.tool(message, tool) {
+            if let Some(part) = transcript.tool(message, tool()) {
                 part.time.ran = Some(event.created);
                 let metadata = Value::Object(Default::default());
                 part.state = ToolState::Running { input: event.payload("input"), metadata };
             }
         }
         "tool.progress" => {
-            if let Some(ToolPart { state: ToolState::Running { metadata, .. }, .. }) = transcript.tool(message, tool) {
+            if let Some(ToolPart { state: ToolState::Running { metadata, .. }, .. }) = transcript.tool(message, tool())
+            {
                 *metadata = event.payload("metadata");
             }
         }
         "tool.success" | "tool.failed" => {
-            let Some(part) = transcript.tool(message, tool) else { return };
+            let Some(part) = transcript.tool(message, tool()) else { return };
             // A call that failed while its input was still streaming has none.
-            let input = part.state.input().cloned().unwrap_or_else(|| Value::Object(Default::default()));
-            let content = decode(event.payload("content")).unwrap_or_default();
+            let input = match &mut part.state {
+                ToolState::Streaming { .. } => Value::Object(Default::default()),
+                ToolState::Running { input, .. }
+                | ToolState::Completed { input, .. }
+                | ToolState::Error { input, .. } => input.take(),
+            };
+            let content = read(event.data.get("content")).unwrap_or_default();
             let metadata = event.payload("metadata");
             part.time.completed = Some(event.created);
             part.state = if kind == "tool.success" {
                 ToolState::Completed { input, content, metadata }
             } else {
-                ToolState::Error { input, error: decode(event.payload("error")).unwrap_or_default(), content, metadata }
+                ToolState::Error { input, error: read(event.data.get("error")).unwrap_or_default(), content, metadata }
             };
         }
         "step.streamed" => {
@@ -927,7 +958,7 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
                 assistant.retry = Some(Retry {
                     attempt: event.f64("attempt").unwrap_or_default() as u32,
                     at: event.f64("at").unwrap_or_default(),
-                    error: decode(event.payload("error")).unwrap_or_default(),
+                    error: read(event.data.get("error")).unwrap_or_default(),
                 });
             }
         }
@@ -939,16 +970,16 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             assistant.retry = None;
             let failed = kind == "step.failed";
             assistant.finish = event.str("finish").or(failed.then_some("error")).map(str::to_owned);
-            assistant.error = decode(event.payload("error"));
+            assistant.error = read(event.data.get("error"));
             // A failed step may not have been billed.
             let cost = event.f64("cost");
-            let tokens = decode(event.payload("tokens"));
+            let tokens = read(event.data.get("tokens"));
             if !failed || (cost.is_some() && tokens.is_some()) {
                 assistant.cost = cost;
                 assistant.tokens = tokens;
             }
             let end = event.str("snapshot").map(str::to_owned);
-            let files: Option<Vec<String>> = decode(event.payload("files"));
+            let files: Option<Vec<String>> = read(event.data.get("files"));
             if end.is_some() || files.is_some() {
                 let snapshot = assistant.snapshot.get_or_insert_default();
                 snapshot.end = end;
@@ -980,6 +1011,18 @@ fn holds(assistant: &Assistant, kind: &str, event: &Event) -> bool {
     event.f64("ordinal").is_some_and(|ordinal| (ordinal as usize) < parts)
 }
 
+/// The text or reasoning part an event's `ordinal` names. Each kind is counted on its own.
+fn written(parts: &mut [Part], reasoning: bool, mut ordinal: usize) -> Option<&mut Part> {
+    for part in parts {
+        let same = if reasoning { matches!(part, Part::Reasoning { .. }) } else { matches!(part, Part::Text { .. }) };
+        if same && ordinal == 0 {
+            return Some(part);
+        }
+        ordinal -= usize::from(same);
+    }
+    None
+}
+
 fn push_part(transcript: &mut Transcript, message: &str, part: Part) {
     if let Some(assistant) = transcript.assistant(message) {
         assistant.content.push(part);
@@ -990,12 +1033,19 @@ fn created(event: &Event) -> MessageTime {
     MessageTime { created: event.created, ..Default::default() }
 }
 
+/// Decodes one payload of an event without copying it first, treating a missing or unexpected shape as absent.
+fn read<'a, T: Deserialize<'a>>(value: Option<&'a Value>) -> Option<T> {
+    T::deserialize(value.filter(|value| !value.is_null())?).inspect_err(skipped).ok()
+}
+
+fn skipped(error: &serde_json::Error) {
+    tracing::debug!(%error, "skipped a payload with an unexpected shape");
+}
+
 /// Decodes one payload, treating a missing or unexpected shape as absent.
 pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Option<T> {
     if value.is_null() {
         return None;
     }
-    serde_json::from_value(value)
-        .inspect_err(|error| tracing::debug!(%error, "skipped a payload with an unexpected shape"))
-        .ok()
+    serde_json::from_value(value).inspect_err(skipped).ok()
 }
