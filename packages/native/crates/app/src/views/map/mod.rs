@@ -16,7 +16,7 @@ use banyan_client::{
     Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
 };
 use banyan_scene::Camera;
-use banyan_scene::graph::{Detail, Edge, EdgeInput, FileInput, Graph};
+use banyan_scene::graph::{Cluster, Detail, Edge, EdgeInput, FileInput, Graph};
 use banyan_scene::math::{Rng, V2, V3, v2, v3};
 use gpui_kit::Focusable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -422,7 +422,8 @@ impl CodeMap {
             return;
         }
         let size = view.viewport;
-        let corners = [v2(0.0, 0.0), v2(size.x, 0.0), v2(0.0, size.y), size].map(|corner| view.ground(corner));
+        let corners = [v2(0.0, 0.0), v2(size.x, 0.0), v2(0.0, size.y), size];
+        let corners = corners.map(|corner| view.ground(corner));
         let low = corners.iter().fold(v2(f32::MAX, f32::MAX), |low, at| v2(low.x.min(at.x), low.y.min(at.z)));
         let high = corners.iter().fold(v2(f32::MIN, f32::MIN), |high, at| v2(high.x.max(at.x), high.y.max(at.z)));
         let budget = (size.x * size.y / 500.0).clamp(400.0, 3000.0) as usize;
@@ -438,18 +439,10 @@ impl CodeMap {
             let at = graph.nodes[ix as usize].at;
             v2(at.x, at.y)
         };
-        let far_first = |a: V2, b: V2| {
-            let depth = |at: V2| self.camera.depth(v3(at.x, 0.0, at.y));
-            depth(b).total_cmp(&depth(a))
-        };
 
         // Folder plates. Zoomed right out they carry the whole picture, so they get stronger colours.
         let far_out = self.detail.nodes.is_empty();
-        let mut plates: Vec<_> = graph.clusters.iter().collect();
-        plates.sort_by(|a, b| {
-            a.depth.cmp(&b.depth).then(far_first(v2(a.center.x, a.center.y), v2(b.center.x, b.center.y)))
-        });
-        for cluster in plates {
+        for cluster in plates(&graph, &self.camera) {
             let middle = v2(cluster.center.x, cluster.center.y);
             let radius = cluster.radius * zoom;
             let at = city.at(middle, 0.0);
@@ -472,7 +465,8 @@ impl CodeMap {
         let mut drawn: Vec<u32> = self.detail.nodes.clone();
         let mut known: HashSet<u32> = drawn.iter().copied().collect();
         drawn.extend(named.chain(recent.keys().copied()).filter(|ix| known.insert(*ix)));
-        drawn.sort_by(|a, b| far_first(ground(*a), ground(*b)));
+        let away = |ix: u32| self.camera.depth(v3(ground(ix).x, 0.0, ground(ix).y));
+        drawn.sort_by(|a, b| away(*b).total_cmp(&away(*a)));
 
         let reached =
             |ix: u32| Some(ix) == self.selected || self.sel_dist.contains_key(&ix) || self.break_dist.contains_key(&ix);
@@ -1439,6 +1433,14 @@ fn blast_counts(graph: &Graph, seeds: &[u32], hops: u8) -> ([usize; 4], HashMap<
     (counts, dist)
 }
 
+/// The folder plates, far to near. They never overlap on the ground, but the rim of one hangs down behind the next.
+fn plates<'a>(graph: &'a Graph, camera: &Camera) -> Vec<&'a Cluster> {
+    let away = |cluster: &Cluster| camera.depth(v3(cluster.center.x, 0.0, cluster.center.y));
+    let mut plates: Vec<_> = graph.clusters.iter().collect();
+    plates.sort_by(|a, b| away(b).total_cmp(&away(a)));
+    plates
+}
+
 /// The file under a point: the nearest block it is on, else the closest one within a few pixels.
 fn pick(blocks: &[Block], at: V2) -> Option<u32> {
     let on = |block: &&Block| block.faces.iter().any(|face| city::inside(face, at));
@@ -1552,6 +1554,42 @@ mod tests {
                 let shown = painted.iter().rev().find(|(_, face)| city::inside(face, at)).map(|(ix, _)| *ix);
                 if shown.is_some() {
                     assert_eq!(pick(&blocks, at), shown, "at {at:?}, turned {yaw}, tilted {pitch}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_plate_covers_a_nearer_one() {
+        let seed = banyan_client::demo::seed(0.0);
+        let inputs = inputs_from("", seed.files, seed.nodes, seed.edges);
+        let graph = Graph::layout(inputs.files, inputs.edges, 2);
+        for turn in 0..12 {
+            let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 60.0);
+            camera.yaw.snap(turn as f32 * 0.55);
+            camera.pitch.snap(0.35);
+            let mut city = City::new(&camera);
+            let mut painted = Vec::new();
+            for cluster in plates(&graph, &camera) {
+                let from = city.shapes.len();
+                city.plate(
+                    v2(cluster.center.x, cluster.center.y),
+                    cluster.radius,
+                    cluster.radius * 0.08,
+                    gpui_kit::white(),
+                );
+                painted.resize(painted.len() + city.shapes.len() - from, &cluster.path);
+            }
+            for cluster in &graph.clusters {
+                for step in 0..64 {
+                    let (sin, cos) = (step as f32 * 0.0982).sin_cos();
+                    let edge = v2(cos, sin) * (cluster.radius * 0.95);
+                    let at = city.at(v2(cluster.center.x, cluster.center.y) + edge, 0.0);
+                    let top = city.shapes.iter().zip(&painted).rev().find(|(shape, _)| match shape {
+                        Shape::Face(corners, _) => city::inside(corners, at),
+                        Shape::Line(..) => false,
+                    });
+                    assert_eq!(top.map(|(_, path)| *path), Some(&cluster.path), "turned {turn}");
                 }
             }
         }
