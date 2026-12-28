@@ -94,6 +94,12 @@ impl Shell {
                     window.push_notification(Notification::warning(text), cx);
                 }
             }),
+            // Shortcuts start at the focused element, so hiding a panel that had the focus must not lose it.
+            cx.on_focus_lost(window, |shell, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    shell.focus.focus(window, cx);
+                }
+            }),
         ];
         // Clicking a notification brings the window back with that session open.
         let (weak, handle) = (state.downgrade(), window.window_handle());
