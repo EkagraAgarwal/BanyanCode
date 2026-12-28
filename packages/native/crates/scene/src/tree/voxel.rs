@@ -92,10 +92,18 @@ struct Tip {
     radius: f32,
 }
 
-/// What the grid was built from: each limb's id, birth and when its aerial root grew, and every tool call.
+/// The grid before any tool call: wood and foliage, which a new call leaves as they are.
+#[derive(Default)]
+struct Bare {
+    all: Vec<Cube>,
+    index: Vec<i32>,
+    tips: Vec<Vec<Tip>>,
+}
+
+/// What the grid was built from: each limb's id, parent, birth and when its aerial root grew, and every tool call.
 #[derive(Default, PartialEq)]
 struct Source {
-    limbs: Vec<(String, f32, Option<f32>)>,
+    limbs: Vec<(String, Option<usize>, f32, Option<f32>)>,
     calls: Vec<Leaf>,
 }
 
@@ -144,6 +152,7 @@ pub struct Voxels {
     facets_buf: Vec<Facet>,
     sizes: Vec<f32>,
     built: Source,
+    bare: Bare,
     order: (i8, i8, i8),
     rebuild_at: Option<f32>,
     ripple_span: f32,
@@ -159,6 +168,7 @@ impl Default for Voxels {
             facets_buf: Vec::new(),
             sizes: Vec::new(),
             built: Source::default(),
+            bare: Bare::default(),
             order: (0, 0, 0),
             rebuild_at: None,
             ripple_span: 0.0,
@@ -180,14 +190,14 @@ impl Voxels {
     }
 
     fn matches(&self, tree: &Tree) -> bool {
-        self.built.calls == tree.leaves
-            && self.built.limbs.len() == tree.limbs.len()
-            && self
-                .built
-                .limbs
-                .iter()
-                .zip(&tree.limbs)
-                .all(|((id, born, propped), limb)| *id == limb.id && *born == limb.born && *propped == limb.propped())
+        self.built.calls == tree.leaves && self.same_limbs(tree)
+    }
+
+    fn same_limbs(&self, tree: &Tree) -> bool {
+        self.built.limbs.len() == tree.limbs.len()
+            && self.built.limbs.iter().zip(&tree.limbs).all(|((id, parent, born, propped), limb)| {
+                *id == limb.id && *parent == limb.parent && *born == limb.born && *propped == limb.propped()
+            })
     }
 }
 
@@ -196,14 +206,8 @@ impl Voxels {
         // New cubes come out unsorted; forget the last painter signs so the
         // next facets() call sorts them even at the same angles.
         self.order = (0, 0, 0);
-        self.all.clear();
         self.cubes.clear();
         self.ripple_span = 0.0;
-        if self.index.len() != GRID {
-            self.index.resize(GRID, -1);
-        } else {
-            self.index.fill(-1);
-        }
         if tree.limbs.is_empty() {
             self.built = source(tree);
             return;
@@ -213,13 +217,28 @@ impl Voxels {
             // caller restarts it with rebuild() (e.g. toggling the style on).
             self.rebuild_at = Some(clean(tree.opened, 0.0));
         }
+        if !self.same_limbs(tree) {
+            self.grow_bare(tree);
+        }
+        let bare = std::mem::take(&mut self.bare);
+        self.all.clone_from(&bare.all);
+        self.index.clone_from(&bare.index);
+        self.calls(tree, &bare.tips);
+        self.island(tree);
+        self.repair_calls(tree, &bare.tips);
+        self.bare = bare;
+        self.finish(tree);
+    }
+
+    fn grow_bare(&mut self, tree: &Tree) {
+        self.all.clear();
+        self.index.clear();
+        self.index.resize(GRID, -1);
         self.wood(tree);
         self.roots(tree);
-        let tips = self.clumps(tree);
-        self.calls(tree, &tips);
-        self.island(tree);
-        self.repair_calls(tree, &tips);
-        self.finish(tree);
+        self.bare.tips = self.clumps(tree);
+        self.bare.all.clone_from(&self.all);
+        self.bare.index.clone_from(&self.index);
     }
 
     fn finish(&mut self, tree: &Tree) {
@@ -721,7 +740,7 @@ pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f3
 }
 
 fn source(tree: &Tree) -> Source {
-    let limb = |limb: &Limb| (limb.id.clone(), limb.born, limb.propped());
+    let limb = |limb: &Limb| (limb.id.clone(), limb.parent, limb.born, limb.propped());
     Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
 }
 
