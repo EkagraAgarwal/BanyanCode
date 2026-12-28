@@ -5,6 +5,7 @@ mod alerts;
 mod paint;
 mod settings;
 mod shell;
+mod start;
 mod state;
 mod theme;
 mod views;
@@ -15,8 +16,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
 
 use crate::settings::Settings;
-use crate::shell::Shell;
-use crate::state::{AppState, Source};
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -27,7 +26,6 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let demo = arguments.iter().any(|argument| argument == "--demo");
     let directory = arguments
         .iter()
         .find(|argument| !argument.starts_with("--"))
@@ -39,19 +37,19 @@ fn main() {
         cx.set_app_identity("BanyanCode.Native", "BanyanCode Native");
         Settings::load(cx);
         shell::bind_keys(cx);
+        start::bind_keys(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
             window_min_size: Some(size(px(760.), px(520.))),
             app_id: Some("banyancode-desktop".into()),
             ..TitleBar::window_options()
         };
-        let source = if demo { Source::Demo } else { Source::Service { directory } };
+        let source = start::source(&arguments, directory);
         gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("BanyanCode");
             theme::install(window, cx);
             window.observe_window_appearance(theme::install).detach();
-            let state = cx.new(|cx| AppState::new(source, cx));
-            cx.new(|cx| Shell::new(state, window, cx))
+            cx.new(|cx| start::host::Host::new(source, window, cx))
         })
         .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| {

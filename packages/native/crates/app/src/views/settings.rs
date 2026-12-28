@@ -580,6 +580,7 @@ impl SettingsView {
                 p,
                 |s, on| s.show_sessions = on,
             ))
+            .child(crate::start::switches(p, cx))
     }
 
     fn shortcuts_page(&self, p: Palette, window: &Window) -> Div {

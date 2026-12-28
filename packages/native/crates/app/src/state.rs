@@ -16,7 +16,17 @@ const SUBAGENTS: usize = 24;
 
 pub enum Source {
     Demo,
-    Service { directory: Option<String> },
+    /// One of `demo::scenarios`. With `hold`, nothing plays until someone applies its beats.
+    Scenario {
+        id: String,
+        hold: bool,
+    },
+    Service {
+        directory: Option<String>,
+    },
+    /// A server at a known address, such as a scripted one.
+    #[allow(dead_code)]
+    Endpoint(banyan_client::Endpoint),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +91,9 @@ pub struct AppState {
     /// The project folder new sessions and tools run in.
     pub directory: String,
     pub demo: Option<Arc<demo::Seed>>,
+    pub scenario: Option<&'static demo::scenarios::Scenario>,
+    /// Set when the app was told which server to use, so it does not look for one.
+    endpoint: Option<banyan_client::Endpoint>,
     /// Picked in the composer for the next new session. None leaves the server's default.
     pub new_agent: Option<String>,
     pub new_model: Option<ModelRef>,
@@ -107,13 +120,29 @@ impl AppState {
             playhead: None,
             directory: std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default(),
             demo: None,
+            scenario: None,
+            endpoint: None,
             new_agent: None,
             new_model: None,
             loading: HashSet::new(),
             _link: None,
         };
         match source {
-            Source::Demo => state.start_demo(cx),
+            Source::Demo => state.start_demo(demo::scenarios::find("passkey"), false, cx),
+            Source::Scenario { id, hold } => {
+                let scenario = demo::scenarios::find(&id);
+                state.start_demo(scenario, hold, cx);
+                if scenario.is_none() {
+                    let known: Vec<_> = demo::scenarios::all().map(|scenario| scenario.id).collect();
+                    let text = format!("There is no demo called {id}. Choose one of these: {}.", known.join(", "));
+                    // The window listens only once it is built.
+                    cx.spawn(async move |this, cx| this.update(cx, |state, cx| state.notice(text, cx)).ok()).detach();
+                }
+            }
+            Source::Endpoint(endpoint) => {
+                state.endpoint = Some(endpoint);
+                state.connect(cx);
+            }
             Source::Service { directory } => {
                 if let Some(directory) = directory {
                     state.directory = directory;
@@ -262,7 +291,7 @@ impl AppState {
         self.seek(None, cx);
         if self.demo.is_some() {
             if let Some(id) = self.shown().cloned() {
-                self.play(demo::reply(&id, &prompt.text, now()), cx);
+                self.play(self.demo_reply(&id, &prompt.text), cx);
             }
             return;
         }
@@ -308,7 +337,7 @@ impl AppState {
     pub fn steer(&mut self, id: &Id, text: String, cx: &mut Context<Self>) {
         let prompt = Prompt { text, delivery: Some(Delivery::Steer), ..Default::default() };
         if self.demo.is_some() {
-            return self.play(demo::reply(id, &prompt.text, now()), cx);
+            return self.play(self.demo_reply(id, &prompt.text), cx);
         }
         self.call("steer the agent", cx, |api| api.prompt(id, prompt));
     }
@@ -408,9 +437,14 @@ impl AppState {
         .detach();
     }
 
-    fn start_demo(&mut self, cx: &mut Context<Self>) {
+    fn demo_reply(&self, id: &Id, text: &str) -> Vec<demo::Beat> {
+        self.scenario.map_or(demo::reply as fn(&Id, &str, Millis) -> _, |scenario| scenario.reply)(id, text, now())
+    }
+
+    fn start_demo(&mut self, scenario: Option<&'static demo::scenarios::Scenario>, hold: bool, cx: &mut Context<Self>) {
         let at = now();
-        let seed = demo::seed(at);
+        self.scenario = scenario.or_else(|| demo::scenarios::find("passkey"));
+        let seed = self.scenario.map_or_else(|| demo::seed(at), |scenario| (scenario.seed)(at));
         self.store.set_sessions(seed.sessions.clone());
         for (id, messages) in &seed.messages {
             self.store.set_messages(id, messages.clone(), None);
@@ -425,7 +459,9 @@ impl AppState {
         let active = seed.active.clone();
         self.demo = Some(Arc::new(seed));
         self.open(active, cx);
-        self.play(demo::script(at), cx);
+        if !hold && let Some(scenario) = self.scenario {
+            self.play((scenario.script)(at), cx);
+        }
     }
 
     /// Fetches everything that is not tied to one open session.
@@ -547,10 +583,16 @@ async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
             }
         }
     });
-    let found = discovery::ensure(move |step| {
-        let _ = progress.try_send(step.to_owned());
-    })
-    .await
+    let known = this.read_with(cx, |state, _| state.endpoint.clone()).ok().flatten();
+    let found = match known {
+        Some(endpoint) => Ok(endpoint),
+        None => {
+            discovery::ensure(move |step| {
+                let _ = progress.try_send(step.to_owned());
+            })
+            .await
+        }
+    }
     .and_then(Api::new);
     let api = match found {
         Ok(api) => api,

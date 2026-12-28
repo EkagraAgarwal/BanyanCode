@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use crate::events::Event;
 use crate::model::*;
 
+pub mod scenarios;
+
 pub struct Seed {
     pub sessions: Vec<SessionInfo>,
     /// Oldest first within each session.
