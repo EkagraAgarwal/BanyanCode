@@ -1,0 +1,340 @@
+autumn dark: code attribute on a new word
+autumn dark: code boolean on a new word
+autumn dark: code comment on a new word
+autumn dark: code comment.doc on a new word
+autumn dark: code constant on a new word
+autumn dark: code constructor on a new word
+autumn dark: code keyword on a new word
+autumn dark: code link_text on a new word
+autumn dark: code link_uri on a new word
+autumn dark: code number on a new word
+autumn dark: code tag on a new word
+autumn dark: code title on a new word
+autumn dark: code type on a new word
+autumn dark: input border on bg
+autumn dark: input border on lifted
+autumn dark: input border on raised
+autumn dark: moss on bg
+autumn dark: moss on lifted
+autumn dark: moss on raised
+autumn light: button text on hovered main button on bg
+autumn light: button text on hovered main button on lifted
+autumn light: button text on hovered main button on raised
+autumn light: button text on pressed main button on bg
+autumn light: button text on pressed main button on lifted
+autumn light: button text on pressed main button on raised
+autumn light: code attribute on a gone word
+autumn light: code boolean on a gone word
+autumn light: code comment on a gone word
+autumn light: code comment.doc on a gone word
+autumn light: code constant on a gone word
+autumn light: code constructor on a gone word
+autumn light: code keyword on a gone word
+autumn light: code link_uri on a gone word
+autumn light: code number on a gone word
+autumn light: code string on a gone word
+autumn light: code string.escape on a gone word
+autumn light: code string.regex on a gone word
+autumn light: code string.special on a gone word
+autumn light: code tag on a gone word
+autumn light: code text.code.span on a gone word
+autumn light: code text.literal on a gone word
+autumn light: code title on a gone word
+autumn light: code type on a gone word
+autumn light: input border on bg
+autumn light: input border on lifted
+autumn light: input border on raised
+autumn light: line number on a gone line
+autumn light: line number on a new line
+autumn light: moss on bg
+autumn light: moss on lifted
+autumn light: moss on raised
+banyan dark: code attribute on a new word
+banyan dark: code boolean on a new word
+banyan dark: code comment on a new word
+banyan dark: code comment.doc on a new word
+banyan dark: code constant on a new word
+banyan dark: code constructor on a new word
+banyan dark: code function on a new word
+banyan dark: code keyword on a new word
+banyan dark: code link_text on a new word
+banyan dark: code link_uri on a new word
+banyan dark: code number on a new word
+banyan dark: code property on a new word
+banyan dark: code string.escape on a new word
+banyan dark: code string.regex on a new word
+banyan dark: code tag on a new word
+banyan dark: code title on a new word
+banyan dark: code type on a new word
+banyan dark: input border on bg
+banyan dark: input border on lifted
+banyan dark: input border on raised
+banyan dark: moss on bg
+banyan dark: moss on lifted
+banyan dark: moss on raised
+banyan light: accent on lifted
+banyan light: button text on hovered main button on bg
+banyan light: button text on hovered main button on lifted
+banyan light: button text on hovered main button on raised
+banyan light: button text on pressed main button on bg
+banyan light: button text on pressed main button on lifted
+banyan light: button text on pressed main button on raised
+banyan light: code attribute on a gone word
+banyan light: code boolean on a gone word
+banyan light: code comment on a gone word
+banyan light: code comment.doc on a gone word
+banyan light: code constant on a gone word
+banyan light: code constructor on a gone word
+banyan light: code keyword on a gone word
+banyan light: code link_uri on a gone word
+banyan light: code number on a gone word
+banyan light: code string on a gone word
+banyan light: code string.escape on a gone word
+banyan light: code string.regex on a gone word
+banyan light: code string.special on a gone word
+banyan light: code tag on a gone word
+banyan light: code text.code.span on a gone word
+banyan light: code text.literal on a gone word
+banyan light: code title on a gone word
+banyan light: code type on a gone word
+banyan light: faint on lifted
+banyan light: input border on bg
+banyan light: input border on lifted
+banyan light: input border on raised
+banyan light: leaf on lifted
+banyan light: lime on lifted
+banyan light: lime on raised
+banyan light: line number on a gone line
+banyan light: line number on a new line
+banyan light: moss on bg
+banyan light: moss on lifted
+banyan light: moss on raised
+blossom dark: code attribute on a new word
+blossom dark: code boolean on a new word
+blossom dark: code comment on a new word
+blossom dark: code comment.doc on a new word
+blossom dark: code constant on a new word
+blossom dark: code constructor on a new word
+blossom dark: code keyword on a new word
+blossom dark: code link_text on a new word
+blossom dark: code link_uri on a new word
+blossom dark: code number on a new word
+blossom dark: code tag on a new word
+blossom dark: code title on a new word
+blossom dark: code type on a new word
+blossom dark: input border on bg
+blossom dark: input border on lifted
+blossom dark: input border on raised
+blossom dark: moss on bg
+blossom dark: moss on lifted
+blossom dark: moss on raised
+blossom light: button text on pressed main button on bg
+blossom light: button text on pressed main button on lifted
+blossom light: button text on pressed main button on raised
+blossom light: code attribute on a gone word
+blossom light: code boolean on a gone word
+blossom light: code comment on a gone word
+blossom light: code comment.doc on a gone word
+blossom light: code constant on a gone word
+blossom light: code constructor on a gone word
+blossom light: code keyword on a gone word
+blossom light: code link_uri on a gone word
+blossom light: code number on a gone word
+blossom light: code string on a gone word
+blossom light: code string.escape on a gone word
+blossom light: code string.regex on a gone word
+blossom light: code string.special on a gone word
+blossom light: code tag on a gone word
+blossom light: code text.code.span on a gone word
+blossom light: code text.literal on a gone word
+blossom light: code title on a gone word
+blossom light: code type on a gone word
+blossom light: input border on bg
+blossom light: input border on lifted
+blossom light: input border on raised
+blossom light: moss on lifted
+blossom light: moss on raised
+contrast dark: code attribute on a new word
+contrast dark: code boolean on a new word
+contrast dark: code comment on a new word
+contrast dark: code comment.doc on a new word
+contrast dark: code constant on a new word
+contrast dark: code constructor on a new word
+contrast dark: code embedded on a new word
+contrast dark: code function on a new word
+contrast dark: code keyword on a new word
+contrast dark: code link_text on a new word
+contrast dark: code link_uri on a new word
+contrast dark: code number on a new word
+contrast dark: code property on a new word
+contrast dark: code string.escape on a new word
+contrast dark: code string.regex on a new word
+contrast dark: code tag on a new word
+contrast dark: code title on a new word
+contrast dark: code type on a new word
+contrast dark: input border on bg
+contrast dark: input border on lifted
+contrast dark: input border on raised
+contrast light: code attribute on a gone word
+contrast light: code boolean on a gone word
+contrast light: code comment on a gone word
+contrast light: code comment.doc on a gone word
+contrast light: code constant on a gone word
+contrast light: code constructor on a gone word
+contrast light: code keyword on a gone word
+contrast light: code link_uri on a gone word
+contrast light: code number on a gone word
+contrast light: code string on a gone word
+contrast light: code string.escape on a gone word
+contrast light: code string.regex on a gone word
+contrast light: code string.special on a gone word
+contrast light: code tag on a gone word
+contrast light: code text.code.span on a gone word
+contrast light: code text.literal on a gone word
+contrast light: code title on a gone word
+contrast light: code type on a gone word
+contrast light: input border on bg
+contrast light: input border on lifted
+contrast light: input border on raised
+dusk dark: code attribute on a gone word
+dusk dark: code boolean on a gone word
+dusk dark: code comment on a gone word
+dusk dark: code comment.doc on a gone word
+dusk dark: code constant on a gone word
+dusk dark: code constructor on a gone word
+dusk dark: code keyword on a gone word
+dusk dark: code link_text on a gone word
+dusk dark: code link_uri on a gone word
+dusk dark: code number on a gone word
+dusk dark: code tag on a gone word
+dusk dark: code title on a gone word
+dusk dark: code type on a gone word
+dusk dark: input border on bg
+dusk dark: input border on lifted
+dusk dark: input border on raised
+dusk dark: moss on bg
+dusk dark: moss on lifted
+dusk dark: moss on raised
+dusk light: button text on pressed main button on bg
+dusk light: button text on pressed main button on lifted
+dusk light: button text on pressed main button on raised
+dusk light: code attribute on a new word
+dusk light: code boolean on a new word
+dusk light: code comment on a new word
+dusk light: code comment.doc on a new word
+dusk light: code constant on a new word
+dusk light: code constructor on a new word
+dusk light: code keyword on a new word
+dusk light: code link_uri on a new word
+dusk light: code number on a new word
+dusk light: code string on a new word
+dusk light: code string.escape on a new word
+dusk light: code string.regex on a new word
+dusk light: code string.special on a new word
+dusk light: code tag on a new word
+dusk light: code text.code.span on a new word
+dusk light: code text.literal on a new word
+dusk light: code title on a new word
+dusk light: code type on a new word
+dusk light: input border on bg
+dusk light: input border on lifted
+dusk light: input border on raised
+dusk light: line number on a new line
+dusk light: moss on lifted
+neutral dark: code attribute on a new word
+neutral dark: code boolean on a new word
+neutral dark: code comment on a new word
+neutral dark: code comment.doc on a new word
+neutral dark: code constant on a new word
+neutral dark: code constructor on a new word
+neutral dark: code function on a new word
+neutral dark: code keyword on a new word
+neutral dark: code link_text on a new word
+neutral dark: code link_uri on a new word
+neutral dark: code number on a new word
+neutral dark: code property on a new word
+neutral dark: code string.escape on a new word
+neutral dark: code string.regex on a new word
+neutral dark: code tag on a new word
+neutral dark: code title on a new word
+neutral dark: code type on a new word
+neutral dark: input border on bg
+neutral dark: input border on lifted
+neutral dark: input border on raised
+neutral dark: moss on bg
+neutral dark: moss on lifted
+neutral dark: moss on raised
+neutral light: code attribute on a gone word
+neutral light: code boolean on a gone word
+neutral light: code comment on a gone word
+neutral light: code comment.doc on a gone word
+neutral light: code constant on a gone word
+neutral light: code constructor on a gone word
+neutral light: code keyword on a gone word
+neutral light: code link_uri on a gone word
+neutral light: code number on a gone word
+neutral light: code string on a gone word
+neutral light: code string.escape on a gone word
+neutral light: code string.regex on a gone word
+neutral light: code string.special on a gone word
+neutral light: code tag on a gone word
+neutral light: code text.code.span on a gone word
+neutral light: code text.literal on a gone word
+neutral light: code title on a gone word
+neutral light: code type on a gone word
+neutral light: input border on bg
+neutral light: input border on lifted
+neutral light: input border on raised
+neutral light: moss on bg
+neutral light: moss on lifted
+neutral light: moss on raised
+tide dark: code attribute on a new word
+tide dark: code boolean on a new word
+tide dark: code comment on a new word
+tide dark: code comment.doc on a new word
+tide dark: code constant on a new word
+tide dark: code constructor on a new word
+tide dark: code keyword on a new word
+tide dark: code link_text on a new word
+tide dark: code link_uri on a new word
+tide dark: code number on a new word
+tide dark: code tag on a new word
+tide dark: code title on a new word
+tide dark: code type on a new word
+tide dark: input border on bg
+tide dark: input border on lifted
+tide dark: input border on raised
+tide dark: moss on bg
+tide dark: moss on lifted
+tide dark: moss on raised
+tide light: button text on hovered main button on bg
+tide light: button text on hovered main button on lifted
+tide light: button text on hovered main button on raised
+tide light: button text on pressed main button on bg
+tide light: button text on pressed main button on lifted
+tide light: button text on pressed main button on raised
+tide light: code attribute on a gone word
+tide light: code boolean on a gone word
+tide light: code comment on a gone word
+tide light: code comment.doc on a gone word
+tide light: code constant on a gone word
+tide light: code constructor on a gone word
+tide light: code keyword on a gone word
+tide light: code link_uri on a gone word
+tide light: code number on a gone word
+tide light: code string on a gone word
+tide light: code string.escape on a gone word
+tide light: code string.regex on a gone word
+tide light: code string.special on a gone word
+tide light: code tag on a gone word
+tide light: code text.code.span on a gone word
+tide light: code text.literal on a gone word
+tide light: code title on a gone word
+tide light: code type on a gone word
+tide light: input border on bg
+tide light: input border on lifted
+tide light: input border on raised
+tide light: line number on a gone line
+tide light: moss on bg
+tide light: moss on lifted
+tide light: moss on raised

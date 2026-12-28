@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alerts;
+#[cfg(test)]
+mod contrast;
 mod paint;
 mod settings;
 mod shell;
