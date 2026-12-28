@@ -40,8 +40,6 @@ pub(super) struct Leaf {
     pub offset: V3,
     pub role: Role,
     pub born: f32,
-    pub failed: bool,
-    pub live: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -103,6 +101,11 @@ impl Tree {
 impl Limb {
     pub fn at(&self, t: f32) -> V3 {
         bezier(self.curve[0], self.curve[1], self.curve[2], self.curve[3], t)
+    }
+
+    /// When its aerial root started down, if it has one.
+    pub fn propped(&self) -> Option<f32> {
+        self.ended.filter(|_| self.depth == 1 && self.state == Growth::Done)
     }
 
     /// Half thickness at `t`, thick where it joins and thin at the tip.
@@ -246,7 +249,5 @@ fn place(limb: &Limb, input: &LeafInput) -> Leaf {
         offset: direction * reach * rng.unit().sqrt(),
         role: if input.failed { Role::Error } else { input.role },
         born: input.born,
-        failed: input.failed,
-        live: input.live,
     }
 }

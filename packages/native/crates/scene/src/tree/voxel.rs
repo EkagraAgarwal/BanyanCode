@@ -92,10 +92,10 @@ struct Tip {
     radius: f32,
 }
 
-/// What the grid was built from: each limb's id, birth, end and state, and every tool call.
+/// What the grid was built from: each limb's id, birth and when its aerial root grew, and every tool call.
 #[derive(Default, PartialEq)]
 struct Source {
-    limbs: Vec<(String, f32, Option<f32>, Growth)>,
+    limbs: Vec<(String, f32, Option<f32>)>,
     calls: Vec<Leaf>,
 }
 
@@ -182,9 +182,12 @@ impl Voxels {
     fn matches(&self, tree: &Tree) -> bool {
         self.built.calls == tree.leaves
             && self.built.limbs.len() == tree.limbs.len()
-            && self.built.limbs.iter().zip(&tree.limbs).all(|((id, born, ended, state), limb)| {
-                *id == limb.id && *born == limb.born && *ended == limb.ended && *state == limb.state
-            })
+            && self
+                .built
+                .limbs
+                .iter()
+                .zip(&tree.limbs)
+                .all(|((id, born, propped), limb)| *id == limb.id && *born == limb.born && *propped == limb.propped())
     }
 }
 
@@ -282,9 +285,7 @@ impl Voxels {
                 let start = if trunk { born - 0.2 } else { born + 0.9 + from };
                 self.tube(twig.curve, |_| 0.0, move |u| start + u * 0.5, id, false);
             }
-            if limb.depth == 1
-                && let (Some(ended), Growth::Done) = (limb.ended, limb.state)
-            {
+            if let Some(ended) = limb.propped() {
                 // propC from the mockup, centre line only.
                 let a = bezier(limb.curve[0], limb.curve[1], limb.curve[2], limb.curve[3], 0.58);
                 let b = bezier(limb.curve[0], limb.curve[1], limb.curve[2], limb.curve[3], 0.63);
@@ -672,13 +673,6 @@ impl Voxels {
                     if !inb(gx, gy, gz) {
                         continue;
                     }
-                    let slot = self.index[cell(gx, gy, gz)];
-                    if slot >= 0 && self.all[slot as usize].prio != 1 {
-                        continue;
-                    }
-                    if !self.shows_somewhere(gx, gy, gz) {
-                        continue;
-                    }
                     let at = v3((gx - NX / 2) as f32 * S, (gy - OY) as f32 * S, (gz - NZ / 2) as f32 * S);
                     let away = at - centre;
                     let len = away.length();
@@ -686,7 +680,14 @@ impl Voxels {
                         continue;
                     }
                     let score = away.dot(dir) / len - ((len - rad) / rad).abs();
-                    if best.is_none_or(|(known, _)| score > known) {
+                    if best.is_some_and(|(known, _)| score <= known) {
+                        continue;
+                    }
+                    let slot = self.index[cell(gx, gy, gz)];
+                    if slot >= 0 && self.all[slot as usize].prio != 1 {
+                        continue;
+                    }
+                    if self.shows_somewhere(gx, gy, gz) {
                         best = Some((score, (gx, gy, gz)));
                     }
                 }
@@ -720,7 +721,7 @@ pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f3
 }
 
 fn source(tree: &Tree) -> Source {
-    let limb = |limb: &Limb| (limb.id.clone(), limb.born, limb.ended, limb.state);
+    let limb = |limb: &Limb| (limb.id.clone(), limb.born, limb.propped());
     Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
 }
 
