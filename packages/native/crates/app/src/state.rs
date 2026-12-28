@@ -1,10 +1,12 @@
 //! Everything the views share: the live store, the open session, the playhead.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
+use banyan_client::api::{CreateSession, Prompt, SessionQuery};
 use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, store::Store};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 
@@ -91,6 +93,8 @@ pub struct AppState {
     /// Transcripts on their way: which request, and whether something happened to them meanwhile.
     loading: HashMap<Id, (u64, bool)>,
     loads: u64,
+    /// Messages sent before the server has made their session.
+    starting: Option<Rc<RefCell<Vec<Prompt>>>>,
     /// Looks for a service that came back at another address.
     _search: Option<Task<()>>,
     /// The connection to the service; dropping it disconnects.
@@ -121,6 +125,7 @@ impl AppState {
             read: HashSet::new(),
             loading: HashMap::new(),
             loads: 0,
+            starting: None,
             _search: None,
             _link: None,
         };
@@ -174,6 +179,7 @@ impl AppState {
     pub fn open(&mut self, id: Id, cx: &mut Context<Self>) {
         let root = self.store.root_of(&id).map_or_else(|| id.clone(), |root| root.info.id.clone());
         self.focus = (root != id).then_some(id);
+        self.starting = None;
         if self.active.as_ref() != Some(&root) {
             self.active = Some(root.clone());
             self.playhead = None;
@@ -203,6 +209,7 @@ impl AppState {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.active = None;
         self.focus = None;
+        self.starting = None;
         self.playhead = None;
         cx.emit(Signal::Active);
         cx.notify();
@@ -265,16 +272,35 @@ impl AppState {
         T: 'static,
         F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
     {
+        self.attempt(what, cx, request, |state, answer, cx| {
+            if let Some(value) = answer {
+                then(state, value, cx);
+            }
+        });
+    }
+
+    /// Like [`Self::call_then`], and also comes back with nothing after a failure.
+    fn attempt<T, F>(
+        &mut self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&Api) -> F,
+        done: impl FnOnce(&mut Self, Option<T>, &mut Context<Self>) + 'static,
+    ) where
+        T: 'static,
+        F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
+    {
         let Some(api) = &self.api else {
             let reason = if self.demo.is_some() { "not available in the demo" } else { "the service is not connected" };
-            return self.notice(format!("Could not {what}: {reason}."), cx);
+            self.notice(format!("Could not {what}: {reason}."), cx);
+            return done(self, None, cx);
         };
         let request = request(api);
         cx.spawn(async move |this, cx| {
             let answer = request.await;
-            this.update(cx, |state, cx| match answer {
-                Ok(value) => then(state, value, cx),
-                Err(error) => state.notice(format!("Could not {what}: {error}"), cx),
+            this.update(cx, |state, cx| {
+                let answer = answer.map_err(|error| state.notice(format!("Could not {what}: {error}"), cx));
+                done(state, answer.ok(), cx);
             })
             .ok();
         })
@@ -291,7 +317,10 @@ impl AppState {
             return;
         }
         if let Some(id) = self.shown().cloned() {
-            return self.deliver(id, prompt, cx);
+            return self.deliver(id, VecDeque::from([prompt]), cx);
+        }
+        if let Some(waiting) = &self.starting {
+            return waiting.borrow_mut().push(prompt);
         }
         let create = CreateSession {
             directory: Some(self.directory.clone()),
@@ -299,43 +328,72 @@ impl AppState {
             model: self.new_model.clone(),
             ..Default::default()
         };
-        self.call_then(
+        let waiting = Rc::new(RefCell::new(vec![prompt]));
+        self.starting = Some(waiting.clone());
+        self.attempt(
             "start a session",
             cx,
             |api| api.create_session(create),
-            |state, info, cx| {
+            move |state, info, cx| {
+                // The user may have gone to another session since.
+                let here = state.starting.as_ref().is_some_and(|starting| Rc::ptr_eq(starting, &waiting));
+                if here {
+                    state.starting = None;
+                }
+                let prompts = waiting.take();
+                let Some(info) = info else {
+                    if here {
+                        state.give_back(prompts, cx);
+                    }
+                    return;
+                };
                 let id = info.id.clone();
                 state.store.put_session(info);
                 state.store.set_messages(&id, Vec::new(), None);
-                state.open(id.clone(), cx);
-                state.deliver(id, prompt, cx);
+                cx.emit(Signal::Store(Change::Sessions));
+                if here {
+                    state.open(id.clone(), cx);
+                }
+                state.deliver(id, prompts.into(), cx);
             },
         );
     }
 
-    /// A known `/name` runs that command, everything else is a prompt.
-    fn deliver(&mut self, id: Id, prompt: Prompt, cx: &mut Context<Self>) {
+    /// Puts messages that could not be sent back into the chat input.
+    fn give_back(&mut self, prompts: impl IntoIterator<Item = Prompt>, cx: &mut Context<Self>) {
+        let text: Vec<_> = prompts.into_iter().map(|prompt| prompt.text).collect();
+        cx.emit(Signal::Ask(text.join("\n").into()));
+    }
+
+    /// A known `/name` runs that command, everything else is a prompt. Each message waits for the one before.
+    fn deliver(&mut self, id: Id, mut prompts: VecDeque<Prompt>, cx: &mut Context<Self>) {
+        let Some(prompt) = prompts.pop_front() else { return };
         let command = prompt.text.strip_prefix('/').and_then(|text| {
             let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
             self.store.commands.iter().any(|command| command.name == name).then(|| (name.to_owned(), rest.to_owned()))
         });
-        match command {
-            Some((name, text)) => self.call("run the command", cx, |api| api.run_command(&id, &name, &text)),
-            None => self.call("send the message", cx, |api| api.prompt(&id, prompt)),
+        if let Some((name, text)) = command {
+            self.call("run the command", cx, |api| api.run_command(&id, &name, &text));
+            // A command answers only once its work is done.
+            return self.deliver(id, prompts, cx);
         }
+        prompts.push_front(prompt.clone());
+        let request = {
+            let id = id.clone();
+            move |api: &Api| api.prompt(&id, prompt)
+        };
+        self.attempt("send the message", cx, request, move |state, sent, cx| {
+            if sent.is_some() {
+                prompts.pop_front();
+                state.deliver(id, prompts, cx);
+            } else if state.shown() == Some(&id) {
+                state.give_back(prompts, cx);
+            }
+        });
     }
 
     pub fn interrupt(&mut self, id: &Id, cx: &mut Context<Self>) {
         self.call("stop the agent", cx, |api| api.interrupt(id));
-    }
-
-    /// Tells a running agent something before its next step.
-    pub fn steer(&mut self, id: &Id, text: String, cx: &mut Context<Self>) {
-        let prompt = Prompt { text, delivery: Some(Delivery::Steer), ..Default::default() };
-        if self.demo.is_some() {
-            return self.play(demo::reply(id, &prompt.text, now()), cx);
-        }
-        self.call("steer the agent", cx, |api| api.prompt(id, prompt));
     }
 
     pub fn load_older(&mut self, id: &Id, cx: &mut Context<Self>) {
