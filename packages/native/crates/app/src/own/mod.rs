@@ -1,7 +1,13 @@
 //! Optional ways to make the app your own. Each one is a [`Feature`] with a switch under
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
+pub mod controls;
+pub mod find_settings;
+pub mod history;
 pub mod hub;
+pub mod knobs;
+pub mod profiles;
+pub mod projects;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -60,9 +66,13 @@ pub const FEATURES: &[Feature] = &[
     // Status bar
     // Top bar
     // Settings history
+    history::FEATURE,
     // Settings search
+    find_settings::FEATURE,
     // Profiles
+    profiles::FEATURE,
     // Project settings
+    projects::FEATURE,
     // Tree look
     // Whole looks
     // Names and colours

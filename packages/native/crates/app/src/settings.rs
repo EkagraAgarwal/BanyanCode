@@ -324,7 +324,8 @@ impl Global for Unsaved {}
 
 fn write(settings: &Settings) {
     let Some(path) = path() else { return };
-    let saved = serde_json::to_vec_pretty(settings).map_err(Into::into).and_then(|text| replace(&path, &text));
+    let settings = crate::own::projects::for_file(settings);
+    let saved = serde_json::to_vec_pretty(&settings).map_err(Into::into).and_then(|text| replace(&path, &text));
     if let Err(error) = saved {
         tracing::warn!(%error, "settings were not saved");
     }
