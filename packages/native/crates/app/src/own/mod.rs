@@ -11,6 +11,7 @@ pub mod tint;
 pub mod trial;
 pub mod studio;
 pub mod keys;
+pub mod split;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -68,6 +69,7 @@ pub const FEATURES: &[Feature] = &[
     // Shortcut hints
     // Layouts
     // Split view
+    split::FEATURE,
     // Focus mode
     // Status bar
     // Top bar
