@@ -4,7 +4,7 @@ mod density;
 mod icons;
 mod motion;
 mod notices;
-mod numbers;
+pub mod numbers;
 mod panels;
 mod screens;
 mod states;

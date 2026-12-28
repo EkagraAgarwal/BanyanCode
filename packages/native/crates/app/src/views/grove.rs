@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::paint::Shapes;
+use crate::polish::numbers;
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
@@ -170,11 +171,7 @@ impl Grove {
             let name = session.info.title.clone().or_else(|| session.info.agent.clone());
             let status = match (work.growth, last) {
                 (Growth::Waiting, _) => "Needs your answer".into(),
-                (Growth::Done, _) => match calls {
-                    0 => "Done".into(),
-                    1 => "Done, 1 step".into(),
-                    _ => format!("Done, {calls} steps"),
-                },
+                (Growth::Done, _) => numbers::done(calls, cx),
                 (Growth::Failed, _) => "Failed".into(),
                 (_, Some(tool)) => words::action(tool),
                 (_, None) => "Starting".into(),

@@ -6,6 +6,7 @@
 //! * [`api`]: typed HTTP calls and BanyanCode RPCs.
 //! * [`events`]: the reconnecting server event stream.
 //! * [`pty`]: terminal sessions over WebSocket.
+//! * [`numbers`]: counts, money and times as short text.
 //! * [`demo`]: a scripted session that needs no server and no model.
 
 pub mod api;
@@ -13,6 +14,7 @@ pub mod demo;
 pub mod discovery;
 pub mod events;
 pub mod model;
+pub mod numbers;
 pub mod pty;
 pub mod runtime;
 pub mod store;
