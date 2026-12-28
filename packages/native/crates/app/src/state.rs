@@ -88,7 +88,9 @@ pub struct AppState {
     /// Questions that were waiting when their folder was first read, so not news.
     pub found: HashSet<String>,
     read: HashSet<(&'static str, String)>,
-    loading: HashSet<Id>,
+    /// Transcripts on their way: which request, and whether something happened to them meanwhile.
+    loading: HashMap<Id, (u64, bool)>,
+    loads: u64,
     /// Looks for a service that came back at another address.
     _search: Option<Task<()>>,
     /// The connection to the service; dropping it disconnects.
@@ -117,7 +119,8 @@ impl AppState {
             new_model: None,
             found: HashSet::new(),
             read: HashSet::new(),
-            loading: HashSet::new(),
+            loading: HashMap::new(),
+            loads: 0,
             _search: None,
             _link: None,
         };
@@ -360,19 +363,27 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let Some(api) = &self.api else { return };
-        if !self.loading.insert(id.clone()) {
+        if self.loading.contains_key(&id) {
             return;
         }
+        self.loads += 1;
+        let (load, whole) = (self.loads, cursor.is_none());
+        self.loading.insert(id.clone(), (load, false));
         let request = api.messages(&id, PAGE, cursor);
         cx.spawn(async move |this, cx| {
             let answer = request.await;
             this.update(cx, |state, cx| {
+                // A reconnect asks again, and the first answer no longer counts.
+                let Some(&(_, changed)) = state.loading.get(&id).filter(|(latest, _)| *latest == load) else { return };
                 state.loading.remove(&id);
                 match answer {
                     Ok(page) => {
                         let change = put(&mut state.store, &id, page.items, page.older);
                         cx.emit(Signal::Store(change));
                         cx.notify();
+                        if changed && whole {
+                            state.reload(id, cx);
+                        }
                     }
                     Err(error) => state.notice(format!("Could not {what}: {error}"), cx),
                 }
@@ -422,6 +433,11 @@ impl AppState {
 
     pub fn apply(&mut self, event: &Event, cx: &mut Context<Self>) {
         let changes = self.store.apply(event);
+        if !event.kind.ends_with(".delta")
+            && let Some(load) = event.str("sessionID").and_then(|id| self.loading.get_mut(id))
+        {
+            load.1 = true;
+        }
         if event.kind == "session.deleted" {
             self.forget(event.str("sessionID").unwrap_or_default(), cx);
         }
