@@ -17,8 +17,8 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::settings::Settings;
 use crate::shell::{
-    GoLive, NewSession, OpenPalette, OpenSettings, ShowFleet, ShowGrove, ShowMap, ShowReview, ShowTerminal, StopAgent,
-    ToggleChat, ToggleSessions, ToggleTimeline,
+    GoLive, NewSession, OpenPalette, OpenSettings, ShowFleet, ShowGrove, ShowInsight, ShowMap, ShowReview,
+    ShowTerminal, StopAgent, ToggleChat, ToggleSessions, ToggleTimeline,
 };
 use crate::state::AppState;
 use crate::theme::{self, Palette, SCHEMES};
@@ -42,6 +42,7 @@ pub const ACTIONS: &[Entry] = &[
     Entry { label: "Go to agents", action: || Box::new(ShowFleet) },
     Entry { label: "Go to review", action: || Box::new(ShowReview) },
     Entry { label: "Go to the terminal", action: || Box::new(ShowTerminal) },
+    Entry { label: "Go to insight", action: || Box::new(ShowInsight) },
     Entry { label: "Stop the agent", action: || Box::new(StopAgent) },
     Entry { label: "Back to live", action: || Box::new(GoLive) },
 ];

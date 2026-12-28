@@ -1,0 +1,23 @@
+//! Lenses that help someone understand what their agents did. Every lens has a switch and is off
+//! until chosen. Merging keeps both sides of this file: one `mod` line and one list line per lens.
+
+mod desk;
+pub mod kit;
+pub mod study;
+
+pub use desk::{Desk, any_on, switches};
+
+use gpui_kit::{AnyView, App, Entity, Window};
+
+use crate::state::AppState;
+
+pub struct Lens {
+    /// Its key in the settings file.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// One line for the settings page.
+    pub about: &'static str,
+    pub build: fn(Entity<AppState>, &mut Window, &mut App) -> AnyView,
+}
+
+pub const LENSES: &[Lens] = &[];

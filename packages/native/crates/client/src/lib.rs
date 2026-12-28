@@ -12,6 +12,7 @@ pub mod api;
 pub mod demo;
 pub mod discovery;
 pub mod events;
+pub mod insight;
 pub mod model;
 pub mod pty;
 pub mod runtime;

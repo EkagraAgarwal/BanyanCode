@@ -1,0 +1,7 @@
+//! Reads finished and running sessions back: what happened, what it cost, where the time went.
+//!
+//! Every lens takes a [`case::Case`], a plain copy of a session with its subagents, so the work
+//! can run on a background thread. Merging keeps both sides of this file: one line per lens.
+
+pub mod case;
+pub mod sample;

@@ -15,7 +15,7 @@ use crate::alerts::Alerts;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{chat, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline};
 
 actions!(
     banyan,
@@ -31,6 +31,7 @@ actions!(
         ShowFleet,
         ShowReview,
         ShowTerminal,
+        ShowInsight,
         StopAgent,
         GoLive
     ]
@@ -57,6 +58,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("3"), ShowFleet, None),
         KeyBinding::new(main_key!("4"), ShowReview, None),
         KeyBinding::new(main_key!("5"), ShowTerminal, None),
+        KeyBinding::new(main_key!("6"), ShowInsight, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
     ]);
@@ -71,6 +73,7 @@ pub struct Shell {
     fleet: Entity<fleet::Fleet>,
     review: Entity<review::Review>,
     terminal: Entity<terminal::Terminal>,
+    insight: Entity<insight::Desk>,
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
@@ -107,6 +110,7 @@ impl Shell {
             fleet: cx.new(|cx| fleet::Fleet::new(state.clone(), window, cx)),
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
+            insight: cx.new(|cx| insight::Desk::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
@@ -243,32 +247,35 @@ impl Shell {
 
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
-        let tabs = Stage::ALL.map(|(stage, label)| {
-            let active = stage == current;
-            div()
-                .id(label)
-                .role(Role::Tab)
-                .aria_label(label)
-                .aria_selected(active)
-                .px_3()
-                .h(px(30.))
-                .flex()
-                .items_center()
-                .rounded(px(7.))
-                .text_sm()
-                .cursor_pointer()
-                .text_color(if active { p.text } else { p.muted })
-                .when(active, |tab| tab.bg(p.bg))
-                .hover(|tab| tab.text_color(p.text))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
-        });
+        let insight = insight::any_on(cx);
+        let tabs =
+            Stage::ALL.into_iter().filter(|(stage, _)| *stage != Stage::Insight || insight).map(|(stage, label)| {
+                let active = stage == current;
+                div()
+                    .id(label)
+                    .role(Role::Tab)
+                    .aria_label(label)
+                    .aria_selected(active)
+                    .px_3()
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.))
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(if active { p.text } else { p.muted })
+                    .when(active, |tab| tab.bg(p.bg))
+                    .hover(|tab| tab.text_color(p.text))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
+            });
         let view = match current {
             Stage::Grove => panel(&self.grove).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
             Stage::Review => panel(&self.review).into_any_element(),
             Stage::Terminal => panel(&self.terminal).into_any_element(),
+            Stage::Insight => panel(&self.insight).into_any_element(),
         };
         v_flex()
             .size_full()
@@ -329,6 +336,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
+            .on_action(cx.listener(|this, _: &ShowInsight, _, cx| this.show(Stage::Insight, cx)))
             .on_action(cx.listener(|this, _: &GoLive, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))))
             .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
                 this.state.update(cx, |state, cx| {
