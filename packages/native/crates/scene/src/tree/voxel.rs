@@ -1051,7 +1051,30 @@ pub(super) fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
 
 #[cfg(test)]
 mod tests {
+    use super::super::LimbInput;
     use super::*;
+
+    #[test]
+    fn an_aerial_root_has_no_gaps() {
+        let limb = |ix: usize| LimbInput {
+            id: format!("ses_{ix}"),
+            parent: (ix > 0).then_some(0),
+            born: 0.0,
+            ended: Some(1000.0),
+            state: Growth::Done,
+        };
+        let mut tree = Tree::new(0.0);
+        tree.sync(&(0..11).map(limb).collect::<Vec<_>>(), &[]);
+        let mut voxels = Voxels::default();
+        voxels.sync(&tree);
+        for ix in 1..11 {
+            let of_root = |cube: &&Cube| cube.limb == ix && cube.role == Role::Wood && cube.born >= 1000.0;
+            let mut heights: Vec<_> = voxels.all.iter().filter(of_root).map(|cube| cube.y as i32).collect();
+            heights.sort_unstable();
+            assert_eq!(heights[0], OY, "root {ix} stops above the ground");
+            assert!(heights.windows(2).all(|pair| pair[1] - pair[0] <= 1), "root {ix}: {heights:?}");
+        }
+    }
 
     #[test]
     fn moving_and_zooming_follow_the_pointer() {
