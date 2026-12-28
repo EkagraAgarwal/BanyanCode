@@ -843,8 +843,13 @@ fn file_query(before: &str) -> Option<&str> {
 }
 
 fn file_uri(path: &Path) -> String {
-    let path = path.to_string_lossy().replace('\\', "/");
+    let path = path.to_string_lossy();
+    let shared = path.starts_with(r"\\");
+    let path = path.replace('\\', "/");
     let escaped = path.replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
+    if shared {
+        return format!("file:{escaped}");
+    }
     let slash = if escaped.starts_with('/') { "" } else { "/" };
     format!("file://{slash}{escaped}")
 }
@@ -893,5 +898,6 @@ mod tests {
     fn paths_become_file_links() {
         assert_eq!(file_uri(Path::new("C:\\my code\\a#1.rs")), "file:///C:/my%20code/a%231.rs");
         assert_eq!(file_uri(Path::new("/srv/a.rs")), "file:///srv/a.rs");
+        assert_eq!(file_uri(Path::new(r"\\wsl$\Ubuntu\home\a b.rs")), "file://wsl$/Ubuntu/home/a%20b.rs");
     }
 }
