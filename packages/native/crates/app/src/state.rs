@@ -1,6 +1,6 @@
 //! Everything the views share: the live store, the open session, the playhead.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -468,27 +468,8 @@ impl AppState {
 
     /// Fetches everything that is not tied to one open session.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let query = SessionQuery { parent: Some(None), limit: SESSIONS, ..Default::default() };
-        self.call_then(
-            "list sessions",
-            cx,
-            |api| api.sessions(query),
-            |state, page, cx| {
-                let change = state.store.set_sessions(page.items);
-                cx.emit(Signal::Store(change));
-                state.call_then(
-                    "see what is running",
-                    cx,
-                    |api| api.active_sessions(),
-                    |state, active, cx| {
-                        state.store.set_active(&active);
-                        cx.emit(Signal::Store(Change::Sessions));
-                        cx.notify();
-                    },
-                );
-                cx.notify();
-            },
-        );
+        let known = self.store.roots().iter().map(|known| (known.info.id.clone(), known.info.time.updated)).collect();
+        self.list_sessions(None, known, cx);
         self.call_then(
             "list projects",
             cx,
@@ -508,6 +489,87 @@ impl AppState {
         if let Some(root) = self.active.clone() {
             self.load_family(root, cx);
         }
+    }
+
+    /// Lists every session page by page. `known` holds those from before that no page has named yet.
+    fn list_sessions(&mut self, cursor: Option<String>, mut known: HashMap<Id, Millis>, cx: &mut Context<Self>) {
+        let first = cursor.is_none();
+        let query = SessionQuery { parent: Some(None), limit: SESSIONS, cursor, ..Default::default() };
+        self.call_then(
+            "list sessions",
+            cx,
+            |api| api.sessions(query),
+            move |state, page, cx| {
+                for info in &page.items {
+                    known.remove(&info.id);
+                }
+                let change = state.store.set_sessions(page.items);
+                cx.emit(Signal::Store(change));
+                cx.notify();
+                if first || page.older.is_none() {
+                    state.call_then(
+                        "see what is running",
+                        cx,
+                        |api| api.active_sessions(),
+                        |state, active, cx| {
+                            state.store.set_active(&active);
+                            cx.emit(Signal::Store(Change::Sessions));
+                            cx.notify();
+                        },
+                    );
+                }
+                match page.older {
+                    Some(cursor) => state.list_sessions(Some(cursor), known, cx),
+                    None => state.drop_missing(known, cx),
+                }
+            },
+        );
+    }
+
+    /// Forgets sessions that were deleted or archived elsewhere while disconnected.
+    fn drop_missing(&mut self, known: HashMap<Id, Millis>, cx: &mut Context<Self>) {
+        let before = self.store.sessions.len();
+        for (id, updated) in known {
+            // One used since the listing began may have moved past the page being read.
+            if self.store.session(&id).is_none_or(|session| session.info.time.updated != updated) {
+                continue;
+            }
+            if self.active.as_ref() == Some(&id) {
+                self.check_open(id, cx);
+                continue;
+            }
+            self.store.sessions.shift_remove(&id);
+            self.store.transcripts.remove(&id);
+            self.store.inbox.remove(&id);
+        }
+        if self.store.sessions.len() != before {
+            cx.emit(Signal::Store(Change::Sessions));
+            cx.notify();
+        }
+    }
+
+    /// The open session is not listed: it stays when it was archived, and closes when it is gone.
+    fn check_open(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(api) = &self.api else { return };
+        let request = api.session(&id);
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |state, cx| match answer {
+                Ok(info) => {
+                    state.store.put_session(info);
+                    cx.emit(Signal::Store(Change::Sessions));
+                    cx.notify();
+                }
+                Err(error) if error.status == Some(404) => {
+                    state.store.sessions.shift_remove(&id);
+                    state.forget(&id, cx);
+                    cx.emit(Signal::Store(Change::Sessions));
+                }
+                Err(_) => {}
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn load_folder(&mut self, cx: &mut Context<Self>) {
