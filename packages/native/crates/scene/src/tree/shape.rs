@@ -1,6 +1,8 @@
 //! Where every limb, twig and tool call sits. Built from ids, so the same session
 //! always grows the same tree and a new limb never moves an old one.
 
+use super::habit;
+use super::look::{Ground, Look, Species};
 use super::{Growth, LeafInput, LimbInput, Role};
 use crate::math::{Rng, V3, bezier, v3};
 
@@ -15,6 +17,17 @@ pub(super) struct Twig {
     pub curve: [V3; 4],
 }
 
+/// A round of foliage of a species with its own habit.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Puff {
+    pub centre: V3,
+    pub radius: f32,
+    /// How many times wider than tall.
+    pub flat: f32,
+    /// Where on its limb it grows, 0 to 1.
+    pub from: f32,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Limb {
     pub id: String,
@@ -25,7 +38,11 @@ pub(super) struct Limb {
     pub state: Growth,
     pub curve: [V3; 4],
     pub radius: f32,
+    /// How much it widens where it starts, next to a banyan.
+    pub flare: f32,
     pub twigs: Vec<Twig>,
+    /// Empty on a banyan, whose foliage follows its twigs.
+    pub puffs: Vec<Puff>,
     /// Where its aerial root reaches the ground once the agent is done.
     pub prop: V3,
     pub seed: f32,
@@ -50,11 +67,26 @@ pub struct Tree {
     pub(super) leaves: Vec<Leaf>,
     /// The whole tree grows in from this moment when a session opens.
     pub(super) opened: f32,
+    pub(super) look: Look,
 }
 
 impl Tree {
     pub fn new(opened: f32) -> Self {
         Self { opened, ..Default::default() }
+    }
+
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Changes how the tree is dressed. A new species grows its limbs at the next [`Self::sync`].
+    pub fn wear(&mut self, look: Look) {
+        let look = look.checked();
+        if self.look == look {
+            return;
+        }
+        self.look = look;
+        self.limbs.clear();
     }
 
     /// Brings the tree in line with the session.
@@ -70,7 +102,10 @@ impl Tree {
                     children[ix] += 1;
                     children[ix] - 1
                 });
-                let limb = grow(input, parent, slot, &self.limbs);
+                let limb = match self.look.species {
+                    Species::Banyan => grow(input, parent, slot, &self.limbs, self.look),
+                    _ => habit::grow(input, parent, slot, &self.limbs, self.look),
+                };
                 self.limbs.push(limb);
             }
         }
@@ -111,7 +146,7 @@ impl Limb {
         // Banyan trunks and limbs flare where they meet what holds them up.
         let flare =
             if self.parent.is_none() { (1.0 - t * 4.0).max(0.0).powi(2) * 0.9 } else { (1.0 - t * 7.0).max(0.0) * 0.5 };
-        self.radius * (taper + flare)
+        self.radius * (taper + flare * self.flare)
     }
 }
 
@@ -130,10 +165,10 @@ const SLOTS: [(f32, f32, f32); 10] = [
     (-1.0, 0.92, 0.6),
 ];
 
-fn grow(input: &LimbInput, parent: Option<usize>, slot: usize, limbs: &[Limb]) -> Limb {
+fn grow(input: &LimbInput, parent: Option<usize>, slot: usize, limbs: &[Limb], look: Look) -> Limb {
     let mut rng = Rng::from_text(&input.id);
     let seed = rng.unit() * 100.0;
-    let limb = match parent {
+    let mut limb = match parent {
         None => {
             let lean = rng.range(-0.22, 0.22);
             Limb {
@@ -177,10 +212,14 @@ fn grow(input: &LimbInput, parent: Option<usize>, slot: usize, limbs: &[Limb]) -
             }
         }
     };
+    limb.radius *= look.trunk;
+    if look.ground != Ground::Grass {
+        limb.prop = habit::footing(look, limb.prop);
+    }
     dress(limb, &mut rng)
 }
 
-fn blank(input: &LimbInput, parent: Option<usize>, seed: f32) -> Limb {
+pub(super) fn blank(input: &LimbInput, parent: Option<usize>, seed: f32) -> Limb {
     Limb {
         id: input.id.clone(),
         parent,
@@ -190,7 +229,9 @@ fn blank(input: &LimbInput, parent: Option<usize>, seed: f32) -> Limb {
         state: input.state,
         curve: [V3::default(); 4],
         radius: 0.1,
+        flare: 1.0,
         twigs: Vec::new(),
+        puffs: Vec::new(),
         prop: V3::default(),
         seed,
     }

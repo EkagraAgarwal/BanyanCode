@@ -1,9 +1,12 @@
 //! Turns scene geometry into flat-coloured shapes on a canvas.
 
+use std::cell::OnceCell;
+
 use banyan_scene::math::V2;
 use banyan_scene::tree::{Facet, Role, Tone};
 use gpui_kit::{FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Rgba, Window, point, px};
 
+use crate::own::tints::Tints;
 use crate::theme::Palette;
 
 impl Palette {
@@ -22,11 +25,16 @@ impl Palette {
             Role::Error => self.coral,
             Role::Grass => self.grass,
             Role::Soil => self.soil,
+            Role::Look(hue) => Tints::of(self).get(hue),
         }
     }
 
     pub fn tone(&self, tone: &Tone) -> Hsla {
-        let (color, fog) = (self.role(tone.role).to_rgb(), self.bg.to_rgb());
+        self.shade(self.role(tone.role), tone)
+    }
+
+    fn shade(&self, color: Hsla, tone: &Tone) -> Hsla {
+        let (color, fog) = (color.to_rgb(), self.bg.to_rgb());
         let part = |own: f32, fog: f32| {
             let lit = (own * tone.light).min(1.0);
             lit + (fog - lit) * tone.haze.clamp(0.0, 1.0)
@@ -53,12 +61,14 @@ pub fn lit(color: Hsla, light: f32) -> Hsla {
 pub struct Shapes {
     origin: Point<Pixels>,
     palette: Palette,
+    /// Worked out once, and only for a tree that wears a look.
+    tints: OnceCell<Tints>,
     runs: Vec<(u32, Hsla, PathBuilder)>,
 }
 
 impl Shapes {
     pub fn new(origin: Point<Pixels>, palette: Palette) -> Self {
-        Self { origin, palette, runs: Vec::new() }
+        Self { origin, palette, tints: OnceCell::new(), runs: Vec::new() }
     }
 
     fn at(&self, x: f32, y: f32) -> Point<Pixels> {
@@ -79,7 +89,13 @@ impl Shapes {
 
     /// A cube face. Faces arrive back to front, so their order must hold.
     pub fn facet(&mut self, facet: &Facet) {
-        self.face(facet.corners, self.palette.tone(&facet.tone));
+        let color = match facet.tone.role {
+            Role::Look(hue) => {
+                self.palette.shade(self.tints.get_or_init(|| Tints::of(&self.palette)).get(hue), &facet.tone)
+            }
+            _ => self.palette.tone(&facet.tone),
+        };
+        self.face(facet.corners, color);
     }
 
     /// Four corners in either direction; all faces are painted turning the same way.

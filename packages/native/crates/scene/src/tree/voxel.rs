@@ -3,6 +3,8 @@
 //! The grid is rebuilt only when the tree changes. Per frame we only
 //! re-project the cubes, so `facets` is a flat loop over reused buffers.
 
+use super::habit::on_grid;
+use super::look::{Hue, Look, Season, Species};
 use super::shape::{Leaf, Limb, Tree};
 use super::{Growth, Role};
 use crate::anim::sprout;
@@ -12,12 +14,14 @@ use crate::math::{Rng, V2, V3, bezier, v2, v3};
 /// Side of a cube in world units.
 pub(super) const SIDE: f32 = 0.145;
 const S: f32 = SIDE;
-const NX: i32 = 84;
+pub(super) const NX: i32 = 84;
 const NY: i32 = 56;
-const NZ: i32 = 84;
-const OY: i32 = 8;
+pub(super) const NZ: i32 = 84;
+pub(super) const OY: i32 = 8;
 const GRID: usize = (NX * NY * NZ) as usize;
-const NO_LEAF: u32 = u32::MAX;
+pub(super) const NO_LEAF: u32 = u32::MAX;
+/// How many times wider than tall a banyan's rounds of foliage are.
+const SQUASH: f32 = 1.25;
 /// The camera at rest looks at a corner of the grid, a little from above.
 const YAW: f32 = 0.62;
 const PITCH: f32 = 0.2;
@@ -70,40 +74,48 @@ fn inside(corners: [V2; 4], at: V2) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Cube {
-    x: u8,
-    y: u8,
-    z: u8,
-    limb: u16,
-    leaf: u32,
-    role: Role,
-    born: f32,
-    shade: f32,
-    along: f32,
-    phase: f32,
-    ready: bool,
-    tip: bool,
-    prio: u8,
+pub(super) struct Cube {
+    pub x: u8,
+    pub y: u8,
+    pub z: u8,
+    pub limb: u16,
+    pub leaf: u32,
+    pub role: Role,
+    pub born: f32,
+    pub shade: f32,
+    pub along: f32,
+    pub phase: f32,
+    pub ready: bool,
+    pub tip: bool,
+    pub prio: u8,
+    /// Painted instead of the role's own colour.
+    pub hue: Option<Hue>,
+    /// Snow lies on it.
+    pub cap: bool,
 }
 
 /// One round of foliage, for placing tool calls on it.
+#[derive(Clone, Copy)]
 struct Tip {
     centre: V3,
     radius: f32,
+    /// How many times wider than tall.
+    flat: f32,
 }
 
-/// What the grid was built from: each limb's id, birth, end and state, and every tool call.
+/// What the grid was built from: each limb's id, birth, end and state, every tool call and the look.
 #[derive(Default, PartialEq)]
 struct Source {
     limbs: Vec<(String, f32, Option<f32>, Growth)>,
     calls: Vec<Leaf>,
+    look: Look,
 }
 
-const fn cell(x: i32, y: i32, z: i32) -> usize {
+pub(super) const fn cell(x: i32, y: i32, z: i32) -> usize {
     (x + NX * (y + NY * z)) as usize
 }
 
-const fn inb(x: i32, y: i32, z: i32) -> bool {
+pub(super) const fn inb(x: i32, y: i32, z: i32) -> bool {
     x > 0 && y > 0 && z > 0 && x < NX - 1 && y < NY - 1 && z < NZ - 1
 }
 
@@ -118,6 +130,22 @@ fn q(p: V3) -> (i32, i32, i32) {
 
 pub(super) fn hash3(x: i32, y: i32, z: i32) -> u32 {
     (x as u32).wrapping_mul(73856093) ^ (y as u32).wrapping_mul(19349663) ^ (z as u32).wrapping_mul(83492791)
+}
+
+/// A hash as 0 to 1.
+pub(super) fn share(hash: u32) -> f32 {
+    // The low bits of `hash3` follow the coordinates; the mix breaks that up.
+    let mixed = (hash ^ (hash >> 15)).wrapping_mul(0x2c1b_3c6d);
+    ((mixed ^ (mixed >> 12)) & 0xffff) as f32 / 65536.0
+}
+
+fn bark(species: Species, y: i32, own: f32) -> Option<Hue> {
+    match species {
+        Species::Birch if own < 0.16 => Some(Hue::BarkMark),
+        Species::Birch => Some(Hue::PaleBark),
+        Species::Palm if y % 3 == 0 => Some(Hue::BarkMark),
+        _ => None,
+    }
 }
 
 fn clean(v: f32, fallback: f32) -> f32 {
@@ -138,8 +166,8 @@ fn as_u8(v: i32) -> u8 {
 /// facets per frame.
 pub struct Voxels {
     cubes: Vec<Cube>,
-    all: Vec<Cube>,
-    index: Vec<i32>,
+    pub(super) all: Vec<Cube>,
+    pub(super) index: Vec<i32>,
     occ: Vec<u8>,
     facets_buf: Vec<Facet>,
     sizes: Vec<f32>,
@@ -180,7 +208,8 @@ impl Voxels {
     }
 
     fn matches(&self, tree: &Tree) -> bool {
-        self.built.calls == tree.leaves
+        self.built.look == tree.look
+            && self.built.calls == tree.leaves
             && self.built.limbs.len() == tree.limbs.len()
             && self.built.limbs.iter().zip(&tree.limbs).all(|((id, born, ended, state), limb)| {
                 *id == limb.id && *born == limb.born && *ended == limb.ended && *state == limb.state
@@ -214,8 +243,11 @@ impl Voxels {
         self.roots(tree);
         let tips = self.clumps(tree);
         self.calls(tree, &tips);
-        self.island(tree);
+        self.land(tree);
         self.repair_calls(tree, &tips);
+        if tree.look != Look::default() {
+            self.dress(tree.look);
+        }
         self.finish(tree);
     }
 
@@ -234,6 +266,57 @@ impl Voxels {
         self.built = source(tree);
     }
 
+    /// Thins the foliage and gives every cube the colour its species and season want.
+    fn dress(&mut self, look: Look) {
+        if look.leafy() < 1.0 {
+            self.thin(look.leafy());
+        }
+        let winter = look.season == Season::Winter;
+        for ix in 0..self.all.len() {
+            let cube = self.all[ix];
+            if cube.leaf != NO_LEAF {
+                continue;
+            }
+            let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
+            let own = share(hash3(x, y, z));
+            let hue = match cube.role {
+                Role::Foliage if cube.limb != GROUND => look.leaf(share(hash3(x / 3, y / 3, z / 3)), own),
+                Role::Wood => bark(look.species, y, own),
+                _ => cube.hue,
+            };
+            let holds = if cube.limb == GROUND { 0.94 } else { 0.72 };
+            let bare = matches!(hue, Some(Hue::Water | Hue::WaterDeep | Hue::Gold | Hue::Orange | Hue::Rust));
+            let cap = winter && !bare && own < holds && self.cell_free(x, y + 1, z);
+            let cube = &mut self.all[ix];
+            (cube.hue, cube.cap) = (hue, cap);
+        }
+    }
+
+    /// Drops foliage in small patches. What a tool call sits on stays, so no call hangs in the air.
+    fn thin(&mut self, keep: f32) {
+        let beside_call = |x: i32, y: i32, z: i32| {
+            [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|[dx, dy, dz]| {
+                let slot = self.index.get(cell(x + dx, y + dy, z + dz)).copied().unwrap_or(-1);
+                usize::try_from(slot).is_ok_and(|slot| self.all[slot].leaf != NO_LEAF)
+            })
+        };
+        let mut left = Vec::with_capacity(self.all.len());
+        for cube in &self.all {
+            let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
+            let chance = share(hash3(x / 2, y / 2, z / 2)) * 0.6 + share(hash3(x, y, z)) * 0.4;
+            // The mean of two draws is rarely near its ends; this brings the share dropped back to what was asked.
+            let chance = (0.5 + (chance - 0.5) * 1.35).clamp(0.0, 0.999);
+            if cube.prio != 1 || chance < keep || beside_call(x, y, z) {
+                left.push(*cube);
+            }
+        }
+        self.index.fill(-1);
+        for (slot, cube) in left.iter().enumerate() {
+            self.index[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = slot as i32;
+        }
+        self.all = left;
+    }
+
     fn exposed(&self, cube: Cube) -> bool {
         let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
         [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
@@ -241,7 +324,7 @@ impl Voxels {
             .any(|[dx, dy, dz]| self.cell_free(x + dx, y + dy, z + dz))
     }
 
-    fn set_cube(&mut self, cube: Cube) {
+    pub(super) fn set_cube(&mut self, cube: Cube) {
         let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
         if !inb(x, y, z) {
             return;
@@ -285,6 +368,10 @@ impl Voxels {
             if limb.depth == 1
                 && let (Some(ended), Growth::Done) = (limb.ended, limb.state)
             {
+                if matches!(tree.look.species, Species::Pine | Species::Palm) {
+                    self.fruit(limb, id, ended);
+                    continue;
+                }
                 // propC from the mockup, centre line only.
                 let a = bezier(limb.curve[0], limb.curve[1], limb.curve[2], limb.curve[3], 0.58);
                 let b = bezier(limb.curve[0], limb.curve[1], limb.curve[2], limb.curve[3], 0.63);
@@ -295,14 +382,39 @@ impl Voxels {
         }
     }
 
+    /// What a finished limb carries where no aerial root would grow: cones or coconuts under it.
+    fn fruit(&mut self, limb: &Limb, id: u16, ended: f32) {
+        for (step, along) in [0.5, 0.72, 0.94].into_iter().enumerate() {
+            let at = on_grid(limb.at(along));
+            // Below the foliage around it, so it shows.
+            let below = limb
+                .puffs
+                .iter()
+                .filter(|puff| (puff.centre.x - at.x).hypot(puff.centre.z - at.z) < puff.radius)
+                .map(|puff| puff.centre.y - puff.radius / puff.flat)
+                .fold(at.y, f32::min);
+            let from = v3(at.x, below, at.z);
+            let to = v3(at.x, below - S * 2.0, at.z);
+            let mid = from.lerp(to, 0.5);
+            self.tube([from, mid, mid, to], |_| S * 0.5, move |u| ended + step as f32 * 0.4 + u, id, false);
+        }
+    }
+
     fn roots(&mut self, tree: &Tree) {
+        let (count, long, tall) = match tree.look.species {
+            Species::Banyan => (11, 1.0, 1.0),
+            Species::Bonsai => (7, 0.55, 0.6),
+            Species::Palm => (5, 0.35, 0.3),
+            Species::Birch => (5, 0.5, 0.45),
+            _ => (7, 0.65, 0.6),
+        };
         let Some(trunk) = tree.limbs.first() else { return };
         let born = trunk.born - 1.0;
         let mut rng = Rng::from_text("roots2");
-        for ix in 0..11 {
-            let angle = ix as f32 / 11.0 * std::f32::consts::TAU + rng.unit() * 0.35;
-            let reach = 0.75 + rng.unit() * 0.75;
-            let top = 0.75 + rng.unit() * 0.5;
+        for ix in 0..count {
+            let angle = ix as f32 / count as f32 * std::f32::consts::TAU + rng.unit() * 0.35;
+            let reach = (0.75 + rng.unit() * 0.75) * long;
+            let top = (0.75 + rng.unit() * 0.5) * tall;
             let d = v3(angle.cos(), 0.0, angle.sin() * 0.8);
             let curve = [
                 v3(d.x * 0.02, top, d.z * 0.02),
@@ -348,6 +460,8 @@ impl Voxels {
                                 ready: false,
                                 tip: false,
                                 prio: 2,
+                                hue: None,
+                                cap: false,
                             });
                         }
                     }
@@ -360,42 +474,58 @@ impl Voxels {
 impl Voxels {
     fn clumps(&mut self, tree: &Tree) -> Vec<Vec<Tip>> {
         let mut tips = Vec::with_capacity(tree.limbs.len());
+        let crown = tree.look.crown;
         for (ix, limb) in tree.limbs.iter().enumerate() {
             let trunk = limb.parent.is_none();
+            if !limb.puffs.is_empty() {
+                tips.push(self.puffs(ix, limb));
+                continue;
+            }
             let mut rng = Rng::from_text(&format!("{}v", limb.id));
             let mut mine = Vec::with_capacity(limb.twigs.len() * 2 + 1);
             for twig in &limb.twigs {
-                let k = if trunk { 0.42 + rng.unit() * 0.16 } else { 0.30 + rng.unit() * 0.12 };
+                let k = if trunk { 0.42 + rng.unit() * 0.16 } else { 0.30 + rng.unit() * 0.12 } * crown;
                 let end = twig.curve[3];
                 let born_end =
                     if trunk { limb.born - 0.1 + twig.from * 0.4 } else { limb.born + 1.0 + twig.from * 0.6 };
-                self.clump(ix, end, k, born_end, 0.3 + twig.from * 0.7, true);
+                self.clump(ix, end, k, SQUASH, born_end, 0.3 + twig.from * 0.7, true);
                 let mid = bezier(twig.curve[0], twig.curve[1], twig.curve[2], twig.curve[3], 0.55);
                 let born_mid =
                     if trunk { limb.born - 0.2 + twig.from * 0.4 } else { limb.born + 0.9 + twig.from * 0.6 };
-                self.clump(ix, mid, k * 0.8, born_mid, 0.3 + twig.from * 0.5, false);
-                mine.push(Tip { centre: end, radius: k });
-                mine.push(Tip { centre: mid, radius: k * 0.8 });
+                self.clump(ix, mid, k * 0.8, SQUASH, born_mid, 0.3 + twig.from * 0.5, false);
+                mine.push(Tip { centre: end, radius: k, flat: 1.0 });
+                mine.push(Tip { centre: mid, radius: k * 0.8, flat: 1.0 });
             }
             if !trunk {
-                let r = 0.42;
-                self.clump(ix, limb.curve[3], r, limb.born + 1.5, 1.0, true);
-                mine.push(Tip { centre: limb.curve[3], radius: r });
+                let r = 0.42 * crown;
+                self.clump(ix, limb.curve[3], r, SQUASH, limb.born + 1.5, 1.0, true);
+                mine.push(Tip { centre: limb.curve[3], radius: r, flat: 1.0 });
             }
             tips.push(mine);
         }
         tips
     }
 
-    fn clump(&mut self, limb: usize, centre: V3, rad: f32, born: f32, along: f32, tip: bool) {
-        let n = (rad / S).ceil() as i32 + 1;
+    fn puffs(&mut self, ix: usize, limb: &Limb) -> Vec<Tip> {
+        let trunk = limb.parent.is_none();
+        for puff in &limb.puffs {
+            let born = if trunk { limb.born - 0.2 + puff.from * 0.4 } else { limb.born + 0.9 + puff.from * 0.6 };
+            self.clump(ix, puff.centre, puff.radius, puff.flat, born, 0.3 + puff.from * 0.7, puff.from > 0.6);
+        }
+        limb.puffs.iter().map(|puff| Tip { centre: puff.centre, radius: puff.radius, flat: puff.flat }).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn clump(&mut self, limb: usize, centre: V3, rad: f32, flat: f32, born: f32, along: f32, tip: bool) {
+        let n = (rad / S).ceil() as i32;
+        let tall = if flat > 1.5 { (rad * 1.05 / flat / S).ceil() as i32 } else { n };
         let (a, b, c) = q(centre);
         let phase = (hash3(a, b, c) % 97) as f32 / 97.0;
         for gx in a - n..=a + n {
-            for gy in b - n..=b + n {
+            for gy in b - tall..=b + tall {
                 for gz in c - n..=c + n {
                     let x = (gx - NX / 2) as f32 * S - centre.x;
-                    let y = ((gy - OY) as f32 * S - centre.y) * 1.25;
+                    let y = ((gy - OY) as f32 * S - centre.y) * flat;
                     let z = (gz - NZ / 2) as f32 * S - centre.z;
                     let h = hash3(gx, gy, gz);
                     let k = (h % 97) as f32 / 97.0;
@@ -418,13 +548,15 @@ impl Voxels {
                         ready: false,
                         tip,
                         prio: 1,
+                        hue: None,
+                        cap: false,
                     });
                 }
             }
         }
     }
 
-    fn island(&mut self, tree: &Tree) {
+    pub(super) fn island(&mut self, tree: &Tree) {
         let mut rng = Rng::from_text("isle");
         let edge_r = 16.0;
         for x in -16..=16 {
@@ -449,7 +581,7 @@ impl Voxels {
     }
 }
 
-fn grass_cube(x: i32, z: i32, shade: f32, born: f32) -> Cube {
+pub(super) fn grass_cube(x: i32, z: i32, shade: f32, born: f32) -> Cube {
     Cube {
         x: (x + NX / 2) as u8,
         y: (OY - 1) as u8,
@@ -464,10 +596,12 @@ fn grass_cube(x: i32, z: i32, shade: f32, born: f32) -> Cube {
         ready: true,
         tip: false,
         prio: 0,
+        hue: None,
+        cap: false,
     }
 }
 
-fn soil_cube(x: i32, z: i32, y: i32, shade: f32, born: f32) -> Cube {
+pub(super) fn soil_cube(x: i32, z: i32, y: i32, shade: f32, born: f32) -> Cube {
     Cube {
         x: (x + NX / 2) as u8,
         y: (OY - y) as u8,
@@ -482,6 +616,8 @@ fn soil_cube(x: i32, z: i32, y: i32, shade: f32, born: f32) -> Cube {
         ready: true,
         tip: false,
         prio: 0,
+        hue: None,
+        cap: false,
     }
 }
 fn random_dir(rng: &mut Rng) -> V3 {
@@ -510,19 +646,37 @@ impl Voxels {
     }
 
     fn try_place(&mut self, tree: &Tree, tips: &[Vec<Tip>], leaf: &Leaf, index: usize) -> bool {
-        let Some(tip) = Self::tip_for(tree, tips, leaf).map(|tip| (tip.centre, tip.radius)) else {
-            return false;
-        };
         let mut rng = Rng::from_text(&leaf.key);
+        if tree.look.species != Species::Banyan {
+            return self.place_on_puffs(tips, leaf, index, &mut rng);
+        }
+        let Some(tip) = Self::tip_for(tree, tips, leaf) else { return false };
+        self.place_on(tip, leaf, index, &mut rng)
+    }
+
+    /// Spreads calls over a limb's foliage by its size, and tries the next round when one is full.
+    fn place_on_puffs(&mut self, tips: &[Vec<Tip>], leaf: &Leaf, index: usize, rng: &mut Rng) -> bool {
+        let Some(mine) = tips.get(leaf.limb).filter(|mine| !mine.is_empty()) else { return false };
+        let weight = |tip: &Tip| tip.radius * tip.radius;
+        let mut left = rng.unit() * mine.iter().map(weight).sum::<f32>();
+        let first = mine.iter().position(|tip| {
+            left -= weight(tip);
+            left <= 0.0
+        });
+        let first = first.unwrap_or(0);
+        (0..mine.len()).any(|ix| self.place_on(&mine[(first + ix) % mine.len()], leaf, index, rng))
+    }
+
+    fn place_on(&mut self, tip: &Tip, leaf: &Leaf, index: usize, rng: &mut Rng) -> bool {
         for _ in 0..24 {
-            let dir = random_dir(&mut rng);
-            if let Some((x, y, z)) = self.ray_candidate(tip.0, tip.1, dir) {
+            let dir = random_dir(rng);
+            if let Some((x, y, z)) = self.ray_candidate(tip, dir) {
                 self.place_call(x, y, z, leaf, index);
                 return true;
             }
         }
-        let dir = random_dir(&mut rng);
-        if let Some((x, y, z)) = self.fallback_cell(tip.0, tip.1, dir) {
+        let dir = random_dir(rng);
+        if let Some((x, y, z)) = self.fallback_cell(tip, dir) {
             self.place_call(x, y, z, leaf, index);
             return true;
         }
@@ -606,17 +760,21 @@ impl Voxels {
             ready: false,
             tip: false,
             prio: 3,
+            hue: None,
+            cap: false,
         });
     }
 
     /// First free cell just past the surface on this ray with a free axis
     /// neighbour to show a face through. Replacing the last foliage cell
     /// instead can bury the cube in a crevice between clumps.
-    fn ray_candidate(&self, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
+    fn ray_candidate(&self, tip: &Tip, dir: V3) -> Option<(i32, i32, i32)> {
+        let (centre, rad) = (tip.centre, tip.radius);
+        let along = V3 { y: dir.y / tip.flat, ..dir };
         let mut last_occ = false;
         let mut n = rad * 0.5;
         while n < rad * 2.0 {
-            let p = centre + dir * n;
+            let p = centre + along * n;
             let (x, y, z) = q(p);
             if inb(x, y, z) {
                 let slot = self.index[cell(x, y, z)];
@@ -633,7 +791,7 @@ impl Voxels {
         None
     }
 
-    fn cell_free(&self, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn cell_free(&self, x: i32, y: i32, z: i32) -> bool {
         if x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ {
             return true;
         }
@@ -662,7 +820,8 @@ impl Voxels {
             || (dir.z < -0.2 && free[5])
     }
 
-    fn fallback_cell(&self, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
+    fn fallback_cell(&self, tip: &Tip, dir: V3) -> Option<(i32, i32, i32)> {
+        let (centre, rad) = (tip.centre, tip.radius);
         let (a, b, c) = q(centre);
         let n = (rad * 1.7 / S).ceil() as i32 + 1;
         let mut best: Option<(f32, (i32, i32, i32))> = None;
@@ -681,6 +840,7 @@ impl Voxels {
                     }
                     let at = v3((gx - NX / 2) as f32 * S, (gy - OY) as f32 * S, (gz - NZ / 2) as f32 * S);
                     let away = at - centre;
+                    let away = V3 { y: away.y * tip.flat, ..away };
                     let len = away.length();
                     if len < rad * 0.5 || len > rad * 1.6 || len <= f32::EPSILON {
                         continue;
@@ -721,7 +881,7 @@ pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f3
 
 fn source(tree: &Tree) -> Source {
     let limb = |limb: &Limb| (limb.id.clone(), limb.born, limb.ended, limb.state);
-    Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
+    Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone(), look: tree.look }
 }
 
 impl Voxels {
@@ -956,7 +1116,11 @@ impl Voxels {
             let half = size * 0.5 + 0.035;
             let (va, vb, vc) = (view.ex * half, view.ey * half, view.ez * half);
             let leaf = if cube.leaf == NO_LEAF { None } else { Some(cube.leaf) };
-            let push = |facets: &mut Vec<Facet>, corners: [V2; 4], light: f32| {
+            let own = role == cube.role;
+            let snow = Role::Look(Hue::Snow);
+            let role = cube.hue.filter(|_| own).map_or(role, Role::Look);
+            let top = if cube.cap && own { snow } else { role };
+            let push = |facets: &mut Vec<Facet>, corners: [V2; 4], light: f32, role: Role| {
                 facets.push(Facet {
                     corners,
                     tone: Tone { role, light: shade * light, haze: 0.0 },
@@ -965,13 +1129,13 @@ impl Voxels {
                 });
             };
             if fx {
-                push(&mut self.facets_buf, quad(centre + va * sx as f32, vb, vc), view.lx);
+                push(&mut self.facets_buf, quad(centre + va * sx as f32, vb, vc), view.lx, role);
             }
             if fz {
-                push(&mut self.facets_buf, quad(centre + vc * sz as f32, va, vb), view.lz);
+                push(&mut self.facets_buf, quad(centre + vc * sz as f32, va, vb), view.lz, role);
             }
             if fy {
-                push(&mut self.facets_buf, quad(centre + vb * sy as f32, va, vc), TOP_LIGHT);
+                push(&mut self.facets_buf, quad(centre + vb * sy as f32, va, vc), TOP_LIGHT, top);
             }
         }
     }

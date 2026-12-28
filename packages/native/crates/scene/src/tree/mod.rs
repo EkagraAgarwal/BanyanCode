@@ -7,10 +7,14 @@
 //! [`Tree`] holds the shape and only changes when the session does. [`Voxels`] turns it into cube
 //! faces for one moment and one camera.
 
+mod habit;
+mod land;
+mod look;
 mod marks;
 mod shape;
 mod voxel;
 
+pub use look::{Detail, Ground, Hue, Look, Season, Species};
 pub use marks::{Neighbour, Sapling, Tag, saplings};
 pub use shape::Tree;
 pub use voxel::{Facet, Tone, VoxelFrame, Voxels, orbit, pan, zoom_at};
@@ -48,6 +52,8 @@ pub enum Role {
     Grass,
     /// Sides of the island.
     Soil,
+    /// A colour of the look, see [`Look`].
+    Look(Hue),
 }
 
 /// One agent. `parent` is an index into the same slice; the first entry is the lead.

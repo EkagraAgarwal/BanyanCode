@@ -2,6 +2,8 @@
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
 pub mod hub;
+pub mod tints;
+pub mod tree_look;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -64,6 +66,7 @@ pub const FEATURES: &[Feature] = &[
     // Profiles
     // Project settings
     // Tree look
+    tree_look::FEATURE,
     // Whole looks
     // Names and colours
     // Layout rules

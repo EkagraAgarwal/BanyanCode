@@ -19,6 +19,7 @@ use gpui_kit::{
     SharedString, Subscription, Window, canvas, div, px,
 };
 
+use crate::own::tree_look;
 use crate::paint::Shapes;
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
@@ -86,7 +87,12 @@ impl Grove {
                 Signal::Store(_) => this.sync(cx),
                 _ => {}
             }),
-            cx.observe_global_in::<Settings>(window, |_, _, cx| cx.notify()),
+            cx.observe_global_in::<Settings>(window, |this, _, cx| {
+                if this.tree.look() != tree_look::current(this.state.read(cx), cx) {
+                    this.sync(cx);
+                }
+                cx.notify();
+            }),
         ];
         let mut grove = Self {
             state,
@@ -197,6 +203,7 @@ impl Grove {
                 state: if root.run.is_live() { Growth::Growing } else { Growth::Resting },
             })
             .collect();
+        self.tree.wear(tree_look::current(state, cx));
         self.tree.sync(&limbs, &leaves);
         self.limbs = notes;
         cx.notify();
