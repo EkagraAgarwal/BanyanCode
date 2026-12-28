@@ -1,6 +1,6 @@
 //! Everything the views share: the live store, the open session, the playhead.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -49,6 +49,15 @@ impl Stage {
     ];
 }
 
+/// How far something the app asked the service for has come.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Load {
+    Waiting,
+    Ready,
+    /// With the reason in words.
+    Failed(SharedString),
+}
+
 /// What a view subscribes to. Ignore what you do not show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Signal {
@@ -85,6 +94,9 @@ pub struct AppState {
     pub new_agent: Option<String>,
     pub new_model: Option<ModelRef>,
     loading: HashSet<Id>,
+    /// Sessions whose messages did not load, with the reason.
+    failed: HashMap<Id, SharedString>,
+    list: Load,
     /// The connection to the service; dropping it disconnects.
     _link: Option<Task<()>>,
 }
@@ -110,6 +122,8 @@ impl AppState {
             new_agent: None,
             new_model: None,
             loading: HashSet::new(),
+            failed: HashMap::new(),
+            list: Load::Waiting,
             _link: None,
         };
         match source {
@@ -135,6 +149,32 @@ impl AppState {
     /// The moment views should draw: the playhead, or now.
     pub fn moment(&self) -> Millis {
         self.playhead.unwrap_or_else(now)
+    }
+
+    /// The session list. It stays ready once it has been here, also while the connection is away.
+    pub fn list_load(&self) -> Load {
+        if self.demo.is_some() { Load::Ready } else { self.list.clone() }
+    }
+
+    /// The messages of the shown session. A session that is truly empty is ready.
+    pub fn chat_load(&self) -> Load {
+        let Some(id) = self.shown().filter(|_| self.demo.is_none()) else { return Load::Ready };
+        if self.store.transcript(id).is_some_and(|known| known.loaded || !known.messages.is_empty()) {
+            return Load::Ready;
+        }
+        self.failed.get(id).map_or(Load::Waiting, |reason| Load::Failed(reason.clone()))
+    }
+
+    /// Asks again for whatever did not load.
+    pub fn load_again(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.list, Load::Failed(_)) {
+            self.list = Load::Waiting;
+            self.refresh(cx);
+        }
+        if let Some(id) = self.shown().cloned() {
+            self.load(id, cx);
+        }
+        cx.notify();
     }
 
     pub fn is_live(&self) -> bool {
@@ -241,7 +281,7 @@ impl AppState {
         T: 'static,
         F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
     {
-        self.call_or(what, cx, request, then, |_, _| {});
+        self.call_or(what, cx, request, then, |_, _, _| {});
     }
 
     /// Like [`Self::call_then`], and undoes something when the call fails.
@@ -251,7 +291,7 @@ impl AppState {
         cx: &mut Context<Self>,
         request: impl FnOnce(&Api) -> F,
         then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
-        failed: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        failed: impl FnOnce(&mut Self, SharedString, &mut Context<Self>) + 'static,
     ) where
         T: 'static,
         F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
@@ -259,7 +299,7 @@ impl AppState {
         let Some(api) = &self.api else {
             let reason = if self.demo.is_some() { "not available in the demo" } else { "the service is not connected" };
             self.notice(format!("Could not {what}: {reason}."), cx);
-            return failed(self, cx);
+            return failed(self, reason.into(), cx);
         };
         let request = request(api);
         cx.spawn(async move |this, cx| {
@@ -268,7 +308,7 @@ impl AppState {
                 Ok(value) => then(state, value, cx),
                 Err(error) => {
                     state.notice(format!("Could not {what}: {error}"), cx);
-                    failed(state, cx);
+                    failed(state, error.to_string().into(), cx);
                 }
             })
             .ok();
@@ -305,7 +345,7 @@ impl AppState {
                 state.open(id.clone(), cx);
                 state.deliver(id, prompt, cx);
             },
-            |_, cx| cx.emit(Signal::Ask(unsent.into())),
+            |_, _, cx| cx.emit(Signal::Ask(unsent.into())),
         );
     }
 
@@ -325,7 +365,7 @@ impl AppState {
                     |api| api.prompt(&id, prompt),
                     |_, _, _| {},
                     // The chat input emptied itself, so the words would be gone.
-                    |_, cx| cx.emit(Signal::Ask(unsent.into())),
+                    |_, _, cx| cx.emit(Signal::Ask(unsent.into())),
                 );
             }
         }
@@ -373,6 +413,7 @@ impl AppState {
         if self.api.is_none() || !self.loading.insert(id.clone()) {
             return;
         }
+        self.failed.remove(&id);
         let (session, stuck) = (id.clone(), id.clone());
         self.call_or(
             "load the session",
@@ -384,8 +425,9 @@ impl AppState {
                 cx.emit(Signal::Store(change));
                 cx.notify();
             },
-            move |state, cx| {
+            move |state, reason, cx| {
                 state.loading.remove(&stuck);
+                state.failed.insert(stuck, reason);
                 cx.notify();
             },
         );
@@ -466,11 +508,12 @@ impl AppState {
     /// Fetches everything that is not tied to one open session.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = SessionQuery { parent: Some(None), limit: SESSIONS, ..Default::default() };
-        self.call_then(
+        self.call_or(
             "list sessions",
             cx,
             |api| api.sessions(query),
             |state, page, cx| {
+                state.list = Load::Ready;
                 let change = state.store.set_sessions(page.items);
                 cx.emit(Signal::Store(change));
                 state.call_then(
@@ -483,6 +526,12 @@ impl AppState {
                         cx.notify();
                     },
                 );
+                cx.notify();
+            },
+            |state, reason, cx| {
+                if state.list != Load::Ready {
+                    state.list = Load::Failed(reason);
+                }
                 cx.notify();
             },
         );

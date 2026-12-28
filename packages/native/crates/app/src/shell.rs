@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::polish::screens;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -264,7 +265,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
         let view = match current {
-            Stage::Grove => panel(&self.grove).into_any_element(),
+            Stage::Grove => screens::over_grove(&self.state, panel(&self.grove).into_any_element(), cx),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
             Stage::Review => panel(&self.review).into_any_element(),
@@ -308,8 +309,13 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
+        let away = screens::service::page(&self.state, window, cx);
+        let bar = self.connection(p, cx).map(IntoElement::into_any_element);
+        let bar = screens::offline::strip(&self.state, bar, window, cx).filter(|_| away.is_none());
+        let over_sessions = screens::over_sessions(&self.state, panel(&self.sessions).into_any_element(), window, cx);
+        let over_chat = screens::over_chat(&self.state, panel(&self.chat).into_any_element(), window, cx);
         let settings = Settings::get(cx).clone();
         let stage = self.stage(p, cx).into_any_element();
         v_flex()
@@ -338,7 +344,7 @@ impl Render for Shell {
                 })
             }))
             .child(self.title_bar(p, cx))
-            .children(self.connection(p, cx))
+            .children(bar)
             .child(
                 h_flex()
                     .flex_1()
@@ -352,7 +358,7 @@ impl Render for Shell {
                                 .border_r_1()
                                 .border_color(p.line)
                                 .bg(if settings.window.see_sidebars { Palette::sheer(p.raised, cx) } else { p.raised })
-                                .child(panel(&self.sessions)),
+                                .child(over_sessions),
                         )
                     })
                     // Without a zero minimum the split keeps its own width and runs off a small window.
@@ -364,13 +370,14 @@ impl Render for Shell {
                                     div()
                                         .size_full()
                                         .when(!settings.window.see_chat, |chat| chat.bg(p.bg))
-                                        .child(panel(&self.chat)),
+                                        .child(over_chat),
                                 ),
                             )
                             .into_any_element()
                     } else {
                         stage
-                    })),
+                    }))
+                    .map(|row| away.unwrap_or_else(|| row.into_any_element())),
             )
     }
 }

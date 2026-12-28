@@ -13,7 +13,7 @@ use crate::runtime;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-const NOT_INSTALLED: &str = "BanyanCode is not installed. Run npm install -g banyancode, then try again.";
+pub(crate) const NOT_INSTALLED: &str = "BanyanCode is not installed. Run npm install -g banyancode, then try again.";
 
 #[derive(Clone)]
 pub struct Endpoint {

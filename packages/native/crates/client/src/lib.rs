@@ -5,6 +5,7 @@
 //! * [`discovery`]: finds (or starts) the background service.
 //! * [`api`]: typed HTTP calls and BanyanCode RPCs.
 //! * [`events`]: the reconnecting server event stream.
+//! * [`failure`]: why the service could not be reached, and what to do about it.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`demo`]: a scripted session that needs no server and no model.
 
@@ -12,6 +13,7 @@ pub mod api;
 pub mod demo;
 pub mod discovery;
 pub mod events;
+pub mod failure;
 pub mod model;
 pub mod pty;
 pub mod runtime;

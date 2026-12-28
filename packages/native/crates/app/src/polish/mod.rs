@@ -6,7 +6,7 @@ mod motion;
 mod notices;
 mod numbers;
 mod panels;
-mod screens;
+pub mod screens;
 mod states;
 
 use gpui_kit::component::switch::Switch as Toggle;
