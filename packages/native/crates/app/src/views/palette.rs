@@ -146,6 +146,7 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
         dialog
             .w(width)
             .shadow(Vec::new())
+            .on_ok(|_, _, _| false)
             .margin_top(window.viewport_size().height * 0.12)
             .close_button(false)
             .on_close(|_, window, cx| theme::preview(None, window, cx))
