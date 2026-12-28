@@ -84,6 +84,9 @@ pub struct AppState {
     /// Picked in the composer for the next new session. None leaves the server's default.
     pub new_agent: Option<String>,
     pub new_model: Option<ModelRef>,
+    /// Questions that were waiting when their folder was first read, so not news.
+    pub found: HashSet<String>,
+    read: HashSet<(&'static str, String)>,
     loading: HashSet<Id>,
     /// The connection to the service; dropping it disconnects.
     _link: Option<Task<()>>,
@@ -109,6 +112,8 @@ impl AppState {
             demo: None,
             new_agent: None,
             new_model: None,
+            found: HashSet::new(),
+            read: HashSet::new(),
             loading: HashSet::new(),
             _link: None,
         };
@@ -502,43 +507,68 @@ impl AppState {
     }
 
     fn load_folder(&mut self, cx: &mut Context<Self>) {
-        self.fetch("list agents", Change::Catalog, cx, |api, dir| api.agents(dir), |store, _, it| store.agents = it);
-        self.fetch("list models", Change::Catalog, cx, |api, dir| api.models(dir), |store, _, it| store.models = it);
+        self.fetch(
+            "list agents",
+            Change::Catalog,
+            cx,
+            |api, dir| api.agents(dir),
+            |state, _, it| state.store.agents = it,
+        );
+        self.fetch(
+            "list models",
+            Change::Catalog,
+            cx,
+            |api, dir| api.models(dir),
+            |state, _, it| state.store.models = it,
+        );
         self.fetch(
             "list providers",
             Change::Catalog,
             cx,
             |api, dir| api.providers(dir),
-            |store, _, it| store.providers = it,
+            |state, _, it| state.store.providers = it,
         );
         self.fetch(
             "list commands",
             Change::Catalog,
             cx,
             |api, dir| api.commands(dir),
-            |store, _, it| store.commands = it,
+            |state, _, it| state.store.commands = it,
         );
         self.fetch(
             "read permissions",
             Change::Permissions,
             cx,
             |api, dir| api.permissions(dir),
-            |store, dir, it| store.set_permissions(dir, it),
+            |state, dir, it| {
+                state.take_note(dir, "permission", it.iter().map(|ask| &ask.id));
+                state.store.set_permissions(dir, it);
+            },
         );
         self.fetch(
             "read questions",
             Change::Forms,
             cx,
             |api, dir| api.forms(dir),
-            |store, dir, it| store.set_forms(dir, it),
+            |state, dir, it| {
+                state.take_note(dir, "form", it.iter().map(|form| &form.id));
+                state.store.set_forms(dir, it);
+            },
         );
         self.fetch(
             "read usage limits",
             Change::Catalog,
             cx,
             |api, dir| api.limits(dir),
-            |store, _, it| store.limits = it,
+            |state, _, it| state.store.limits = it,
         );
+    }
+
+    /// The first list of a folder only shows what was already waiting there.
+    fn take_note<'a>(&mut self, dir: &str, kind: &'static str, ids: impl Iterator<Item = &'a String>) {
+        if self.read.insert((kind, dir.to_owned())) {
+            self.found.extend(ids.cloned());
+        }
     }
 
     fn fetch<T, F>(
@@ -547,7 +577,7 @@ impl AppState {
         change: Change,
         cx: &mut Context<Self>,
         request: impl FnOnce(&Api, &str) -> F,
-        put: impl FnOnce(&mut Store, &str, T) + 'static,
+        put: impl FnOnce(&mut Self, &str, T) + 'static,
     ) where
         T: 'static,
         F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
@@ -559,7 +589,7 @@ impl AppState {
                 if state.directory != dir {
                     return;
                 }
-                put(&mut state.store, &dir, answer);
+                put(state, &dir, answer);
                 cx.emit(Signal::Store(change));
             }
         });

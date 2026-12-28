@@ -130,7 +130,7 @@ impl Shell {
     fn alert(&mut self, window: &Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         // Everything already running or waiting at connect is old news.
-        let alerts = self.alerts.next(&state.store);
+        let alerts = self.alerts.next(&state.store, &state.found);
         if window.is_window_active() || !Settings::get(cx).notifications {
             return;
         }

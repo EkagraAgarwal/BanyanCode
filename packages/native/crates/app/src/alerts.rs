@@ -20,10 +20,10 @@ pub struct Alerts {
 }
 
 impl Alerts {
-    /// The alerts for whatever changed since the last call. The first call only takes note.
+    /// The alerts for whatever changed since the last call. `found` were waiting before the app looked.
     ///
     /// Subagents stay quiet when they finish, because their lead goes on, but not when they ask.
-    pub fn next(&mut self, store: &Store) -> Vec<Alert> {
+    pub fn next(&mut self, store: &Store, found: &HashSet<String>) -> Vec<Alert> {
         let mut alerts = Vec::new();
         for session in store.sessions.values().filter(|session| session.info.parent.is_none()) {
             let live = session.run.is_live();
@@ -40,7 +40,7 @@ impl Alerts {
         let open: Vec<_> = permissions.chain(forms).collect();
         self.asked.retain(|id| open.iter().any(|(known, ..)| *known == id));
         for (id, session, title) in open {
-            if self.asked.insert(id.clone()) {
+            if self.asked.insert(id.clone()) && !found.contains(id) {
                 let body = store.session(session).map(name).unwrap_or_default();
                 alerts.push(Alert { session: session.clone(), title: title.into(), body });
             }
@@ -69,6 +69,27 @@ mod tests {
         (store, seed.active)
     }
 
+    #[test]
+    fn a_question_that_already_waited_is_not_news() {
+        let (mut store, id) = store();
+        let mut alerts = Alerts::default();
+        let ask = |ask: &str| banyan_client::PermissionRequest {
+            id: ask.into(),
+            session: id.clone(),
+            action: "edit".into(),
+            resources: Vec::new(),
+            save: None,
+            metadata: Default::default(),
+            message: None,
+        };
+        let found = HashSet::from(["old".to_owned()]);
+        store.permissions.push(ask("old"));
+        assert_eq!(alerts.next(&store, &found), []);
+        store.permissions.push(ask("new"));
+        assert_eq!(alerts.next(&store, &found).len(), 1);
+        assert_eq!(alerts.next(&store, &found), []);
+    }
+
     fn run(store: &mut Store, id: &Id, state: RunState) {
         store.sessions.get_mut(id).unwrap().run = state;
     }
@@ -77,14 +98,14 @@ mod tests {
     fn tells_once_that_a_session_finished() {
         let (mut store, id) = store();
         let mut alerts = Alerts::default();
-        assert_eq!(alerts.next(&store), []);
+        assert_eq!(alerts.next(&store, &HashSet::new()), []);
         run(&mut store, &id, RunState::Writing);
-        assert_eq!(alerts.next(&store), []);
+        assert_eq!(alerts.next(&store, &HashSet::new()), []);
         run(&mut store, &id, RunState::Idle);
-        let told = alerts.next(&store);
+        let told = alerts.next(&store, &HashSet::new());
         assert_eq!(told.len(), 1);
         assert_eq!((told[0].session.clone(), told[0].title.as_str()), (id, "Done"));
-        assert_eq!(alerts.next(&store), []);
+        assert_eq!(alerts.next(&store, &HashSet::new()), []);
     }
 
     #[test]
@@ -92,9 +113,9 @@ mod tests {
         let (mut store, id) = store();
         let mut alerts = Alerts::default();
         run(&mut store, &id, RunState::Working);
-        alerts.next(&store);
+        alerts.next(&store, &HashSet::new());
         run(&mut store, &id, RunState::Interrupted);
-        assert_eq!(alerts.next(&store), []);
+        assert_eq!(alerts.next(&store, &HashSet::new()), []);
     }
 
     #[test]
@@ -103,8 +124,8 @@ mod tests {
         let child = store.children(&id)[0].info.id.clone();
         let mut alerts = Alerts::default();
         run(&mut store, &child, RunState::Working);
-        alerts.next(&store);
+        alerts.next(&store, &HashSet::new());
         run(&mut store, &child, RunState::Idle);
-        assert_eq!(alerts.next(&store), []);
+        assert_eq!(alerts.next(&store, &HashSet::new()), []);
     }
 }
