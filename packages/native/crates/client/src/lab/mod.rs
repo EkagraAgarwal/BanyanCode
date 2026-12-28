@@ -2,6 +2,7 @@
 
 pub mod atlas;
 pub mod forest;
+pub mod cutaway;
 pub mod history;
 pub mod timelapse;
 pub mod layers;
@@ -10,3 +11,4 @@ pub mod tunnels;
 pub mod metro;
 pub mod touches;
 pub mod tour;
+pub mod walk;

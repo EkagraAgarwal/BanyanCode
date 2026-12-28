@@ -6,3 +6,5 @@ pub mod layers;
 pub mod metro;
 
 pub mod forest;
+pub mod cutaway;
+pub mod walk;

@@ -2,6 +2,7 @@
 //!
 //! A view is one file here with a `VIEW` constant. It lists itself with one `mod` line and one line in `views!`.
 
+pub mod cutaway;
 pub mod eye;
 pub mod layers;
 pub mod forest;
@@ -10,6 +11,7 @@ pub mod parts;
 pub mod timelapse;
 pub mod tunnels;
 pub mod tour;
+pub mod walk;
 
 use std::collections::HashMap;
 
@@ -38,6 +40,8 @@ views! {
     layers;
     tour;
     forest;
+    walk;
+    cutaway;
 }
 
 /// What a lab view gets to work with.
