@@ -79,6 +79,8 @@ pub struct Graph {
     path_map: HashMap<String, u32>,
     path_map_lower: HashMap<String, u32>,
     lower_paths: Vec<String>,
+    /// Files by name in small letters, for paths that lost their first folders.
+    by_name: HashMap<String, Vec<u32>>,
     grid: FlatGrid,
     grid_cell: f32,
     edge_order: Vec<u32>,
@@ -1295,6 +1297,14 @@ impl Graph {
         for (ix, path) in lower_paths.iter().enumerate() {
             path_map_lower.entry(path.clone()).or_insert(ix as u32);
         }
+        let mut by_name: HashMap<String, Vec<u32>> = HashMap::new();
+        for (ix, path) in lower_paths.iter().enumerate() {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            match by_name.get_mut(name) {
+                Some(same) => same.push(ix as u32),
+                None => drop(by_name.insert(name.to_owned(), vec![ix as u32])),
+            }
+        }
         let grid_cell = if n == 0 {
             1.0
         } else {
@@ -1353,6 +1363,7 @@ impl Graph {
             path_map,
             path_map_lower,
             lower_paths,
+            by_name,
             grid,
             grid_cell,
             edge_rank: rank_of(&edge_order),
@@ -1402,19 +1413,15 @@ impl Graph {
             return Some(found);
         }
         // Last resort for a truncated relative path: the known path that
-        // ends with it, shortest first. Only runs on a miss, so the common
-        // absolute-path lookup stays a couple of hash probes.
+        // ends with it, shortest first. It has the same name, so only files
+        // of that name are read.
         let needle = format!("/{lower}");
-        let mut best: Option<(usize, u32)> = None;
-        for (ix, path) in self.lower_paths.iter().enumerate() {
-            if path.ends_with(&needle) {
-                let candidate = (path.len(), ix as u32);
-                if best.is_none_or(|current| candidate < current) {
-                    best = Some(candidate);
-                }
-            }
-        }
-        best.map(|entry| entry.1)
+        let same_name = self.by_name.get(lower.rsplit('/').next().unwrap_or_default())?;
+        same_name
+            .iter()
+            .filter(|ix| self.lower_paths[**ix as usize].ends_with(&needle))
+            .min_by_key(|ix| (self.lower_paths[**ix as usize].len(), **ix))
+            .copied()
     }
 
     pub fn neighbours(&self, ix: u32) -> impl Iterator<Item = (u32, bool)> {

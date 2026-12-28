@@ -626,3 +626,61 @@ fn detail_and_hit_match_a_plain_search_of_everything() {
         }
     }
 }
+
+/// What `index_of` promises, read literally: the longest known end of the path, then the same without
+/// regard to case, then the shortest known path that ends with all of it.
+fn plain_index_of(paths: &[String], query: &str) -> Option<u32> {
+    let tidy = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_owned();
+    let query = tidy(query).trim_start_matches("./").to_owned();
+    if query.is_empty() {
+        return None;
+    }
+    let whole = !query.starts_with('/') && !query.starts_with("D:") && query.contains('/');
+    let find = |query: &str, known: &[String]| {
+        let ends = (0..query.len()).filter(|at| {
+            let start = *at == 0 || query[*at..].starts_with('/') || query[..*at].ends_with('/');
+            start && !(whole && !query[*at..].trim_start_matches('/').contains('/'))
+        });
+        ends.filter_map(|at| known.iter().position(|path| *path == query[at..])).next()
+    };
+    let known: Vec<String> = paths.iter().map(|path| tidy(path)).collect();
+    let lower: Vec<String> = known.iter().map(|path| path.to_lowercase()).collect();
+    let small = query.to_lowercase();
+    let longer = || {
+        let ends = lower.iter().enumerate().filter(|(_, path)| path.ends_with(&format!("/{small}")));
+        ends.min_by_key(|(ix, path)| (path.len(), *ix)).map(|(ix, _)| ix)
+    };
+    find(&query, &known).or_else(|| find(&small, &lower)).or_else(longer).map(|ix| ix as u32)
+}
+
+#[test]
+fn paths_are_found_as_a_plain_search_finds_them() {
+    const PARTS: [&str; 7] = ["src", "Lib", "core", "a", "Main.rs", "main.rs", "index.ts"];
+    let mut found = 0;
+    for seed in 0..40 {
+        let mut rng = Rng::new(seed);
+        let mut path = |most: usize| -> Vec<&str> {
+            (0..1 + rng.next_u64() as usize % most).map(|_| PARTS[rng.next_u64() as usize % PARTS.len()]).collect()
+        };
+        let paths: Vec<String> = (0..40).map(|_| path(5).join("/")).collect();
+        let graph = Graph::layout(paths.iter().map(|path| file(path, 1)).collect(), Vec::new(), 2);
+        for path in &paths {
+            let ix = graph.index_of(path).expect("a known path") as usize;
+            assert_eq!(paths[ix], *path);
+        }
+        for ix in 0..200 {
+            let parts = path(6);
+            let query = match ix % 5 {
+                0 => format!("/home/me/{}", parts.join("/")),
+                1 => format!("D:\\work\\{}", parts.join("\\")),
+                2 => parts.join("/").to_uppercase(),
+                3 => format!("./{}/", parts.join("/")),
+                _ => parts.join("/"),
+            };
+            let known = graph.index_of(&query);
+            assert_eq!(known, plain_index_of(&paths, &query), "seed {seed}: {query}");
+            found += usize::from(known.is_some());
+        }
+    }
+    assert!(found > 1000, "only {found} queries found a file");
+}
