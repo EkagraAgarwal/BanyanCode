@@ -515,7 +515,10 @@ fn tool_item(message: &Id, tool: &ToolPart, running_then: bool) -> Item {
     let input = tool.state.input();
     let live = running_then || tool.state.is_live();
     let kind = ToolKind::of(&tool.name);
-    let (verb, target) = words::describe(&tool.name, input, live);
+    let (verb, mut target) = words::describe(&tool.name, input, live);
+    if target.is_empty() && kind == ToolKind::Edit && !running_then {
+        target = words::changed(tool.state.metadata());
+    }
     let failed = match &tool.state {
         ToolState::Error { error, .. } if !running_then => Some(first_line(&error.message)),
         // A command that exits with an error completes as a tool call but failed for the reader.
