@@ -2,23 +2,20 @@
 //!
 //! A view is one file here with a `VIEW` constant. It lists itself with one `mod` line and one line in `views!`.
 
-pub mod cutaway;
 pub mod eye;
-pub mod layers;
+pub mod flipbook;
 pub mod forest;
 pub mod library;
+pub mod metro;
 pub mod parts;
+pub mod pip;
+pub mod poster;
+pub mod rings;
+pub mod sheets;
 pub mod timelapse;
 pub mod tunnels;
-pub mod tour;
-pub mod walk;
-pub mod flipbook;
-pub mod library;
-pub mod parts;
-pub mod poster;
-pub mod sheets;
-pub mod pip;
 pub mod twins;
+pub mod walk;
 
 use std::collections::HashMap;
 
@@ -44,11 +41,10 @@ macro_rules! views {
 views! {
     timelapse;
     tunnels;
-    layers;
-    tour;
+    metro;
     forest;
+    rings;
     walk;
-    cutaway;
     poster;
     flipbook;
     pip;
