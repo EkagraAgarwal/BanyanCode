@@ -5,3 +5,4 @@ pub mod radar;
 pub mod pulse;
 pub mod claims;
 pub mod board;
+pub mod playbooks;
