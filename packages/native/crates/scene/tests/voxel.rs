@@ -332,3 +332,50 @@ fn facets_and_sync_stay_within_budget() {
     assert!(facets_ms < 2.5, "{facets_ms:.2} ms per facets call");
     assert!(sync_ms < 15.0, "{sync_ms:.2} ms per sync");
 }
+
+#[test]
+fn odd_sessions_still_give_a_sound_tree() {
+    const TIMES: [f32; 7] = [0.0, 3.0, -4.0, 1e9, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+    const STATES: [Growth; 5] = [Growth::Growing, Growth::Waiting, Growth::Resting, Growth::Done, Growth::Failed];
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |limit: usize| (rng.next_u64() % limit as u64) as usize;
+        let known: Vec<LimbInput> = (0..pick(9))
+            .map(|ix| LimbInput {
+                id: ["", "same", "ses_1", "ses_2"][pick(4)].into(),
+                // Itself, a later one or none at all.
+                parent: (pick(4) != 0).then(|| [ix, pick(12), usize::MAX][pick(3)]),
+                born: TIMES[pick(7)],
+                ended: (pick(2) == 0).then(|| TIMES[pick(7)]),
+                state: STATES[pick(5)],
+            })
+            .collect();
+        let mut calls = leaves(pick(60), 10);
+        for call in &mut calls {
+            call.born = TIMES[pick(7)];
+            call.key.truncate(5 + pick(2));
+        }
+        let mut tree = Tree::new(TIMES[pick(7)]);
+        tree.sync(&known, &calls);
+        let mut voxels = Voxels::default();
+        for now in TIMES {
+            for motion in [true, false] {
+                let view = camera(TIMES[pick(7)], TIMES[pick(3)]);
+                for face in voxels.facets(&tree, now, &view, motion).facets {
+                    assert!(face.corners.iter().all(|at| at.x.is_finite() && at.y.is_finite()), "seed {seed}");
+                    assert!(face.tone.light.is_finite() && face.tone.haze.is_finite(), "seed {seed} at {now}");
+                    assert!(face.leaf.is_none_or(|leaf| tree.leaf_key(leaf).is_some()));
+                }
+                voxels.hit(v2(f32::NAN, 3.0));
+                for tag in tree.tags(now, &view) {
+                    assert!(tag.anchor.x.is_finite() && tag.anchor.y.is_finite(), "seed {seed}: a label at {tag:?}");
+                    assert!(tag.alpha.is_finite() && tag.limb < known.len());
+                }
+            }
+        }
+        let (reach, low, high) = voxels.extent();
+        assert!(reach.is_finite() && low.is_finite() && high.is_finite());
+        voxels.rebuild(f32::NAN);
+        voxels.facets(&tree, 1.0, &camera(0.0, 0.0), true);
+    }
+}
