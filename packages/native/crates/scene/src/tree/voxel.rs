@@ -1,23 +1,35 @@
-//! The banyan as a grid of cubes, built from the same curves as the flat tree.
+//! The banyan as a grid of cubes, built around the curves in [`super::shape`].
 //!
 //! The grid is rebuilt only when the tree changes. Per frame we only
 //! re-project the cubes, so `facets` is a flat loop over reused buffers.
 
-use super::frame::{Look, Tone};
-use super::shape::{Leaf, Tree};
+use super::shape::{Leaf, Limb, Tree};
 use super::{Growth, Role};
 use crate::anim::sprout;
 use crate::camera::Camera;
 use crate::math::{Rng, V2, V3, bezier, v2, v3};
 
-const S: f32 = 0.145;
+/// Side of a cube in world units.
+pub(super) const SIDE: f32 = 0.145;
+const S: f32 = SIDE;
 const NX: i32 = 84;
 const NY: i32 = 56;
 const NZ: i32 = 84;
 const OY: i32 = 8;
 const GRID: usize = (NX * NY * NZ) as usize;
 const NO_LEAF: u32 = u32::MAX;
-const GROUND: u16 = u16::MAX;
+pub(super) const GROUND: u16 = u16::MAX;
+pub(super) const TOP_LIGHT: f32 = 1.18;
+
+/// A palette role with light and distance applied on top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
+    pub role: Role,
+    /// 1 is the role's own colour; below darkens, above lightens.
+    pub light: f32,
+    /// 0 is in front, 1 has faded into the background.
+    pub haze: f32,
+}
 
 /// One visible cube face, ready to paint. Corners in order around the face, in pixels.
 #[derive(Clone, Copy, Debug)]
@@ -36,11 +48,9 @@ pub struct VoxelFrame<'a> {
     pub moving: bool,
 }
 
-impl VoxelFrame<'_> {
-    /// Front-most face under the pointer. Facets are back to front, so scan reversed.
-    pub fn hit(&self, at: V2) -> Option<&Facet> {
-        self.facets.iter().rev().find(|facet| inside(facet.corners, at))
-    }
+/// Front-most face under the pointer. Facets are back to front, so scan reversed.
+fn front(facets: &[Facet], at: V2) -> Option<&Facet> {
+    facets.iter().rev().find(|facet| inside(facet.corners, at))
 }
 
 fn inside(corners: [V2; 4], at: V2) -> bool {
@@ -72,32 +82,17 @@ struct Cube {
     prio: u8,
 }
 
+/// One round of foliage, for placing tool calls on it.
 struct Tip {
     centre: V3,
     radius: f32,
 }
-struct CallSig {
-    key: String,
-    index: u32,
-    limb: usize,
-    twig: usize,
-    along: u32,
-    offset: [u32; 3],
-    role: u8,
-    born: u32,
-    failed: bool,
-    live: bool,
-}
 
-/// What the grid was built from. Compared in full for tool leaves, so a
-/// changed born/role/key rebuilds, while an unchanged tree costs a scan.
-#[derive(Default)]
-struct Sig {
-    limbs: Vec<String>,
-    meta: Vec<(u32, Option<u32>, u8)>,
-    calls: Vec<CallSig>,
-    leaves: usize,
-    last: Option<String>,
+/// What the grid was built from: each limb's id, birth, end and state, and every tool call.
+#[derive(Default, PartialEq)]
+struct Source {
+    limbs: Vec<(String, f32, Option<f32>, Growth)>,
+    calls: Vec<Leaf>,
 }
 
 const fn cell(x: i32, y: i32, z: i32) -> usize {
@@ -117,7 +112,7 @@ fn q(p: V3) -> (i32, i32, i32) {
     (round_js(p.x / S) as i32 + NX / 2, round_js(p.y / S) as i32 + OY, round_js(p.z / S) as i32 + NZ / 2)
 }
 
-fn hash3(x: i32, y: i32, z: i32) -> u32 {
+pub(super) fn hash3(x: i32, y: i32, z: i32) -> u32 {
     (x as u32).wrapping_mul(73856093) ^ (y as u32).wrapping_mul(19349663) ^ (z as u32).wrapping_mul(83492791)
 }
 
@@ -135,36 +130,6 @@ fn as_u8(v: i32) -> u8 {
     u8::try_from(v).unwrap_or(u8::MAX)
 }
 
-fn role_code(role: Role) -> u8 {
-    match role {
-        Role::Wood => 0,
-        Role::WoodLight => 1,
-        Role::Ground => 2,
-        Role::Grass => 3,
-        Role::Soil => 4,
-        Role::Foliage => 5,
-        Role::Read => 6,
-        Role::Search => 7,
-        Role::Edit => 8,
-        Role::Shell => 9,
-        Role::Verify => 10,
-        Role::Web => 11,
-        Role::Agent => 12,
-        Role::Sap => 13,
-        Role::Attention => 14,
-        Role::Error => 15,
-    }
-}
-
-fn growth_code(state: Growth) -> u8 {
-    match state {
-        Growth::Growing => 0,
-        Growth::Waiting => 1,
-        Growth::Resting => 2,
-        Growth::Done => 3,
-        Growth::Failed => 4,
-    }
-}
 /// A voxel build of one tree. Sync it when the tree changes, then ask for
 /// facets per frame.
 pub struct Voxels {
@@ -174,9 +139,8 @@ pub struct Voxels {
     occ: Vec<u8>,
     facets_buf: Vec<Facet>,
     sizes: Vec<f32>,
-    sig: Sig,
+    built: Source,
     order: (i8, i8, i8),
-    built_density: f32,
     rebuild_at: Option<f32>,
     ripple_span: f32,
 }
@@ -190,9 +154,8 @@ impl Default for Voxels {
             occ: Vec::new(),
             facets_buf: Vec::new(),
             sizes: Vec::new(),
-            sig: Sig::default(),
+            built: Source::default(),
             order: (0, 0, 0),
-            built_density: 1.0,
             rebuild_at: None,
             ripple_span: 0.0,
         }
@@ -202,8 +165,8 @@ impl Default for Voxels {
 impl Voxels {
     /// Rebuilds the grid when the tree changed. Cheap when nothing changed.
     pub fn sync(&mut self, tree: &Tree) {
-        if !self.sig_matches(tree) {
-            self.build(tree, self.built_density);
+        if !self.matches(tree) {
+            self.build(tree);
         }
     }
 
@@ -212,46 +175,17 @@ impl Voxels {
         self.rebuild_at = Some(clean(now, 0.0));
     }
 
-    fn sig_matches(&self, tree: &Tree) -> bool {
-        if self.sig.leaves != tree.leaves.len()
-            || self.sig.last.as_deref() != tree.leaves.last().and_then(|leaf| leaf.key.as_deref())
-        {
-            return false;
-        }
-        let limbs_ok = self.sig.limbs.len() == tree.limbs.len()
-            && self.sig.limbs.iter().zip(&tree.limbs).all(|(known, limb)| known == &limb.id);
-        if !limbs_ok {
-            return false;
-        }
-        let meta_ok = self.sig.meta.len() == tree.limbs.len()
-            && self.sig.meta.iter().zip(&tree.limbs).all(|(known, limb)| {
-                known.0 == limb.born.to_bits()
-                    && known.1 == limb.ended.map(f32::to_bits)
-                    && known.2 == growth_code(limb.state)
-            });
-        if !meta_ok {
-            return false;
-        }
-        let calls = tree.leaves.iter().enumerate().filter(|(_, leaf)| leaf.key.is_some());
-        tree.leaves.iter().filter(|leaf| leaf.key.is_some()).count() == self.sig.calls.len()
-            && self.sig.calls.iter().zip(calls).all(|(known, (index, leaf))| {
-                known.key == leaf.key.as_deref().unwrap_or_default()
-                    && known.index == index as u32
-                    && known.limb == leaf.limb
-                    && known.twig == leaf.twig
-                    && known.along == leaf.along.to_bits()
-                    && known.offset == [leaf.offset.x.to_bits(), leaf.offset.y.to_bits(), leaf.offset.z.to_bits()]
-                    && known.role == role_code(leaf.role)
-                    && known.born == leaf.born.to_bits()
-                    && known.failed == leaf.failed
-                    && known.live == leaf.live
+    fn matches(&self, tree: &Tree) -> bool {
+        self.built.calls == tree.leaves
+            && self.built.limbs.len() == tree.limbs.len()
+            && self.built.limbs.iter().zip(&tree.limbs).all(|((id, born, ended, state), limb)| {
+                *id == limb.id && *born == limb.born && *ended == limb.ended && *state == limb.state
             })
     }
 }
 
 impl Voxels {
-    fn build(&mut self, tree: &Tree, density: f32) {
-        let density = clean(density, 1.0).clamp(0.0, 1.0);
+    fn build(&mut self, tree: &Tree) {
         // New cubes come out unsorted; forget the last painter signs so the
         // next facets() call sorts them even at the same angles.
         self.order = (0, 0, 0);
@@ -264,8 +198,7 @@ impl Voxels {
             self.index.fill(-1);
         }
         if tree.limbs.is_empty() {
-            self.sig = make_sig(tree);
-            self.built_density = density;
+            self.built = source(tree);
             return;
         }
         if self.rebuild_at.is_none() {
@@ -275,15 +208,14 @@ impl Voxels {
         }
         self.wood(tree);
         self.roots(tree);
-        let scale = 0.75 + 0.25 * density;
-        let tips = self.clumps(tree, scale);
+        let tips = self.clumps(tree);
         self.calls(tree, &tips);
         self.island(tree);
         self.repair_calls(tree, &tips);
-        self.finish(tree, density);
+        self.finish(tree);
     }
 
-    fn finish(&mut self, tree: &Tree, density: f32) {
+    fn finish(&mut self, tree: &Tree) {
         self.cubes.clear();
         self.ripple_span = 0.0;
         for cube in &self.all {
@@ -295,8 +227,7 @@ impl Voxels {
                 self.cubes.push(*cube);
             }
         }
-        self.sig = make_sig(tree);
-        self.built_density = density;
+        self.built = source(tree);
     }
 
     fn exposed(&self, cube: Cube) -> bool {
@@ -423,14 +354,14 @@ impl Voxels {
 }
 
 impl Voxels {
-    fn clumps(&mut self, tree: &Tree, scale: f32) -> Vec<Vec<Tip>> {
+    fn clumps(&mut self, tree: &Tree) -> Vec<Vec<Tip>> {
         let mut tips = Vec::with_capacity(tree.limbs.len());
         for (ix, limb) in tree.limbs.iter().enumerate() {
             let trunk = limb.parent.is_none();
             let mut rng = Rng::from_text(&format!("{}v", limb.id));
             let mut mine = Vec::with_capacity(limb.twigs.len() * 2 + 1);
             for twig in &limb.twigs {
-                let k = (if trunk { 0.42 + rng.unit() * 0.16 } else { 0.30 + rng.unit() * 0.12 }) * scale;
+                let k = if trunk { 0.42 + rng.unit() * 0.16 } else { 0.30 + rng.unit() * 0.12 };
                 let end = twig.curve[3];
                 let born_end =
                     if trunk { limb.born - 0.1 + twig.from * 0.4 } else { limb.born + 1.0 + twig.from * 0.6 };
@@ -443,7 +374,7 @@ impl Voxels {
                 mine.push(Tip { centre: mid, radius: k * 0.8 });
             }
             if !trunk {
-                let r = 0.42 * scale;
+                let r = 0.42;
                 self.clump(ix, limb.curve[3], r, limb.born + 1.5, 1.0, true);
                 mine.push(Tip { centre: limb.curve[3], radius: r });
             }
@@ -558,9 +489,6 @@ fn random_dir(rng: &mut Rng) -> V3 {
 impl Voxels {
     fn calls(&mut self, tree: &Tree, tips: &[Vec<Tip>]) {
         for (index, leaf) in tree.leaves.iter().enumerate() {
-            if leaf.key.is_none() {
-                continue;
-            }
             self.try_place(tree, tips, leaf, index);
         }
     }
@@ -578,11 +506,10 @@ impl Voxels {
     }
 
     fn try_place(&mut self, tree: &Tree, tips: &[Vec<Tip>], leaf: &Leaf, index: usize) -> bool {
-        let Some(key) = &leaf.key else { return false };
         let Some(tip) = Self::tip_for(tree, tips, leaf).map(|tip| (tip.centre, tip.radius)) else {
             return false;
         };
-        let mut rng = Rng::from_text(key);
+        let mut rng = Rng::from_text(&leaf.key);
         for _ in 0..24 {
             let dir = random_dir(&mut rng);
             if let Some((x, y, z)) = self.ray_candidate(tip.0, tip.1, dir) {
@@ -764,113 +691,122 @@ impl Voxels {
         best.map(|(_, found)| found)
     }
 }
-fn make_sig(tree: &Tree) -> Sig {
-    Sig {
-        limbs: tree.limbs.iter().map(|limb| limb.id.clone()).collect(),
-        meta: tree
-            .limbs
-            .iter()
-            .map(|limb| (limb.born.to_bits(), limb.ended.map(f32::to_bits), growth_code(limb.state)))
-            .collect(),
-        calls: tree
-            .leaves
-            .iter()
-            .enumerate()
-            .filter_map(|(index, leaf)| {
-                let key = leaf.key.clone()?;
-                Some(CallSig {
-                    key,
-                    index: index as u32,
-                    limb: leaf.limb,
-                    twig: leaf.twig,
-                    along: leaf.along.to_bits(),
-                    offset: [leaf.offset.x.to_bits(), leaf.offset.y.to_bits(), leaf.offset.z.to_bits()],
-                    role: role_code(leaf.role),
-                    born: leaf.born.to_bits(),
-                    failed: leaf.failed,
-                    live: leaf.live,
-                })
-            })
-            .collect(),
-        leaves: tree.leaves.len(),
-        last: tree.leaves.last().and_then(|leaf| leaf.key.clone()),
-    }
+
+fn source(tree: &Tree) -> Source {
+    let limb = |limb: &Limb| (limb.id.clone(), limb.born, limb.ended, limb.state);
+    Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
 }
 
 impl Voxels {
-    /// Visible faces, back to front, for this moment and camera.
-    pub fn facets(&mut self, tree: &Tree, now: f32, camera: &Camera, look: Look) -> VoxelFrame<'_> {
+    /// Visible faces, back to front, for this moment and camera. Without `motion` nothing pulses or pops in.
+    pub fn facets(&mut self, tree: &Tree, now: f32, camera: &Camera, motion: bool) -> VoxelFrame<'_> {
         let now = clean(now, 0.0);
-        let density = clean(look.density, 1.0).clamp(0.0, 1.0);
-        if !self.sig_matches(tree) || (density - self.built_density).abs() > 0.001 {
-            self.build(tree, density);
-        }
+        self.sync(tree);
         if tree.limbs.is_empty() || self.cubes.is_empty() {
             self.facets_buf.clear();
             return VoxelFrame { facets: &self.facets_buf, moving: false };
         }
-        let motion = look.wind > 0.0;
-        let view = project_setup(camera);
+        let view = View::new(camera);
         self.sort_cubes(&view);
         let moving = self.pass_sizes(tree, now, motion);
         self.emit(tree, now, motion, &view);
         VoxelFrame { facets: &self.facets_buf, moving }
     }
-}
 
-struct View {
-    origin: V2,
-    ex: V2,
-    ey: V2,
-    ez: V2,
-    sx: i32,
-    sy: i32,
-    sz: i32,
-    lx: f32,
-    lz: f32,
-}
+    /// The faces of the last [`Self::facets`] call.
+    pub fn drawn(&self) -> &[Facet] {
+        &self.facets_buf
+    }
 
-fn project_setup(camera: &Camera) -> View {
-    let yaw = clean(camera.yaw.value, 0.0) + 0.62;
-    let pitch = clean(camera.pitch.value, 0.0) + 0.2;
-    let (sin_yaw, cos_yaw) = yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = pitch.sin_cos();
-    let rot = |v: V3| {
-        let x = v.x * cos_yaw + v.z * sin_yaw;
-        let z = v.z * cos_yaw - v.x * sin_yaw;
-        v3(x, v.y * cos_pitch + z * sin_pitch, z * cos_pitch - v.y * sin_pitch)
-    };
-    let scale = clean(camera.zoom.value, 0.0) * 0.9;
-    let focus = V3 {
-        x: clean(camera.focus[0].value, 0.0),
-        y: clean(camera.focus[1].value, 0.0),
-        z: clean(camera.focus[2].value, 0.0),
-    };
-    let centre = v2(clean(camera.viewport.x, 0.0) * 0.5, clean(camera.viewport.y, 0.0) * 0.5);
-    let world0 = v3((0 - NX / 2) as f32 * S, (0 - OY) as f32 * S, (0 - NZ / 2) as f32 * S);
-    let r0 = rot(world0 - focus);
-    let origin = v2(centre.x + r0.x * scale, centre.y - r0.y * scale);
-    let ex3 = rot(v3(S, 0.0, 0.0));
-    let ey3 = rot(v3(0.0, S, 0.0));
-    let ez3 = rot(v3(0.0, 0.0, S));
-    let screen = |v: V3| v2(v.x * scale, -v.y * scale);
-    // Light from the upper right, as in the mockup.
-    let light = |nx: f32, nz: f32| 0.78 + 0.25 * (nx * 0.8 - nz * 0.6);
-    let sx = if ex3.z < 0.0 { 1 } else { -1 };
-    let sy = if ey3.z < 0.0 { 1 } else { -1 };
-    let sz = if ez3.z < 0.0 { 1 } else { -1 };
-    View {
-        origin,
-        ex: screen(ex3),
-        ey: screen(ey3),
-        ez: screen(ez3),
-        sx,
-        sy,
-        sz,
-        lx: light(sx as f32 * cos_yaw, -sx as f32 * sin_yaw),
-        lz: light(sz as f32 * sin_yaw, sz as f32 * cos_yaw),
+    /// Front-most face of the last picture under the pointer.
+    pub fn hit(&self, at: V2) -> Option<&Facet> {
+        front(&self.facets_buf, at)
+    }
+
+    /// How far the cubes reach from the trunk, whichever way the tree is turned, and their lowest and highest point.
+    pub fn extent(&self) -> (f32, f32, f32) {
+        let ends = self.cubes.iter().fold((0.0f32, NY, 0), |(reach, low, high), cube| {
+            let (x, z) = ((cube.x as i32 - NX / 2) as f32, (cube.z as i32 - NZ / 2) as f32);
+            (reach.max(x.hypot(z)), low.min(cube.y as i32), high.max(cube.y as i32))
+        });
+        ((ends.0 + 0.5) * S, (ends.1 - OY) as f32 * S, (ends.2 + 1 - OY) as f32 * S)
     }
 }
+
+/// The grid as the camera sees it: without perspective, turned a little so three faces of every cube show.
+pub(super) struct View {
+    origin: V2,
+    /// One cube step along each axis, in pixels.
+    pub ex: V2,
+    pub ey: V2,
+    pub ez: V2,
+    /// Which face of each axis looks at the camera.
+    pub sx: i32,
+    pub sy: i32,
+    pub sz: i32,
+    pub lx: f32,
+    pub lz: f32,
+    scale: f32,
+}
+
+impl View {
+    /// Where a point of the tree lands on screen.
+    pub fn at(&self, point: V3) -> V2 {
+        self.origin
+            + self.ex * (point.x / S + (NX / 2) as f32)
+            + self.ey * (point.y / S + OY as f32)
+            + self.ez * (point.z / S + (NZ / 2) as f32)
+    }
+
+    /// Pixels per world unit.
+    pub fn unit(&self) -> f32 {
+        self.scale
+    }
+
+    pub fn new(camera: &Camera) -> Self {
+        let yaw = clean(camera.yaw.value, 0.0) + 0.62;
+        let pitch = clean(camera.pitch.value, 0.0) + 0.2;
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = pitch.sin_cos();
+        let rot = |v: V3| {
+            let x = v.x * cos_yaw + v.z * sin_yaw;
+            let z = v.z * cos_yaw - v.x * sin_yaw;
+            v3(x, v.y * cos_pitch + z * sin_pitch, z * cos_pitch - v.y * sin_pitch)
+        };
+        let scale = clean(camera.zoom.value, 0.0) * 0.9;
+        let focus = V3 {
+            x: clean(camera.focus[0].value, 0.0),
+            y: clean(camera.focus[1].value, 0.0),
+            z: clean(camera.focus[2].value, 0.0),
+        };
+        let centre = v2(clean(camera.viewport.x, 0.0) * 0.5, clean(camera.viewport.y, 0.0) * 0.5);
+        let world0 = v3((0 - NX / 2) as f32 * S, (0 - OY) as f32 * S, (0 - NZ / 2) as f32 * S);
+        let r0 = rot(world0 - focus);
+        let origin = v2(centre.x + r0.x * scale, centre.y - r0.y * scale);
+        let ex3 = rot(v3(S, 0.0, 0.0));
+        let ey3 = rot(v3(0.0, S, 0.0));
+        let ez3 = rot(v3(0.0, 0.0, S));
+        let screen = |v: V3| v2(v.x * scale, -v.y * scale);
+        // Light from the upper right, as in the mockup.
+        let light = |nx: f32, nz: f32| 0.78 + 0.25 * (nx * 0.8 - nz * 0.6);
+        let sx = if ex3.z < 0.0 { 1 } else { -1 };
+        let sy = if ey3.z < 0.0 { 1 } else { -1 };
+        let sz = if ez3.z < 0.0 { 1 } else { -1 };
+        Self {
+            origin,
+            ex: screen(ex3),
+            ey: screen(ey3),
+            ez: screen(ez3),
+            sx,
+            sy,
+            sz,
+            lx: light(sx as f32 * cos_yaw, -sx as f32 * sin_yaw),
+            lz: light(sz as f32 * sin_yaw, sz as f32 * cos_yaw),
+            scale,
+        }
+    }
+}
+
 impl Voxels {
     fn sort_cubes(&mut self, view: &View) {
         let signs = (view.sx as i8, view.sy as i8, view.sz as i8);
@@ -924,7 +860,9 @@ impl Voxels {
             self.occ.fill(0);
         }
         self.sizes.resize(self.cubes.len(), 0.0);
+        // Looking back to before the tree was opened shows it whole, not still building up.
         let show = self.rebuild_at.map_or(0.0, |at| now - at);
+        let show = if show < 0.0 { f32::INFINITY } else { show };
         let mut moving = false;
         if motion {
             let ripple_done = self.rebuild_at.is_none() || show * 34.0 >= 7.0 + self.ripple_span;
@@ -994,7 +932,7 @@ impl Voxels {
             let push = |facets: &mut Vec<Facet>, corners: [V2; 4], light: f32| {
                 facets.push(Facet {
                     corners,
-                    tone: Tone { role, light: shade * light, alpha: 1.0, haze: 0.0 },
+                    tone: Tone { role, light: shade * light, haze: 0.0 },
                     limb: cube.limb,
                     leaf,
                 });
@@ -1006,7 +944,7 @@ impl Voxels {
                 push(&mut self.facets_buf, quad(centre + vc * sz as f32, va, vb), view.lz);
             }
             if fy {
-                push(&mut self.facets_buf, quad(centre + vb * sy as f32, va, vc), 1.18);
+                push(&mut self.facets_buf, quad(centre + vb * sy as f32, va, vc), TOP_LIGHT);
             }
         }
     }
@@ -1060,6 +998,6 @@ fn shade_for(cube: Cube, tree: &Tree, now: f32, motion: bool, wave: f32, pulses:
     (role, shade)
 }
 
-fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
+pub(super) fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
     [centre - a - b, centre + a - b, centre + a + b, centre - a + b]
 }

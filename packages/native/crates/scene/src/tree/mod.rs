@@ -1,24 +1,24 @@
-//! The living banyan: one session as a tree.
+//! The living banyan: one session as a tree of cubes.
 //!
-//! The lead agent is the trunk. Every subagent is a limb, every tool call a
-//! leaf. When a subagent finishes, its limb drops an aerial root and a run of
-//! sap carries the result back into the trunk, the way a real banyan props up its canopy.
+//! The lead agent is the trunk. Every subagent is a limb, every tool call a coloured cube in its
+//! canopy. When a subagent finishes, its limb drops an aerial root, the way a real banyan props
+//! itself up.
 //!
-//! [`Tree`] holds the shape and only changes when the session does. [`Tree::frame`]
-//! turns it into flat drawing instructions for one moment and one camera.
+//! [`Tree`] holds the shape and only changes when the session does. [`Voxels`] turns it into cube
+//! faces for one moment and one camera.
 
-mod frame;
+mod marks;
 mod shape;
 mod voxel;
 
-pub use frame::{Frame, Look, Neighbour, Sprite, Stroke, Tag, Tone};
+pub use marks::{Neighbour, Sapling, Tag, saplings};
 pub use shape::Tree;
-pub use voxel::{Facet, VoxelFrame, Voxels};
+pub use voxel::{Facet, Tone, VoxelFrame, Voxels};
 
 /// What a limb's agent is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Growth {
-    /// Working now: sap runs and leaves fall.
+    /// Working now: sap runs through the wood.
     Growing,
     /// Needs an answer from the user.
     Waiting,
@@ -32,8 +32,6 @@ pub enum Growth {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     Wood,
-    WoodLight,
-    Ground,
     /// Foliage that stands for nothing in particular.
     Foliage,
     Read,
@@ -46,9 +44,9 @@ pub enum Role {
     Sap,
     Attention,
     Error,
-    /// Top of the voxel island.
+    /// Top of the island.
     Grass,
-    /// Sides of the voxel island.
+    /// Sides of the island.
     Soil,
 }
 
@@ -71,6 +69,6 @@ pub struct LeafInput {
     pub role: Role,
     pub born: f32,
     pub failed: bool,
-    /// Still running: the leaf pulses.
+    /// Still running.
     pub live: bool,
 }

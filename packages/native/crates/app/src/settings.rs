@@ -19,22 +19,17 @@ pub enum Appearance {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Effects {
-    /// Wind, travelling sap, sliding panels. Off means nothing moves by itself.
+    /// Travelling sap, cubes popping in, sliding panels. Off means nothing moves by itself.
     pub motion: bool,
-    /// Perspective and orbiting in the grove and the code map.
+    /// Dragging turns the tree and the code map. Off keeps them at a fixed angle.
     pub three_d: bool,
-    /// Draw the grove and the code map out of cubes.
-    pub voxel: bool,
-    pub falling_leaves: bool,
-    /// Hanging roots, neighbouring trees and other decoration.
+    /// Other sessions as small trees beside the open one.
     pub scenery: bool,
-    /// Share of the plain foliage to draw, 0.2 to 1.
-    pub foliage: f32,
 }
 
 impl Default for Effects {
     fn default() -> Self {
-        Self { motion: true, three_d: false, voxel: false, falling_leaves: true, scenery: true, foliage: 1.0 }
+        Self { motion: true, three_d: true, scenery: true }
     }
 }
 

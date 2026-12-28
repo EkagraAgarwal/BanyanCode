@@ -1,30 +1,18 @@
-//! Where every limb, twig and leaf sits. Built from ids, so the same session
+//! Where every limb, twig and tool call sits. Built from ids, so the same session
 //! always grows the same tree and a new limb never moves an old one.
 
 use super::{Growth, LeafInput, LimbInput, Role};
 use crate::math::{Rng, V3, bezier, v3};
 
-/// Leaves drawn per tree at most. Past this, new leaves replace the oldest.
+/// Tool calls shown per tree at most. Past this, new ones replace the oldest.
 const MAX_LEAVES: usize = 1400;
-/// Twig index for leaves that sit around the very end of their limb.
-pub(super) const TIP: usize = usize::MAX;
-pub(super) const TRUNK_TOP: f32 = 3.5;
+const TRUNK_TOP: f32 = 3.5;
 
 #[derive(Clone, Debug)]
 pub(super) struct Twig {
     /// Where it leaves its limb, 0 to 1.
     pub from: f32,
     pub curve: [V3; 4],
-    pub radius: f32,
-}
-
-/// A thin root hanging from a limb.
-#[derive(Clone, Debug)]
-pub(super) struct Strand {
-    pub from: f32,
-    pub length: f32,
-    pub drift: f32,
-    pub seed: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -38,35 +26,28 @@ pub(super) struct Limb {
     pub curve: [V3; 4],
     pub radius: f32,
     pub twigs: Vec<Twig>,
-    pub strands: Vec<Strand>,
     /// Where its aerial root reaches the ground once the agent is done.
     pub prop: V3,
     pub seed: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Leaf {
-    /// None for foliage that stands for no tool call.
-    pub key: Option<String>,
+    pub key: String,
     pub limb: usize,
     pub twig: usize,
     pub along: f32,
     pub offset: V3,
-    pub size: f32,
     pub role: Role,
     pub born: f32,
     pub failed: bool,
     pub live: bool,
-    pub shade: f32,
-    pub mirrored: bool,
-    pub seed: f32,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub(super) limbs: Vec<Limb>,
     pub(super) leaves: Vec<Leaf>,
-    pub(super) roots: Vec<Root>,
     /// The whole tree grows in from this moment when a session opens.
     pub(super) opened: f32,
 }
@@ -92,7 +73,6 @@ impl Tree {
                 let limb = grow(input, parent, slot, &self.limbs);
                 self.limbs.push(limb);
             }
-            self.roots = limbs.first().map(|lead| roots(&lead.id)).unwrap_or_default();
         }
         for (known, input) in self.limbs.iter_mut().zip(limbs) {
             known.state = input.state;
@@ -103,67 +83,14 @@ impl Tree {
     }
 
     fn sync_leaves(&mut self, inputs: &[LeafInput]) {
+        let newest = &inputs[inputs.len().saturating_sub(MAX_LEAVES)..];
         self.leaves.clear();
-        if self.limbs.is_empty() {
-            return;
-        }
-        let mut calls = vec![0usize; self.limbs.len()];
-        for input in inputs.iter().filter(|input| input.limb < self.limbs.len()) {
-            calls[input.limb] += 1;
-        }
-        // A bare limb looks dead, so each carries some foliage from the start and more with work.
-        let share = MAX_LEAVES / 2 / self.limbs.len();
-        for (ix, limb) in self.limbs.iter().enumerate() {
-            let count = (if limb.parent.is_none() { 210 } else { 96 } + calls[ix] * 5).min(share);
-            let mut rng = Rng::from_text(&limb.id);
-            self.leaves.extend((0..count).map(|nth| {
-                let mut leaf = place(limb, ix, &mut rng);
-                // Every fifth leaf gathers at the end of the limb, or its bare tip would stick out.
-                if limb.parent.is_some() && nth % 5 == 0 {
-                    leaf.twig = TIP;
-                }
-                leaf.born = limb.born + 0.5 + rng.unit() * 1.6;
-                leaf
-            }));
-        }
-        let newest = inputs.len().saturating_sub(MAX_LEAVES.saturating_sub(self.leaves.len()));
-        for input in inputs[newest..].iter().filter(|input| input.limb < self.limbs.len()) {
-            let mut rng = Rng::from_text(&input.key);
-            let mut leaf = place(&self.limbs[input.limb], input.limb, &mut rng);
-            leaf.key = Some(input.key.clone());
-            leaf.role = if input.failed { Role::Error } else { input.role };
-            leaf.born = input.born;
-            leaf.failed = input.failed;
-            leaf.live = input.live;
-            leaf.size = rng.range(0.105, 0.15);
-            leaf.shade = rng.range(0.95, 1.15);
-            self.leaves.push(leaf);
-        }
+        self.leaves.extend(newest.iter().filter_map(|input| Some(place(self.limbs.get(input.limb)?, input))));
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.limbs.is_empty()
-    }
-
-    /// Replays the opening growth from `now`.
-    pub fn regrow(&mut self, now: f32) {
-        self.opened = now;
-    }
-
-    pub fn limb_ids(&self) -> impl Iterator<Item = &str> {
-        self.limbs.iter().map(|limb| limb.id.as_str())
-    }
-
-    /// Box around everything, for framing the camera.
-    pub fn bounds(&self) -> (V3, V3) {
-        let mut low = v3(-2.6, -0.5, -1.0);
-        let mut high = v3(2.6, TRUNK_TOP + 1.7, 1.0);
-        for limb in &self.limbs {
-            let tip = limb.curve[3];
-            low = v3(low.x.min(tip.x - 1.0), low.y, low.z.min(tip.z));
-            high = v3(high.x.max(tip.x + 1.0), high.y.max(tip.y + 0.9), high.z.max(tip.z));
-        }
-        (low, high)
+    /// The tool call a face stands for, from [`super::Facet::leaf`].
+    pub fn leaf_key(&self, leaf: u32) -> Option<&str> {
+        self.leaves.get(leaf as usize).map(|leaf| leaf.key.as_str())
     }
 
     /// Centre of one limb's canopy, for flying the camera to an agent.
@@ -264,13 +191,12 @@ fn blank(input: &LimbInput, parent: Option<usize>, seed: f32) -> Limb {
         curve: [V3::default(); 4],
         radius: 0.1,
         twigs: Vec::new(),
-        strands: Vec::new(),
         prop: V3::default(),
         seed,
     }
 }
 
-/// Adds twigs and hanging strands.
+/// Adds the twigs that carry foliage.
 fn dress(mut limb: Limb, rng: &mut Rng) -> Limb {
     let trunk = limb.parent.is_none();
     let count = if trunk { 9 } else { 7 };
@@ -300,71 +226,27 @@ fn dress(mut limb: Limb, rng: &mut Rng) -> Limb {
                 base + v3(outward.x * 0.7, outward.y * 1.05, outward.z * 0.7),
                 base + outward,
             ],
-            radius: limb.radius * if trunk { 0.26 } else { 0.34 },
         });
     }
-    let strands = if trunk { 4 } else { 6 };
-    limb.strands = (0..strands)
-        .map(|_| Strand {
-            from: if trunk { rng.range(0.82, 1.0) } else { rng.range(0.25, 0.95) },
-            length: rng.range(0.35, 1.25),
-            drift: rng.range(-0.12, 0.12),
-            seed: rng.unit() * 100.0,
-        })
-        .collect();
     limb
 }
 
-/// Scatters one leaf in the canopy around a twig, denser toward its tip.
-fn place(limb: &Limb, ix: usize, rng: &mut Rng) -> Leaf {
+/// Gives a tool call its place in the canopy around a twig, denser toward the tip.
+fn place(limb: &Limb, input: &LeafInput) -> Leaf {
+    let mut rng = Rng::from_text(&input.key);
     let twig = (rng.unit() * limb.twigs.len() as f32) as usize;
-    let trunk = limb.parent.is_none();
     let along = rng.unit().powf(0.55);
-    let reach = if trunk { 0.44 } else { 0.31 } * (0.45 + along * 0.75);
+    let reach = if limb.parent.is_none() { 0.44 } else { 0.31 } * (0.45 + along * 0.75);
     let direction = v3(rng.range(-1.0, 1.0), rng.range(-0.6, 1.0), rng.range(-1.0, 1.0)).normalized();
     Leaf {
-        key: None,
-        limb: ix,
+        key: input.key.clone(),
+        limb: input.limb,
         twig: twig.min(limb.twigs.len().saturating_sub(1)),
         along,
         offset: direction * reach * rng.unit().sqrt(),
-        size: rng.range(0.05, 0.10),
-        role: Role::Foliage,
-        born: limb.born,
-        failed: false,
-        live: false,
-        shade: rng.range(0.55, 1.12),
-        mirrored: rng.unit() > 0.5,
-        seed: rng.unit() * 100.0,
+        role: if input.failed { Role::Error } else { input.role },
+        born: input.born,
+        failed: input.failed,
+        live: input.live,
     }
-}
-
-/// A buttress root at the foot of the trunk: its curve, how thick it starts, which way it runs.
-#[derive(Clone, Debug)]
-pub(super) struct Root {
-    pub curve: [V3; 4],
-    pub width: f32,
-    pub toward: V3,
-}
-
-fn roots(id: &str) -> Vec<Root> {
-    const COUNT: usize = 11;
-    let mut rng = Rng::from_text(id);
-    (0..COUNT)
-        .map(|ix| {
-            let turn = ix as f32 / COUNT as f32 * std::f32::consts::TAU + rng.range(0.0, 0.35);
-            let (reach, top) = (rng.range(0.75, 1.5), rng.range(0.75, 1.25));
-            let toward = v3(turn.cos(), 0.0, turn.sin() * 0.8);
-            Root {
-                curve: [
-                    toward * 0.02 + v3(0.0, top, 0.0),
-                    toward * 0.13 + v3(0.0, top * 0.42, 0.0),
-                    toward * 0.34 + v3(0.0, 0.045, 0.0),
-                    toward * reach + v3(0.0, 0.005, 0.0),
-                ],
-                width: rng.range(0.15, 0.2),
-                toward,
-            }
-        })
-        .collect()
 }

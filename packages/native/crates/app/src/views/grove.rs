@@ -8,13 +8,13 @@ use banyan_client::{Change, Id, MessageBody, Millis, Outcome, Part, RunState, To
 use banyan_scene::anim::Follow;
 use banyan_scene::camera::Camera;
 use banyan_scene::math::{V2, v2, v3};
-use banyan_scene::tree::{Facet, Frame, Growth, LeafInput, LimbInput, Look, Neighbour, Role, Tree, Voxels};
+use banyan_scene::tree::{Facet, Growth, LeafInput, LimbInput, Neighbour, Role, Sapling, Tag, Tree, Voxels, saplings};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, ContentMask, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollEvent, SharedString, Subscription, Window, canvas, div, px, size,
+    Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    SharedString, Subscription, Window, canvas, div, px,
 };
 
 use crate::paint::Shapes;
@@ -23,7 +23,7 @@ use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
 use crate::words;
 
-/// Sessions shown as small trees on the horizon.
+/// Sessions shown as small trees beside the open one.
 const NEIGHBOURS: usize = 6;
 const TAG_WIDTH: f32 = 176.0;
 const TAG_HEIGHT: f32 = 44.0;
@@ -44,10 +44,13 @@ pub struct Grove {
     free: bool,
     drag: Option<Drag>,
     hover: Option<Hover>,
-    frame: Rc<Frame>,
     voxels: Voxels,
-    /// The cube faces of this frame, back to front, when the voxel style is on.
-    facets: Option<Rc<[Facet]>>,
+    tags: Vec<Tag>,
+    /// The neighbours' cube faces, behind the tree's own.
+    behind: Rc<Vec<Facet>>,
+    saplings: Vec<Sapling>,
+    /// The camera has not been placed yet, so it must not fly in from nowhere.
+    fresh: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -96,9 +99,11 @@ impl Grove {
             free: false,
             drag: None,
             hover: None,
-            frame: Rc::default(),
             voxels: Voxels::default(),
-            facets: None,
+            tags: Vec::new(),
+            behind: Rc::default(),
+            saplings: Vec::new(),
+            fresh: true,
             _subscriptions: subscriptions,
         };
         grove.replant(cx);
@@ -187,7 +192,6 @@ impl Grove {
             .map(|root| Neighbour {
                 id: root.info.id.to_string(),
                 size: ((root.info.tokens.total() as f32 + 1.0).ln() / 15.0).clamp(0.35, 1.0),
-                limbs: state.store.children(&root.info.id).len().min(5) as u32,
                 state: if root.run.is_live() { Growth::Growing } else { Growth::Resting },
             })
             .collect();
@@ -210,47 +214,33 @@ impl Grove {
 
         let size = self.bounds.get().size;
         self.camera.viewport = v2(f32::from(size.width).max(1.0), f32::from(size.height).max(1.0));
-        self.camera.depth.target = if effects.three_d { 1.0 } else { 0.0 };
-        if !effects.three_d && !effects.voxel {
+        if !effects.three_d {
             self.camera.yaw.target = 0.0;
             self.camera.pitch.target = 0.0;
         }
+        self.voxels.sync(&self.tree);
         if !self.free {
-            let (low, high) = self.tree.bounds();
-            // Labels may cover the tips of the limbs; a larger tree is worth more.
-            let side = if self.camera.viewport.x > 760.0 { 46.0 } else { 20.0 };
-            let room = v2((self.camera.viewport.x - side * 2.0).max(60.0), (self.camera.viewport.y - 96.0).max(60.0));
-            let height = high.y.max(3.2) + 0.45;
-            self.camera.zoom.target = (room.x / (high.x - low.x).max(3.0)).min(room.y / height).min(150.0);
-            let spare = (room.y - height * self.camera.zoom.target).max(0.0);
-            let ground = if effects.voxel { 130.0 } else { 58.0 } + spare * 0.3;
-            let middle = (self.camera.viewport.y * 0.5 - ground) / self.camera.zoom.target;
-            self.camera.look_at(v3((low.x + high.x) * 0.5, middle, 0.0));
+            // Fits however the tree is turned. Labels may cover the tips of the limbs; a larger tree is worth more.
+            let (reach, low, high) = self.voxels.extent();
+            let side = if self.camera.viewport.x > 760.0 { 40.0 } else { 16.0 };
+            let room = v2((self.camera.viewport.x - side * 2.0).max(60.0), (self.camera.viewport.y - 120.0).max(60.0));
+            // The near edge of the island hangs lower than its middle.
+            let height = high - low + 0.9;
+            self.camera.zoom.target = (room.x / (reach * 1.8)).min(room.y / (height * 0.9)).min(170.0);
+            self.camera.look_at(v3(0.0, (low + high) * 0.5, 0.0));
         }
-        let first = self.frame.wood.is_empty();
-        let mut moving = self.camera.step(if first || !effects.motion { 10.0 } else { dt });
-        let look = Look {
-            wind: if effects.motion { self.wind.value.max(if working { 0.05 } else { 0.0 }) } else { 0.0 },
-            falling: effects.falling_leaves,
-            scenery: effects.scenery,
-            density: effects.foliage,
-        };
-        // Cubes are drawn without perspective from a fixed corner, so names and clicks need that same view.
-        let view = if effects.voxel { voxel_view(&self.camera) } else { self.camera.clone() };
-        self.frame = Rc::new(self.tree.frame(time, &view, look, &self.neighbours));
-        self.facets = effects.voxel.then(|| {
-            if self.facets.is_none() {
-                self.voxels.rebuild(time);
-            }
-            self.voxels.sync(&self.tree);
-            let drawn = self.voxels.facets(&self.tree, time, &self.camera, look);
-            moving |= drawn.moving;
-            drawn.facets.into()
-        });
-        if effects.voxel && self.drag.is_none() && !first {
+        let mut moving = self.camera.step(if self.fresh || !effects.motion { 10.0 } else { dt });
+        self.fresh = size.width <= px(1.0);
+        let alive = effects.motion && (working || self.wind.value > 0.0);
+        if effects.three_d && self.drag.is_none() {
             self.camera.yaw.snap(self.camera.yaw.value + dt * 0.05 * self.wind.value);
         }
-        moving |= calming || (state.is_live() && self.frame.moving) || self.wind.value > 0.0;
+        moving |= self.voxels.facets(&self.tree, time, &self.camera, alive).moving && state.is_live();
+        self.tags = self.tree.tags(time, &self.camera);
+        let neighbours = if effects.scenery { self.neighbours.as_slice() } else { &[] };
+        let (behind, known) = saplings(neighbours, &self.camera);
+        (self.behind, self.saplings) = (Rc::new(behind), known);
+        moving |= calming || self.wind.value > 0.0;
         if moving && effects.motion && (working || window.is_window_active()) {
             window.request_animation_frame();
         }
@@ -272,7 +262,7 @@ impl Grove {
                 return;
             }
             let by = v2(f32::from(by.x), f32::from(by.y));
-            if (Settings::get(cx).effects.three_d || Settings::get(cx).effects.voxel) && !event.modifiers.shift {
+            if Settings::get(cx).effects.three_d && !event.modifiers.shift {
                 self.camera.orbit(by);
             } else {
                 self.camera.pan(by);
@@ -290,7 +280,8 @@ impl Grove {
 
     fn describe(&self, at: V2, cx: &Context<Self>) -> Option<SharedString> {
         let state = self.state.read(cx);
-        if let Some(key) = self.frame.leaf_at(at).and_then(|leaf| self.tree.leaf_key(leaf)) {
+        let face = self.voxels.hit(at);
+        if let Some(key) = face.and_then(|face| self.tree.leaf_key(face.leaf?)) {
             let tool = state.family().iter().find_map(|id| {
                 state.store.transcript(id)?.messages.iter().rev().find_map(|message| match &message.body {
                     MessageBody::Assistant(assistant) => assistant.content.iter().find_map(|part| match part {
@@ -302,9 +293,13 @@ impl Grove {
             })?;
             return Some(words::action(tool).into());
         }
-        let id = self.frame.neighbour_at(at)?;
-        let title = state.store.session(id)?.info.title.clone();
+        let id = self.neighbour_at(at).filter(|_| face.is_none())?;
+        let title = state.store.session(&id)?.info.title.clone();
         Some(title.unwrap_or_else(|| "Untitled session".into()).into())
+    }
+
+    fn neighbour_at(&self, at: V2) -> Option<Id> {
+        self.saplings.iter().find(|one| one.at.distance(at) <= one.reach).map(|one| Id::from(one.id.as_str()))
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -316,10 +311,13 @@ impl Grove {
             self.reset(cx);
             return;
         }
-        if let Some(id) = self.frame.neighbour_at(at).map(Id::from) {
+        let face = self.voxels.hit(at).copied();
+        if face.is_none()
+            && let Some(id) = self.neighbour_at(at)
+        {
             return self.state.update(cx, |state, cx| state.open(id, cx));
         }
-        let limb = self.frame.limb_at(at, 16.0).and_then(|ix| self.limbs.get(ix)).map(|limb| limb.id.clone());
+        let limb = face.and_then(|face| self.limbs.get(face.limb as usize)).map(|limb| limb.id.clone());
         self.state.update(cx, |state, cx| state.focus_on(limb, cx));
     }
 
@@ -333,8 +331,7 @@ impl Grove {
     fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
         let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
-        self.frame
-            .tags
+        self.tags
             .iter()
             .filter(|tag| tag.alpha > 0.02)
             .filter_map(|tag| Some((tag, self.limbs.get(tag.limb)?)))
@@ -392,28 +389,19 @@ impl Grove {
             .bottom_3()
             .gap_1()
             .child(
-                toggle("tree-3d", "icons/rotate-3d.svg", effects.three_d, "3D: drag to turn the tree")
-                    .on_click(|_, _, cx| Settings::change(cx, |s| s.effects.three_d = !s.effects.three_d)),
-            )
-            .child(
-                toggle("tree-voxel", "icons/boxes.svg", effects.voxel, "Voxel style")
-                    .on_click(|_, _, cx| Settings::change(cx, |s| s.effects.voxel = !s.effects.voxel)),
+                toggle(
+                    "tree-3d",
+                    "icons/rotate-3d.svg",
+                    effects.three_d,
+                    "3D camera: drag to turn the tree, shift and drag to move it",
+                )
+                .on_click(|_, _, cx| Settings::change(cx, |s| s.effects.three_d = !s.effects.three_d)),
             )
             .child(
                 toggle("tree-reset", "icons/maximize.svg", false, "Fit the whole tree")
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             )
     }
-}
-
-/// The camera as the voxel style sees it.
-fn voxel_view(camera: &Camera) -> Camera {
-    let mut view = camera.clone();
-    view.yaw.value += 0.62;
-    view.pitch.value += 0.2;
-    view.zoom.value *= 0.9;
-    view.depth.value = 0.0;
-    view
 }
 
 /// How far an agent was at a moment.
@@ -476,35 +464,17 @@ impl Render for Grove {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step(window, cx);
         let p = Palette::of(cx);
-        let (frame, facets, known, this) = (self.frame.clone(), self.facets.clone(), self.bounds.clone(), cx.entity());
-        let flat = self.camera.pitch.value.abs() < 0.01 && self.camera.depth.value < 0.01;
-        let ground = flat.then(|| self.camera.project(v3(0.0, 0.0, 0.0)).at.y + 1.0);
+        let (behind, known, this) = (self.behind.clone(), self.bounds.clone(), cx.entity());
+        let grove = this.clone();
         let scene = canvas(
             move |bounds, window, _| {
                 if known.replace(bounds) != bounds {
                     window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
                 }
             },
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
                 let mut shapes = Shapes::new(bounds.origin, p);
-                if let Some(facets) = &facets {
-                    facets.iter().for_each(|facet| shapes.facet(facet));
-                    return shapes.paint(window);
-                }
-                frame.ground.iter().for_each(|stroke| shapes.ribbon(stroke));
-                frame.horizon.iter().for_each(|leaf| shapes.leaf(leaf));
-                shapes.paint(window);
-                let mut shapes = Shapes::new(bounds.origin, p);
-                frame.back.iter().for_each(|leaf| shapes.leaf(leaf));
-                shapes.paint(window);
-                let mut shapes = Shapes::new(bounds.origin, p);
-                frame.wood.iter().chain(&frame.grain).for_each(|stroke| shapes.ribbon(stroke));
-                // Seen from the side, roots end at the ground; turned in 3D they lie on it.
-                let wood = ground.map_or(bounds.size.height, |ground| px(ground).min(bounds.size.height));
-                let mask = ContentMask { bounds: Bounds { size: size(bounds.size.width, wood), ..bounds } };
-                window.with_content_mask(Some(mask), |window| shapes.paint(window));
-                let mut shapes = Shapes::new(bounds.origin, p);
-                frame.front.iter().for_each(|leaf| shapes.leaf(leaf));
+                behind.iter().chain(grove.read(cx).voxels.drawn()).for_each(|facet| shapes.facet(facet));
                 shapes.paint(window);
             },
         )
