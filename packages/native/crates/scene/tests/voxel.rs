@@ -127,6 +127,25 @@ fn old_limbs_keep_their_place_when_a_limb_is_added() {
     assert_eq!(corner_bits(hit), corner_bits(&last));
 }
 
+#[test]
+fn a_limb_that_finds_its_parent_moves_its_cubes() {
+    let input = |parent: Option<usize>| {
+        let mut known = limbs(3, Growth::Resting);
+        known[2].parent = parent;
+        known
+    };
+    let mut tree = Tree::new(0.0);
+    let mut voxels = Voxels::default();
+    tree.sync(&input(None), &[]);
+    voxels.sync(&tree);
+    tree.sync(&input(Some(1)), &[]);
+    let corners = |voxels: &mut Voxels| -> Vec<[u32; 8]> {
+        voxels.facets(&tree, 20.0, &camera(0.0, 0.0), false).facets.iter().map(corner_bits).collect()
+    };
+    let (updated, fresh) = (corners(&mut voxels), corners(&mut Voxels::default()));
+    assert!(updated == fresh, "the picture still shows the limb where it was before its parent was known");
+}
+
 fn corner_bits(facet: &banyan_scene::tree::Facet) -> [u32; 8] {
     let mut bits = [0u32; 8];
     for (ix, corner) in facet.corners.iter().enumerate() {

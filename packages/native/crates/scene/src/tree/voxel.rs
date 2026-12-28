@@ -92,10 +92,20 @@ struct Tip {
     radius: f32,
 }
 
-/// What the grid was built from: each limb's id, birth, end and state, and every tool call.
+/// What a limb's cubes depend on.
+#[derive(PartialEq)]
+struct Origin {
+    id: String,
+    parent: Option<usize>,
+    born: f32,
+    ended: Option<f32>,
+    state: Growth,
+}
+
+/// What the grid was built from: every limb and every tool call.
 #[derive(Default, PartialEq)]
 struct Source {
-    limbs: Vec<(String, f32, Option<f32>, Growth)>,
+    limbs: Vec<Origin>,
     calls: Vec<Leaf>,
 }
 
@@ -182,8 +192,12 @@ impl Voxels {
     fn matches(&self, tree: &Tree) -> bool {
         self.built.calls == tree.leaves
             && self.built.limbs.len() == tree.limbs.len()
-            && self.built.limbs.iter().zip(&tree.limbs).all(|((id, born, ended, state), limb)| {
-                *id == limb.id && *born == limb.born && *ended == limb.ended && *state == limb.state
+            && self.built.limbs.iter().zip(&tree.limbs).all(|(known, limb)| {
+                known.id == limb.id
+                    && known.parent == limb.parent
+                    && known.born == limb.born
+                    && known.ended == limb.ended
+                    && known.state == limb.state
             })
     }
 }
@@ -720,7 +734,13 @@ pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f3
 }
 
 fn source(tree: &Tree) -> Source {
-    let limb = |limb: &Limb| (limb.id.clone(), limb.born, limb.ended, limb.state);
+    let limb = |limb: &Limb| Origin {
+        id: limb.id.clone(),
+        parent: limb.parent,
+        born: limb.born,
+        ended: limb.ended,
+        state: limb.state,
+    };
     Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
 }
 
