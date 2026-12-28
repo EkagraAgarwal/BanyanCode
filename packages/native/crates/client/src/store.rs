@@ -997,6 +997,11 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
         }
         "tool.success" | "tool.failed" => {
             let Some(part) = transcript.tool(message, tool) else { return };
+            let running = matches!(part.state, ToolState::Running { .. });
+            let failed = kind == "tool.failed" && part.state.is_live();
+            if !running && !failed {
+                return;
+            }
             // A call that failed while its input was still streaming has none.
             let input = part.state.input().cloned().unwrap_or_else(|| Value::Object(Default::default()));
             let content = decode(event.payload("content")).unwrap_or_default();

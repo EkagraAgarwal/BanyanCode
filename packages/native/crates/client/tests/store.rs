@@ -461,6 +461,20 @@ fn a_shell_runs_and_ends() {
 }
 
 #[test]
+fn a_tool_result_after_the_tool_settled_is_ignored() {
+    let mut feed = Feed::new();
+    feed.start_step("msg_a");
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "shell" }));
+    feed.step("tool.called", "msg_a", json!({ "id": "call_1", "input": {}, "executed": false }));
+    let aborted = json!({ "type": "aborted", "message": "Tool execution interrupted" });
+    feed.step("tool.failed", "msg_a", json!({ "id": "call_1", "error": aborted, "executed": false }));
+    let content = json!([{ "type": "text", "text": "late" }]);
+    feed.step("tool.success", "msg_a", json!({ "id": "call_1", "content": content, "executed": false }));
+    let Part::Tool(tool) = &feed.content("msg_a")[0] else { panic!("no tool") };
+    assert!(matches!(&tool.state, ToolState::Error { error, .. } if error.kind == "aborted"));
+}
+
+#[test]
 fn committing_a_revert_drops_what_was_queued_after_its_boundary() {
     let mut feed = Feed::new();
     feed.enqueue("msg_1", "one", "steer");
