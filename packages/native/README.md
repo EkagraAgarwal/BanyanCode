@@ -15,12 +15,14 @@ It never edits session data itself.
 - **Review:** the changes piece by piece, with keep, undo and comments, checks, commit, push and pull request.
 - **Terminal:** shells in the project folder.
 - **Time bar:** drag it to look at any earlier moment. Files on disk only change when you restore one.
+- **Chat:** messages with attached files, slash commands and questions from the agent. A form field that depends on an earlier answer is asked only when that answer calls for it, and a question from an MCP server shows in its folder's chat. Text that did not arrive goes back in the box, in the session it was written for.
 
 Colour schemes, single colours, fonts, corner radius, window blur and translucency, motion and the 3D camera are all in the settings.
 
 ## Run
 
 Run the built binary. It talks to the BanyanCode service on this machine.
+It finds the stable service first, and a dev build's service when the stable one does not answer.
 Pass a project directory to open it there.
 
 ```sh
@@ -40,8 +42,8 @@ Run the commands in this directory.
 
 ```sh
 cargo build -p banyan-app
-cargo test -p banyan-client -p banyan-scene
-cargo clippy --workspace -- -D warnings
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p banyan-app -- --demo
 ```
 
@@ -59,7 +61,7 @@ bun script/package.ts
 ```
 
 It writes a zip on Windows and macOS and a tarball on Linux.
-Each archive holds the binary, the license and a short readme.
+Each archive holds the binary, the license, the licenses of the bundled crates and a short readme.
 A `.sha256` file sits next to the archive.
 
 Use `--target` for a Rust triple, and `--skip-build` to pack a binary

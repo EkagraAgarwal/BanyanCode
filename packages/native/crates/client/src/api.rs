@@ -25,6 +25,7 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 const DEFAULT_LIMIT: u32 = 50;
 const GRAPH_PAGE: usize = 5000;
+const BUILD_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub struct Api(Arc<Inner>);
@@ -66,13 +67,17 @@ impl ApiError {
     fn response(status: u16, body: &[u8]) -> Self {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let text = |key: &str| body.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
+        let nested = || body.get("data")?.get("message")?.as_str().filter(|text| !text.is_empty());
         Self {
             status: Some(status),
             // RPC failures carry `type`; everything else carries `_tag`.
             kind: text("type").or_else(|| text("_tag")).or_else(|| text("name")).unwrap_or("Http").into(),
-            message: match text("message") {
+            message: match text("message").or_else(nested) {
                 Some(message) => message.into(),
                 None if status == 401 => "The BanyanCode service did not accept the password.".into(),
+                None if status == 503 => {
+                    "The BanyanCode service is starting or stopping. Try again in a moment.".into()
+                }
                 None => format!("The BanyanCode service returned status {status}."),
             },
         }
@@ -181,9 +186,16 @@ struct Cursors {
 
 impl Api {
     pub fn new(endpoint: Endpoint) -> anyhow::Result<Api> {
-        let base = Url::parse(&endpoint.url)?;
+        let mut base = Url::parse(&endpoint.url)?;
         anyhow::ensure!(base.scheme() == "http" && base.has_host(), "The server address must start with http://.");
-        let mut http = reqwest::Client::builder().connect_timeout(Duration::from_secs(5));
+        match base.host_str() {
+            Some("0.0.0.0") => base.set_host(Some("127.0.0.1"))?,
+            Some("[::]") => base.set_host(Some("[::1]"))?,
+            _ => {}
+        }
+        let mut http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(4));
         // A system proxy cannot reach this machine's loopback.
         if matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
             http = http.no_proxy();
@@ -344,10 +356,10 @@ impl Api {
         &self,
         id: &str,
         name: &str,
-        text: &str,
+        prompt: Prompt,
     ) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
         let request = self.post(&["api", "session", id, "command"]).timeout(LONG_TIMEOUT);
-        unit(request.json(&json!({ "name": name, "text": text })))
+        unit(request.json(&command_body(name, prompt)))
     }
 
     pub fn run_shell(
@@ -485,22 +497,26 @@ impl Api {
         list(self.located(&["api", "form"], dir))
     }
 
+    fn form_request(&self, method: Method, form: &FormInfo, action: &[&str]) -> RequestBuilder {
+        let segments = [&["api", "session", &form.session, "form", &form.id], action].concat();
+        let request = self.request(method, &segments).timeout(TIMEOUT);
+        match &form.location {
+            Some(location) => at(request, &location.directory),
+            None => request,
+        }
+    }
+
     pub fn reply_form(
         &self,
-        session: &str,
-        form: &str,
+        form: &FormInfo,
         answers: IndexMap<String, Value>,
     ) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
-        let request = self.post(&["api", "session", session, "form", form, "reply"]);
+        let request = self.form_request(Method::POST, form, &["reply"]);
         unit(request.json(&json!({ "answer": answers })))
     }
 
-    pub fn cancel_form(
-        &self,
-        session: &str,
-        form: &str,
-    ) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
-        unit(self.delete(&["api", "session", session, "form", form]))
+    pub fn cancel_form(&self, form: &FormInfo) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
+        unit(self.form_request(Method::DELETE, form, &[]))
     }
 
     pub fn agents(&self, dir: &str) -> impl Future<Output = Result<Vec<AgentInfo>, ApiError>> + Send + 'static + use<> {
@@ -713,8 +729,33 @@ impl Api {
     }
 
     pub fn graph_build(&self, dir: &str) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
-        let request = self.rpc_request(Some(dir), "banyancode.codegraph", "build", json!({}));
-        unit(request.timeout(LONG_TIMEOUT))
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Build {
+            status: String,
+            error: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Status {
+            build: Build,
+        }
+        let api = self.clone();
+        let dir = dir.to_owned();
+        async move {
+            let started = api.rpc_request(Some(&dir), "banyancode.codegraph", "build", json!({}));
+            let mut build: Build = output(started).await?;
+            while build.status == "running" {
+                runtime::spawn(async { tokio::time::sleep(BUILD_POLL).await }).await;
+                let status = api.rpc_request(Some(&dir), "banyancode.codegraph", "status", json!({}));
+                build = output::<Status>(status).await?.build;
+            }
+            let fallback = match build.status.as_str() {
+                "failed" => "The code map could not be built.",
+                "cancelled" => "Building the code map was cancelled.",
+                _ => return Ok(()),
+            };
+            Err(ApiError::new("Build", build.error.unwrap_or_else(|| fallback.into())))
+        }
     }
 
     pub fn graph_files(
@@ -894,6 +935,12 @@ fn put(body: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>
     }
 }
 
+fn command_body(name: &str, prompt: Prompt) -> Value {
+    let mut body = prompt_body(Prompt { metadata: IndexMap::new(), ..prompt });
+    body["name"] = name.into();
+    body
+}
+
 fn prompt_body(prompt: Prompt) -> Value {
     let mut body = Map::new();
     body.insert("text".into(), prompt.text.into());
@@ -945,9 +992,47 @@ mod tests {
     }
 
     #[test]
+    fn a_service_on_every_address_is_reached_on_this_machine() {
+        let url = |address: &str| {
+            let endpoint = Endpoint { url: address.into(), ..api().endpoint().clone() };
+            Api::new(endpoint).unwrap().url(&["api"]).to_string()
+        };
+        assert_eq!(url("http://0.0.0.0:46272"), "http://127.0.0.1:46272/api");
+        assert_eq!(url("http://[::]:46272"), "http://[::1]:46272/api");
+        assert_eq!(url("http://192.168.1.4:46272"), "http://192.168.1.4:46272/api");
+    }
+
+    #[test]
+    fn a_failed_worktree_says_why() {
+        let body = br#"{"_tag":"WorktreeError","name":"WorktreeError","data":{"message":"Worktree destination already exists: /w"}}"#;
+        let error = ApiError::response(400, body);
+        assert_eq!(error.to_string(), "Worktree destination already exists: /w");
+        assert_eq!(error.kind, "WorktreeError");
+    }
+
+    #[test]
     fn unreadable_messages_stay_in_place() {
         let message = message(json!({ "id": "msg_1", "type": "user", "text": 5 })).unwrap();
         assert_eq!(message.body, MessageBody::Unknown);
+    }
+
+    #[test]
+    fn commands_carry_what_was_attached() {
+        let prompt = Prompt {
+            text: "the login page".into(),
+            files: vec![PromptFile { uri: "file:///a.png".into(), name: Some("a.png".into()) }],
+            agents: vec!["explore".into()],
+            delivery: Some(Delivery::Queue),
+            ..Default::default()
+        };
+        let expected = json!({
+            "name": "review",
+            "text": "the login page",
+            "files": [{ "uri": "file:///a.png", "name": "a.png" }],
+            "agents": [{ "name": "explore" }],
+            "delivery": "queue",
+        });
+        assert_eq!(command_body("review", prompt), expected);
     }
 
     #[test]

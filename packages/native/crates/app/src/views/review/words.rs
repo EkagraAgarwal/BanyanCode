@@ -1,5 +1,7 @@
 //! Text the desk writes or reads without a model: the commit line and check failures.
 
+use std::path::Path;
+
 use super::patch::Status;
 
 /// A conventional commit line guessed from the chosen files: (path, status, added, removed).
@@ -98,6 +100,11 @@ fn location(line: &str) -> Option<(String, u32)> {
     })
 }
 
+pub fn names(said: &str, file: &str) -> bool {
+    let (said, file) = (Path::new(said.trim_start_matches("./")), Path::new(file));
+    said.ends_with(file) || file.ends_with(said)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +126,11 @@ mod tests {
         assert_eq!(found[1].at, Some(("crates/x/y.rs".to_owned(), 7)));
         assert_eq!(found[2].at, None);
         assert_eq!(failures("plain\ntext").len(), 2);
+    }
+
+    #[test]
+    fn matches_whole_names_only() {
+        assert!(names("a.ts", "src/a.ts") && names("/repo/src/a.ts", "src/a.ts") && names("./src/a.ts", "src/a.ts"));
+        assert!(!names("a.ts", "src/data.ts") && !names("/repo/mysrc/a.ts", "src/a.ts"));
     }
 }

@@ -5,8 +5,11 @@ use serde_json::Value;
 
 /// "Edited login.tsx", or "Editing login.tsx" while it runs.
 pub fn action(part: &ToolPart) -> String {
-    let (verb, target) = describe(&part.name, part.state.input(), part.state.is_live());
+    let (verb, mut target) = describe(&part.name, part.state.input(), part.state.is_live());
     let kind = ToolKind::of(&part.name);
+    if target.is_empty() && kind == ToolKind::Edit {
+        target = changed(part.state.metadata());
+    }
     if target.is_empty() {
         // While the model still writes the call, its target is not known yet.
         let unknown = match kind {
@@ -50,8 +53,17 @@ pub fn describe(name: &str, input: Option<&Value>, live: bool) -> (String, Strin
     }
 }
 
+pub fn changed(metadata: Option<&Value>) -> String {
+    let files = metadata.and_then(|metadata| metadata.get("files")?.as_array()).map(Vec::as_slice).unwrap_or_default();
+    match files {
+        [] => String::new(),
+        [one] => one.get("file").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        many => format!("{} files", many.len()),
+    }
+}
+
 pub fn file_name(path: &str) -> String {
-    path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
+    path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(path).to_owned()
 }
 
 /// "12s", "3m 05s", "1h 20m".
@@ -61,5 +73,39 @@ pub fn duration(ms: f64) -> String {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
         _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use banyan_client::{PartTime, ToolState};
+    use serde_json::json;
+
+    use super::*;
+
+    fn part(name: &str, input: Value, metadata: Value) -> ToolPart {
+        ToolPart {
+            id: "1".into(),
+            name: name.into(),
+            state: ToolState::Completed { input, content: Vec::new(), metadata },
+            time: PartTime::default(),
+        }
+    }
+
+    #[test]
+    fn a_folder_keeps_its_name() {
+        assert_eq!(action(&part("read", json!({ "path": "src/auth/" }), Value::Null)), "Read auth");
+        assert_eq!(action(&part("read", json!({ "path": "src\\auth\\" }), Value::Null)), "Read auth");
+        assert_eq!(action(&part("read", json!({ "path": "/" }), Value::Null)), "Read /");
+        assert_eq!(action(&part("read", json!({ "path": "src/a.rs" }), Value::Null)), "Read a.rs");
+    }
+
+    #[test]
+    fn a_patch_names_the_files_it_changed() {
+        let input = json!({ "patchText": "*** Begin Patch" });
+        let one = json!({ "files": [{ "file": "src/a.rs" }] });
+        assert_eq!(action(&part("patch", input.clone(), one)), "Edited a.rs");
+        let two = json!({ "files": [{ "file": "src/a.rs" }, { "file": "src/b.rs" }] });
+        assert_eq!(action(&part("patch", input, two)), "Edited 2 files");
     }
 }

@@ -18,6 +18,12 @@ use crate::settings::Settings;
 use crate::shell::Shell;
 use crate::state::{AppState, Source};
 
+/// The path the way the server writes it: absolute, with no slash at the end.
+fn folder(argument: &str) -> String {
+    let path = std::path::absolute(argument).unwrap_or_else(|_| argument.into());
+    path.components().collect::<std::path::PathBuf>().display().to_string()
+}
+
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -28,10 +34,7 @@ fn main() {
         .init();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let demo = arguments.iter().any(|argument| argument == "--demo");
-    let directory = arguments
-        .iter()
-        .find(|argument| !argument.starts_with("--"))
-        .map(|argument| std::path::absolute(argument).unwrap_or_else(|_| argument.into()).display().to_string());
+    let directory = arguments.iter().find(|argument| !argument.starts_with("--")).map(|argument| folder(argument));
 
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
@@ -41,7 +44,7 @@ fn main() {
         shell::bind_keys(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
-            window_min_size: Some(size(px(760.), px(520.))),
+            window_min_size: Some(size(px(860.), px(520.))),
             app_id: Some("banyancode-desktop".into()),
             ..TitleBar::window_options()
         };

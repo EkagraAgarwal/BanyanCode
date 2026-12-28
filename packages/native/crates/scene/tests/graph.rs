@@ -242,6 +242,18 @@ fn queries_on_a_hand_made_graph() {
 }
 
 #[test]
+fn a_new_file_is_not_mistaken_for_one_with_the_same_name() {
+    let files = vec![file("index.ts", 1), file("src/app/main.ts", 1), file("src/util/helpers.ts", 1)];
+    let graph = Graph::layout(files, Vec::new(), 2);
+    assert_eq!(graph.index_of("packages/new/index.ts"), None);
+    assert_eq!(graph.index_of("index.ts"), Some(0));
+    assert_eq!(graph.index_of("./index.ts"), Some(0));
+    assert_eq!(graph.index_of("/home/me/project/index.ts"), Some(0));
+    assert_eq!(graph.index_of("./src/app/main.ts"), Some(1));
+    assert_eq!(graph.index_of("project/src/util/helpers.ts"), Some(2));
+}
+
+#[test]
 fn empty_single_and_degenerate_inputs_do_not_panic() {
     let empty = Graph::layout(Vec::new(), Vec::new(), 2);
     assert!(empty.nodes.is_empty() && empty.clusters.is_empty() && empty.edges.is_empty());
@@ -408,6 +420,18 @@ fn single_large_folder_packs_without_overlap() {
     assert_finite(&ball);
     let ratio = worst_node_ratio(&ball);
     assert!(ratio >= 0.95, "3d ball worst node spacing ratio {ratio}");
+}
+
+#[test]
+fn one_big_folder_among_many_small_ones_is_laid_out_quickly() {
+    let big = (0..2500u32).map(|ix| file(&format!("src/f{ix}.ts"), ix % 40));
+    let small = (0..1200u32).map(|ix| file(&format!("lib/m{}/f{ix}.ts", ix / 3), 0));
+    let started = std::time::Instant::now();
+    let graph = Graph::layout(big.chain(small).collect(), Vec::new(), 2);
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 12, "layout took {elapsed:?}");
+    assert_finite(&graph);
+    assert_clusters_disjoint(&graph);
 }
 
 #[cfg(not(debug_assertions))]

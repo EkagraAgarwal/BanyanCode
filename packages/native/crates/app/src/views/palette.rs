@@ -102,7 +102,13 @@ struct Choice {
 impl Choice {
     /// What the recent list remembers.
     fn key(&self) -> String {
-        format!("{}:{}", self.kind.title(), self.label)
+        let name = match &self.command {
+            Command::Action(ix) => ACTIONS[*ix].label.to_owned(),
+            Command::Session(id) => id.to_string(),
+            Command::Model(model) => format!("{}/{}", model.provider, model.id),
+            Command::Project(name) | Command::File(name) | Command::Agent(name) | Command::Scheme(name) => name.clone(),
+        };
+        format!("{}:{name}", self.kind.title())
     }
 }
 
@@ -139,6 +145,8 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
         let width = (window.viewport_size().width - px(48.)).min(px(620.));
         dialog
             .w(width)
+            .shadow(Vec::new())
+            .on_ok(|_, _, _| false)
             .margin_top(window.viewport_size().height * 0.12)
             .close_button(false)
             .on_close(|_, window, cx| theme::preview(None, window, cx))
@@ -341,8 +349,11 @@ fn gather(state: &Entity<AppState>, cx: &App) -> Vec<Choice> {
     all
 }
 
-/// One kind's matches: its best score, then each row's score, recency and index.
-type Section = (Kind, u32, Vec<(u32, usize, usize)>);
+/// Score, place in the recent list, and index of one entry.
+type Ranked = (u32, usize, usize);
+
+/// One kind's matches: its kind, best score, then each row's score, recency and index.
+type Section = (Kind, u32, Vec<Ranked>);
 
 /// Orders choices into headed sections. Without a query: recent ones, then the first few of each
 /// kind. With one: fuzzy matches, the section holding the best match first.

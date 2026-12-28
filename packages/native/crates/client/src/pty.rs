@@ -4,19 +4,22 @@
 //! the replay cursor). Input goes back as text frames. Size is set over HTTP.
 
 use std::future::Future;
+use std::time::Duration;
 
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::api::{Api, ApiError, at, data, unit};
 use crate::runtime::{self, Task};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -51,7 +54,7 @@ impl Remote {
     fn request(&self, method: Method, rest: &[&str]) -> reqwest::RequestBuilder {
         let mut segments = vec!["api", "pty", &self.id];
         segments.extend(rest);
-        at(self.api.request(method, &segments), &self.dir).timeout(std::time::Duration::from_secs(30))
+        at(self.api.request(method, &segments), &self.dir).timeout(TIMEOUT)
     }
 
     async fn resize(&self, cols: u16, rows: u16) -> Result<(), ApiError> {
@@ -81,9 +84,11 @@ impl Remote {
             .append_pair("ticket", ticket)
             .append_pair("cursor", "0");
         let url = url.as_str().replacen("http", "ws", 1);
-        let (socket, _) =
-            connect_async(url).await.map_err(|_| ApiError::new("Network", "Could not connect to the terminal."))?;
-        Ok(socket)
+        match tokio::time::timeout(TIMEOUT, connect_async(url)).await {
+            Ok(Ok((socket, _))) => Ok(socket),
+            Ok(Err(_)) => Err(ApiError::new("Network", "Could not connect to the terminal.")),
+            Err(_) => Err(ApiError::new("Timeout", "The BanyanCode service took too long to answer.")),
+        }
     }
 }
 
@@ -127,7 +132,7 @@ impl Pty {
 
 async fn start(api: Api, dir: String, body: Value, cols: u16, rows: u16) -> Result<Pty, ApiError> {
     runtime::spawn(async move {
-        let request = at(api.request(Method::POST, &["api", "pty"]), &dir).timeout(std::time::Duration::from_secs(30));
+        let request = at(api.request(Method::POST, &["api", "pty"]), &dir).timeout(TIMEOUT);
         let mut body = body;
         body["cwd"] = Value::from(dir.clone());
         let info: Value = data(request.json(&body)).await?;
@@ -182,22 +187,35 @@ async fn receive(mut stream: SplitStream<Socket>, events: async_channel::Sender<
 }
 
 async fn transmit(mut sink: SplitSink<Socket, Message>, mut commands: mpsc::UnboundedReceiver<Input>, remote: Remote) {
-    let mut pending = Vec::new();
-    while let Some(command) = commands.recv().await {
-        match command {
-            Input::Write(bytes) => {
-                pending.extend(bytes);
-                let text = take_text(&mut pending);
-                if !text.is_empty() && sink.send(Message::text(text)).await.is_err() {
-                    tracing::debug!("terminal input was not delivered");
-                }
+    let (size, mut sizes) = watch::channel((0, 0));
+    let resizing = async {
+        while sizes.changed().await.is_ok() {
+            let (cols, rows) = *sizes.borrow_and_update();
+            if let Err(error) = remote.resize(cols, rows).await {
+                tracing::debug!(%error, "could not resize a terminal");
             }
-            Input::Resize { cols, rows } => {
-                if let Err(error) = remote.resize(cols, rows).await {
-                    tracing::debug!(%error, "could not resize a terminal");
+        }
+    };
+    let typing = async {
+        let mut pending = Vec::new();
+        while let Some(command) = commands.recv().await {
+            match command {
+                Input::Write(bytes) => {
+                    pending.extend(bytes);
+                    let text = take_text(&mut pending);
+                    if !text.is_empty() && sink.send(Message::text(text)).await.is_err() {
+                        tracing::debug!("terminal input was not delivered");
+                    }
+                }
+                Input::Resize { cols, rows } => {
+                    let _ = size.send((cols, rows));
                 }
             }
         }
+    };
+    tokio::select! {
+        () = typing => {}
+        () = resizing => {}
     }
     remote.remove().await;
     let _ = sink.close().await;

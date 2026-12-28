@@ -911,7 +911,7 @@ impl Timeline {
         let t_lo = self.scale.to_time(lo);
         let t_hi = self.scale.to_time(hi);
         let lo_idx = self.marks.partition_point(|m| m.start < t_lo);
-        let hi_idx = self.marks.partition_point(|m| m.start < t_hi);
+        let hi_idx = self.marks.partition_point(|m| m.start < t_hi || (hi >= 1.0 && m.start <= t_hi));
         // Marks starting in the window are a plain slice; only marks
         // that started earlier and reach into it need the segtree.
         let mut crossing = Vec::new();

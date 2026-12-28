@@ -40,8 +40,6 @@ pub(super) struct Leaf {
     pub offset: V3,
     pub role: Role,
     pub born: f32,
-    pub failed: bool,
-    pub live: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,6 +103,11 @@ impl Limb {
         bezier(self.curve[0], self.curve[1], self.curve[2], self.curve[3], t)
     }
 
+    /// When its aerial root started down, if it has one.
+    pub fn propped(&self) -> Option<f32> {
+        self.ended.filter(|_| self.depth == 1 && self.state == Growth::Done)
+    }
+
     /// Half thickness at `t`, thick where it joins and thin at the tip.
     pub fn half_width(&self, t: f32) -> f32 {
         let taper = 1.0 - t * 0.78;
@@ -152,7 +155,7 @@ fn grow(input: &LimbInput, parent: Option<usize>, slot: usize, limbs: &[Limb]) -
         Some(ix) => {
             let holder = &limbs[ix];
             let (side, attach, reach) = SLOTS[slot % SLOTS.len()];
-            let round = (slot / SLOTS.len()) as f32;
+            let round = (slot / SLOTS.len() % 7) as f32;
             let nested = holder.parent.is_some();
             // A limb's own subagents keep growing outward, on the side the limb already leans to.
             let side = if nested { (holder.curve[3].x - holder.curve[0].x).signum() } else { side };
@@ -246,7 +249,5 @@ fn place(limb: &Limb, input: &LeafInput) -> Leaf {
         offset: direction * reach * rng.unit().sqrt(),
         role: if input.failed { Role::Error } else { input.role },
         born: input.born,
-        failed: input.failed,
-        live: input.live,
     }
 }

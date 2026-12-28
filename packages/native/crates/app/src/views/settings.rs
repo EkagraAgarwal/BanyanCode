@@ -12,7 +12,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, IndexPath, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div,
+    px, rems,
 };
 
 use crate::settings::{Appearance, Backdrop, CustomScheme, Density, Settings};
@@ -95,6 +96,8 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
         let height = (size.height - px(150.)).clamp(px(300.), px(640.));
         dialog
             .title("Settings")
+            .shadow(Vec::new())
+            .on_ok(|_, _, _| false)
             .w((size.width - px(48.)).min(px(900.)))
             .margin_top(((size.height - height - px(90.)) / 2.).max(px(12.)))
             .child(div().h(height).child(view.clone()))
@@ -105,6 +108,7 @@ impl SettingsView {
     fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::get(cx).clone();
         let mut subscriptions = vec![cx.observe_global_in::<Settings>(window, |this, window, cx| {
+            this.confirm_delete = false;
             this.sync(window, cx);
             cx.notify();
         })];
@@ -117,6 +121,11 @@ impl SettingsView {
             slider(10.0, 20.0, 0.5, settings.code_font_size, cx, &mut subscriptions, |s, v| s.code_font_size = v);
         let radius = slider(0.0, 16.0, 1.0, settings.radius, cx, &mut subscriptions, |s, v| s.radius = v);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name for your scheme"));
+        subscriptions.push(cx.subscribe(&name, |this, _, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.save_scheme(cx);
+            }
+        }));
         let mut this = Self {
             state,
             section: Section::Appearance,
@@ -645,7 +654,7 @@ impl Render for SettingsView {
             .size_full()
             .items_stretch()
             .gap_4()
-            .child(v_flex().w(px(150.)).flex_none().gap_1().pr_3().border_r_1().border_color(p.line).children(nav))
+            .child(v_flex().w(rems(10.7)).flex_none().gap_1().pr_3().border_r_1().border_color(p.line).children(nav))
             .child(
                 div()
                     .id(("settings-body", self.section as usize))
@@ -757,7 +766,7 @@ fn toggle(
         .child(Switch::new(id).checked(on).accessibility_label(label).on_click(move |&on, _, cx| {
             Settings::change(cx, |s| set(s, on));
         }))
-        .child(v_flex().child(div().text_sm().child(label)).child(hint(line, p)))
+        .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(label)).child(hint(line, p)))
 }
 
 /// A scheme drawn in its own colours: a tiny window with text and a few marks.
@@ -774,7 +783,7 @@ fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: 
         .border_1()
         .border_color(if active { p.lime } else { p.line })
         .cursor_pointer()
-        .hover(|card| card.border_color(p.line_strong))
+        .when(!active, |card| card.hover(|card| card.border_color(p.line_strong)))
         .tab_index(0)
         .child(
             v_flex()

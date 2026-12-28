@@ -127,6 +127,30 @@ fn old_limbs_keep_their_place_when_a_limb_is_added() {
     assert_eq!(corner_bits(hit), corner_bits(&last));
 }
 
+#[test]
+fn a_tree_that_changed_looks_like_one_built_anew() {
+    let mut tree = Tree::new(0.0);
+    let mut kept = Voxels::default();
+    let done = || limbs(12, Growth::Done);
+    let steps = [
+        (limbs(8, Growth::Growing), leaves(40, 8)),
+        (limbs(8, Growth::Growing), leaves(90, 8)),
+        (limbs(8, Growth::Waiting), leaves(60, 8)),
+        (limbs(12, Growth::Growing), leaves(60, 8)),
+        (done(), leaves(400, 12)),
+        (Vec::new(), Vec::new()),
+        (done(), leaves(400, 12)),
+    ];
+    for (step, (limbs, leaves)) in steps.iter().enumerate() {
+        tree.sync(limbs, leaves);
+        let faces = |voxels: &mut Voxels| {
+            let frame = voxels.facets(&tree, 60.0, &camera(0.4, 0.25), true);
+            frame.facets.iter().map(|facet| (corner_bits(facet), facet.tone, facet.leaf)).collect::<Vec<_>>()
+        };
+        assert!(faces(&mut kept) == faces(&mut Voxels::default()), "step {step}");
+    }
+}
+
 fn corner_bits(facet: &banyan_scene::tree::Facet) -> [u32; 8] {
     let mut bits = [0u32; 8];
     for (ix, corner) in facet.corners.iter().enumerate() {

@@ -111,12 +111,16 @@ impl Review {
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let review = review.clone();
             let step = step.clone();
-            dialog.confirm().title(title.clone()).description(detail.clone()).ok_text(ok.clone()).on_ok(
-                move |_, _, cx| {
+            dialog
+                .confirm()
+                .shadow(Vec::new())
+                .title(title.clone())
+                .description(detail.clone())
+                .ok_text(ok.clone())
+                .on_ok(move |_, _, cx| {
                     review.update(cx, |this, cx| this.execute(step.clone(), cx)).ok();
                     true
-                },
-            )
+                })
         });
     }
 

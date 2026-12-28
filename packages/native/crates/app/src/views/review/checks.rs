@@ -120,7 +120,7 @@ impl Review {
     }
 
     fn open_failure(&mut self, path: &str, line: u32, cx: &mut Context<Self>) {
-        let found = self.files.iter().position(|file| path.ends_with(&file.path) || file.path.ends_with(path));
+        let found = self.files.iter().position(|file| words::names(path, &file.path));
         let Some(ix) = found else {
             let text = format!("{path}:{line} is not one of the changed files.");
             return self.state.update(cx, |state, cx| state.notice(text, cx));

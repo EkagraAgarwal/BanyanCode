@@ -53,23 +53,36 @@ impl City {
         self.origin + self.axes[0] * ground.x + self.axes[1] * height + self.axes[2] * ground.y
     }
 
-    /// The two sides of an upright box that face the camera.
-    fn sides(&mut self, middle: V2, half: V2, (low, high): (f32, f32), color: Hsla) {
+    /// The two sides of an upright box that face the camera, along x and along z.
+    fn walls(&self, middle: V2, half: V2, (low, high): (f32, f32)) -> [[V2; 4]; 2] {
         let x = middle.x + self.near.x * half.x;
         let y = middle.y + self.near.y * half.y;
         let (left, right) = (middle - half, middle + half);
-        let wall = |a: V2, b: V2, light: f32| {
-            Shape::Face([self.at(a, high), self.at(b, high), self.at(b, low), self.at(a, low)], lit(color, light))
-        };
-        let walls =
-            [wall(v2(x, left.y), v2(x, right.y), self.light.x), wall(v2(left.x, y), v2(right.x, y), self.light.y)];
-        self.shapes.extend(walls);
+        let wall = |a: V2, b: V2| [self.at(a, high), self.at(b, high), self.at(b, low), self.at(a, low)];
+        [wall(v2(x, left.y), v2(x, right.y)), wall(v2(left.x, y), v2(right.x, y))]
+    }
+
+    fn lid(&self, middle: V2, half: V2, height: f32) -> [V2; 4] {
+        let corners = [v2(-1.0, -1.0), v2(1.0, -1.0), v2(1.0, 1.0), v2(-1.0, 1.0)];
+        corners.map(|corner| self.at(middle + v2(corner.x * half.x, corner.y * half.y), height))
+    }
+
+    fn sides(&mut self, middle: V2, half: V2, span: (f32, f32), color: Hsla) {
+        let [along_x, along_z] = self.walls(middle, half, span);
+        self.shapes.push(Shape::Face(along_x, lit(color, self.light.x)));
+        self.shapes.push(Shape::Face(along_z, lit(color, self.light.y)));
     }
 
     fn top(&mut self, middle: V2, half: V2, height: f32, color: Hsla) {
-        let corners = [v2(-1.0, -1.0), v2(1.0, -1.0), v2(1.0, 1.0), v2(-1.0, 1.0)];
-        let corners = corners.map(|corner| self.at(middle + v2(corner.x * half.x, corner.y * half.y), height));
+        let corners = self.lid(middle, half, height);
         self.shapes.push(Shape::Face(corners, color));
+    }
+
+    /// Everything of a tower on the ground that shows.
+    pub fn faces(&self, middle: V2, half: f32, height: f32) -> [[V2; 4]; 3] {
+        let half = v2(half, half);
+        let [along_x, along_z] = self.walls(middle, half, (0.0, height));
+        [along_x, along_z, self.lid(middle, half, height)]
     }
 
     /// Cubes on top of each other, lowest first.
@@ -123,6 +136,15 @@ impl City {
         let lines: Vec<_> = (0..STEPS).map(|step| Shape::Line(at(step), at(step + 1), width, color)).collect();
         self.shapes.extend(lines);
     }
+}
+
+/// Whether a point is on a face, whichever way its corners run.
+pub fn inside(face: &[V2; 4], at: V2) -> bool {
+    let turns = [0, 1, 2, 3].map(|ix| {
+        let (a, b) = (face[ix], face[(ix + 1) % 4]);
+        (b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x)
+    });
+    turns.iter().all(|turn| *turn >= 0.0) || turns.iter().all(|turn| *turn <= 0.0)
 }
 
 pub fn paint(shapes: &[Shape], into: &mut Shapes) {

@@ -515,3 +515,5 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/src/ui/toast.tsx` | fix | imports the shared `useTerminalDimensions` from `util/renderer.ts` instead of OpenTUI (one resize listener per renderer) | — |
 | `packages/tui/src/util/renderer.ts` | fix | holds `useTerminalDimensions`: one shared size signal and resize listener per renderer instead of one per component, which passed the listener limit and printed a MaxListenersExceededWarning on screen | — |
 | `packages/tui/test/util/renderer.test.tsx` | fix | covers the shared `useTerminalDimensions`: one resize listener for many components, values follow a resize | — |
+| `packages/native/**` | hook | BanyanCode Native, the Rust desktop client; nothing upstream lives there | — |
+| `.gitattributes` | fix | the native app keeps LF on Windows checkouts, which its format check needs | — |

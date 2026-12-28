@@ -1752,7 +1752,7 @@ mod tests {
         let mut ix = 0;
         while ix < family.len() {
             let children: Vec<Id> =
-                store.children(&family[ix].to_string()).iter().map(|child| child.info.id.clone()).collect();
+                store.children(family[ix].as_ref()).iter().map(|child| child.info.id.clone()).collect();
             family.extend(children.into_iter().filter(|child| !family.contains(child)).collect::<Vec<_>>());
             ix += 1;
         }
@@ -1859,8 +1859,8 @@ mod tests {
         assert!(!lead.is_empty(), "seed lead has a user message");
         let last = lead[lead.len() - 1];
         let moment = last.start + 1.0;
-        let chosen = restore_target(&model.users, &root.to_string(), moment)
-            .expect("a lead message at or before the moment exists");
+        let chosen =
+            restore_target(&model.users, root.as_ref(), moment).expect("a lead message at or before the moment exists");
         assert_eq!(chosen.message, last.message);
     }
 }

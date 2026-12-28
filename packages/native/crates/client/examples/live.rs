@@ -577,7 +577,7 @@ fn form(live: &mut Live) -> anyhow::Result<()> {
                 (field.key.clone(), value)
             })
             .collect();
-        block_on(live.api.reply_form(&id, &local.id, answers))?;
+        block_on(live.api.reply_form(&local, answers))?;
         live.wait("the answered form to close", 10, |state| state.store.forms.iter().all(|form| form.id != local.id))?;
     };
     live.check("answer the form", ok_if(end == "succeeded", format!("run {end}")));
@@ -586,7 +586,7 @@ fn form(live: &mut Live) -> anyhow::Result<()> {
     let mark = live.ask(&id, "Call the question tool once more: tea or coffee?")?;
     live.wait("a second form", 90, |state| state.store.forms.iter().any(|form| form.session == id))?;
     let form = live.state().store.forms.iter().find(|form| form.session == id).cloned().context("gone")?;
-    block_on(live.api.cancel_form(&id, &form.id))?;
+    block_on(live.api.cancel_form(&form))?;
     live.wait("the cancel event", 10, |state| state.store.forms.iter().all(|known| known.id != form.id))?;
     live.check("cancel a form", Ok(String::new()));
     block_on(live.api.interrupt(&id))?;

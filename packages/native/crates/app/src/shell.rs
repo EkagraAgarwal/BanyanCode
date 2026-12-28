@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
-use crate::settings::Settings;
+use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
 use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
@@ -45,8 +45,8 @@ macro_rules! main_key {
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
         KeyBinding::new(main_key!("k"), OpenPalette, None),
+        KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
         KeyBinding::new(main_key!(","), OpenSettings, None),
         KeyBinding::new(main_key!("n"), NewSession, None),
         KeyBinding::new(main_key!("b"), ToggleSessions, None),
@@ -83,13 +83,26 @@ impl Shell {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
-                Signal::Notice(text) => window.push_notification(Notification::warning(text.clone()), cx),
+                Signal::Notice(text) => {
+                    window.push_notification(Notification::warning(text.clone()).shadow(Vec::new()), cx);
+                }
                 Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms) => {
                     shell.alert(window, cx);
                 }
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, window, cx| theme::install(window, cx)),
+            cx.observe_global_in::<SaveProblem>(window, |_, window, cx| {
+                if let Some(text) = cx.global::<SaveProblem>().0.clone() {
+                    window.push_notification(Notification::warning(text), cx);
+                }
+            }),
+            // Shortcuts start at the focused element, so hiding a panel that had the focus must not lose it.
+            cx.on_focus_lost(window, |shell, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    shell.focus.focus(window, cx);
+                }
+            }),
         ];
         // Clicking a notification brings the window back with that session open.
         let (weak, handle) = (state.downgrade(), window.window_handle());
@@ -99,8 +112,7 @@ impl Shell {
             handle.update(cx, |_, window, _| window.activate_window()).ok();
         });
         let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        Self {
+        let shell = Self {
             focus,
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
@@ -114,14 +126,18 @@ impl Shell {
             state,
             alerts: Alerts::default(),
             _subscriptions: subscriptions,
+        };
+        if !Settings::get(cx).show_chat {
+            shell.focus.focus(window, cx);
         }
+        shell
     }
 
     /// Tells the user what they would miss while another window is in front.
     fn alert(&mut self, window: &Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         // Everything already running or waiting at connect is old news.
-        let alerts = self.alerts.next(&state.store);
+        let alerts = self.alerts.next(&state.store, &state.found);
         if window.is_window_active() || !Settings::get(cx).notifications {
             return;
         }
@@ -154,8 +170,8 @@ impl Shell {
         let run = session.map_or(RunState::Idle, |session| session.run);
         let (note, tone) = match &state.connection {
             Connection::Live | Connection::Demo if working > 0 => (format!("{working} working"), p.lime),
-            Connection::Live => ("Ready".to_owned(), p.moss),
-            Connection::Demo => ("Demo".to_owned(), p.moss),
+            Connection::Live => ("Ready".to_owned(), p.leaf),
+            Connection::Demo => ("Demo".to_owned(), p.leaf),
             Connection::Starting(step) => (step.to_string(), p.amber),
             Connection::Lost(_) => ("Reconnecting".to_owned(), p.amber),
             Connection::Failed(_) => ("Not connected".to_owned(), p.coral),
@@ -306,10 +322,12 @@ impl Shell {
             .min_w_0()
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
             .child(
-                h_flex().h(px(48.)).px_3().flex_none().child(
+                h_flex().min_h(px(48.)).py(px(5.)).px_3().flex_none().child(
                     h_flex()
                         .id("stage-tabs")
                         .role(Role::TabList)
+                        .min_w_0()
+                        .flex_wrap()
                         .p(px(3.))
                         .gap(px(2.))
                         .rounded(px(10.))
@@ -341,11 +359,9 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
-        // Below this width the chat panel squeezes the stage until its tabs run off the edge.
-        let show_chat = settings.show_chat && window.viewport_size().width >= px(1050.);
         let stage = self.stage(p, cx).into_any_element();
         v_flex()
             .id("shell")
@@ -391,8 +407,14 @@ impl Render for Shell {
                         )
                     })
                     // Without a zero minimum the split keeps its own width and runs off a small window.
-                    .child(div().flex_1().min_w_0().child(if show_chat {
+                    .child(div().flex_1().min_w_0().child(if settings.show_chat {
                         h_resizable("main")
+                            .on_resize(|panels, _, cx| {
+                                let Some(width) = panels.read(cx).sizes().get(1).map(|width| f32::from(*width)) else {
+                                    return;
+                                };
+                                Settings::change(cx, |s| s.chat_width = width.round());
+                            })
                             .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
                             .child(
                                 resizable_panel().size(px(settings.chat_width)).size_range(px(320.)..px(900.)).child(
