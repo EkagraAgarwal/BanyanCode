@@ -4,6 +4,7 @@
 //! camera, and lights up what agents touch. A block grows with the number of files that use it.
 
 mod city;
+mod paths;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -57,6 +58,8 @@ pub struct CodeMap {
     /// How many files use the most used one.
     most_used: u32,
     task: Option<Task<()>>,
+    /// The project folder whose files the map shows; they are named from here.
+    root: String,
     fitted: bool,
     was_map: bool,
     /// The transcripts changed since the last frame.
@@ -98,6 +101,7 @@ enum Load {
 }
 
 struct Inputs {
+    root: String,
     files: Vec<FileInput>,
     edges: Vec<EdgeInput>,
     symbols: Vec<u32>,
@@ -194,6 +198,7 @@ impl CodeMap {
             symbols: Vec::new(),
             most_used: 0,
             task: None,
+            root: String::new(),
             fitted: false,
             was_map: false,
             stale: true,
@@ -226,7 +231,8 @@ impl CodeMap {
         if let Some(seed) = map.state.read(cx).demo.clone() {
             map.worktree = seed.diffs.iter().map(|diff| diff.file.clone()).collect();
             map.load = Load::Loading;
-            let inputs = inputs_from(seed.files.clone(), seed.nodes.clone(), seed.edges.clone());
+            map.root = map.state.read(cx).directory.clone();
+            let inputs = inputs_from(&map.root, seed.files.clone(), seed.nodes.clone(), seed.edges.clone());
             map.task = Some(cx.spawn(async move |this, cx| Self::arrange(this, inputs, cx).await));
         }
         map
@@ -234,19 +240,20 @@ impl CodeMap {
 
     /// Lays the files out on a background thread and shows them.
     async fn arrange(this: WeakEntity<Self>, inputs: Inputs, cx: &mut AsyncApp) {
-        let (graph, symbols) = cx
+        let (graph, symbols, root) = cx
             .background_executor()
             .spawn(async move {
                 let paths: Vec<String> = inputs.files.iter().map(|file| file.path.clone()).collect();
                 let graph = Graph::layout(inputs.files, inputs.edges, 2);
                 let symbols = arrange_symbols(&graph, &paths, &inputs.symbols);
-                (graph, symbols)
+                (graph, symbols, inputs.root)
             })
             .await;
         this.update(cx, |this, cx| {
             this.most_used = graph.nodes.iter().map(|node| node.degree_in).max().unwrap_or(0);
             this.graph = Some(Rc::new(graph));
             this.symbols = symbols;
+            this.root = root;
             this.load = Load::Ready;
             (this.fitted, this.stale, this.detail_key) = (false, true, None);
             this.select(None, cx);
@@ -550,11 +557,11 @@ impl CodeMap {
                 let parts = if let MessageBody::Assistant(body) = &message.body { &body.content[..] } else { &[] };
                 parts.iter().filter_map(move |part| {
                     let Part::Tool(tool) = part else { return None };
-                    Some(ToolInput { session: id, agent: name, tool })
+                    Some(ToolInput { session: id, folder: &session.info.location.directory, agent: name, tool })
                 })
             }));
         }
-        let activity = collect(&tools, moment, &graph);
+        let activity = collect(&tools, moment, &graph, &self.root);
         let known = std::mem::take(&mut self.agents);
         let mut seen = HashMap::new();
         self.agents = names
@@ -600,7 +607,7 @@ impl CodeMap {
     fn compute_break(&mut self) {
         let Some(graph) = self.graph.clone() else { return };
         self.break_seeds = self.edited.clone();
-        self.break_seeds.extend(self.worktree.iter().filter_map(|path| graph.index_of(path)));
+        self.break_seeds.extend(self.worktree.iter().filter_map(|path| file_at(&graph, path, "", &self.root)));
         let seeds: Vec<u32> = self.break_seeds.iter().copied().collect();
         (self.break_counts, self.break_dist) = blast_counts(&graph, &seeds, 3);
     }
@@ -949,8 +956,9 @@ impl CodeMap {
             }
             column = column.child(rows);
         }
-        let ask_path = node.path.clone();
-        let open_path = self.absolute_path(cx, &node.path);
+        let whole = paths::resolve(&node.path, &self.root);
+        let ask_path = paths::within(&whole, &self.state.read(cx).directory).unwrap_or_else(|| whole.clone());
+        let open_path = whole.replace('/', std::path::MAIN_SEPARATOR_STR);
         column = column.child(
             h_flex()
                 .gap_1()
@@ -965,15 +973,6 @@ impl CodeMap {
                 })),
         );
         Some(column)
-    }
-
-    fn absolute_path(&self, cx: &Context<Self>, path: &str) -> String {
-        let path = Path::new(path);
-        if path.is_absolute() {
-            return path.display().to_string();
-        }
-        let directory = self.state.read(cx).directory.clone();
-        Path::new(&directory).join(path).display().to_string()
     }
 
     fn status_panel(&self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -1162,7 +1161,7 @@ async fn fetch_inputs(api: &Api, dir: &str) -> Result<Inputs, Fetch> {
         Ok(files) if !files.is_empty() => {
             let nodes = api.graph_nodes(dir, usize::MAX).await.unwrap_or_default();
             let edges = api.graph_edges(dir, usize::MAX).await.unwrap_or_default();
-            Ok(inputs_from(files, nodes, edges))
+            Ok(inputs_from(dir, files, nodes, edges))
         }
         Ok(_) => Err(Fetch::Empty),
         Err(error) => match api.graph_status(dir).await {
@@ -1174,7 +1173,7 @@ async fn fetch_inputs(api: &Api, dir: &str) -> Result<Inputs, Fetch> {
 
 /// Turns wire rows into layout inputs. Symbol edges between the same pair
 /// of files merge into one weighted edge, and each file counts its symbols.
-fn inputs_from(files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Inputs {
+fn inputs_from(directory: &str, files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Inputs {
     let mut file_ix: HashMap<&str, u32> = HashMap::new();
     let mut symbols = vec![0u32; files.len()];
     for (ix, file) in files.iter().enumerate() {
@@ -1197,12 +1196,13 @@ fn inputs_from(files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdg
         }
         *merged.entry((*from, *to)).or_default() += 1.0;
     }
+    let root = paths::root_of(directory, files.iter().map(|file| file.path.as_str()));
     Inputs {
         files: files
             .iter()
             .enumerate()
             .map(|(ix, file)| FileInput {
-                path: file.path.clone(),
+                path: paths::within(&file.path, &root).unwrap_or_else(|| file.path.clone()),
                 language: file.language.clone(),
                 symbols: symbols[ix],
                 size: file.size.unwrap_or(0.0) as f32,
@@ -1210,6 +1210,7 @@ fn inputs_from(files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdg
             .collect(),
         edges: merged.into_iter().map(|((from, to), weight)| EdgeInput { from, to, weight: weight.max(1.0) }).collect(),
         symbols,
+        root,
     }
 }
 
@@ -1228,6 +1229,8 @@ fn arrange_symbols(graph: &Graph, paths: &[String], symbols: &[u32]) -> Vec<u32>
 /// One tool call in the open family, with the agent who made it.
 struct ToolInput<'a> {
     session: &'a str,
+    /// The folder the agent works in, which its short paths start from.
+    folder: &'a str,
     agent: &'a str,
     tool: &'a ToolPart,
 }
@@ -1241,7 +1244,7 @@ struct Activity {
 
 /// Folds tool calls into touches, edits, per-file notes and each agent's
 /// last file. Only reads and edits name a file. Nothing past `moment` counts.
-fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph) -> Activity {
+fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph, root: &str) -> Activity {
     let mut activity =
         Activity { touches: Vec::new(), edited: HashSet::new(), notes: HashMap::new(), last_by_agent: HashMap::new() };
     for input in inputs {
@@ -1255,16 +1258,19 @@ fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph) -> Activity 
         }
         let finished = input.tool.time.completed.or(input.tool.time.ran).unwrap_or(created);
         let at = if finished <= moment { finished } else { created };
-        let Some(path) = tool_file(input.tool) else { continue };
-        let Some(node) = graph.index_of(&path) else { continue };
-        activity.touches.push(Touch { node, kind, at });
-        if kind == ToolKind::Edit {
-            activity.edited.insert(node);
+        let mut last = None;
+        for node in tool_files(input.tool).iter().filter_map(|path| file_at(graph, path, input.folder, root)) {
+            activity.touches.push(Touch { node, kind, at });
+            if kind == ToolKind::Edit {
+                activity.edited.insert(node);
+            }
+            let fresher = activity.notes.get(&node).is_none_or(|note| at >= note.at);
+            if fresher {
+                activity.notes.insert(node, Note { who: input.agent.to_owned(), what: words::action(input.tool), at });
+            }
+            last = Some(node);
         }
-        let fresher = activity.notes.get(&node).is_none_or(|note| at >= note.at);
-        if fresher {
-            activity.notes.insert(node, Note { who: input.agent.to_owned(), what: words::action(input.tool), at });
-        }
+        let Some(node) = last else { continue };
         let later = activity.last_by_agent.get(input.session).is_none_or(|&(_, seen)| at >= seen);
         if later {
             activity.last_by_agent.insert(input.session.to_owned(), (node, at));
@@ -1273,31 +1279,34 @@ fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph) -> Activity 
     activity
 }
 
-/// The file a tool call works on, from its input or its metadata.
-fn tool_file(tool: &ToolPart) -> Option<String> {
-    let text = |value: &serde_json::Value, keys: &[&str]| -> Option<String> {
-        keys.iter()
-            .find_map(|key| value.get(*key).and_then(|value| value.as_str()))
-            .map(|text| text.trim().lines().next().unwrap_or_default().to_owned())
-            .filter(|text| !text.is_empty())
-    };
-    let files = |value: &serde_json::Value| -> Option<String> {
-        value
-            .get("files")
-            .and_then(|files| files.as_array())
-            .and_then(|files| files.first())
-            .and_then(|file| file.as_str())
-            .map(str::to_owned)
-            .filter(|text| !text.is_empty())
+/// The files a tool call works on, from its input or its metadata. A patch lists its files only once it is applied.
+fn tool_files(tool: &ToolPart) -> Vec<String> {
+    let line = |value: &serde_json::Value| {
+        let text = value.as_str()?.trim().lines().next()?;
+        (!text.is_empty()).then(|| text.to_owned())
     };
     let keys = ["path", "filePath", "file_path", "file"];
-    for source in [tool.state.input(), tool.state.metadata()] {
-        let Some(value) = source else { continue };
-        if let Some(found) = text(value, &keys).or_else(|| files(value)) {
-            return Some(found);
+    for value in [tool.state.input(), tool.state.metadata()].into_iter().flatten() {
+        if let Some(path) = keys.iter().find_map(|key| value.get(*key).and_then(line)) {
+            return vec![path];
+        }
+        let files = value.get("files").and_then(|files| files.as_array()).into_iter().flatten();
+        let files: Vec<String> = files.filter_map(|file| line(file.get("file").unwrap_or(file))).collect();
+        if !files.is_empty() {
+            return files;
         }
     }
-    None
+    Vec::new()
+}
+
+/// The file at a path as an agent in `folder` wrote it, on a map of `root`.
+/// An agent in its own worktree touches the same file as one in the project.
+fn file_at(graph: &Graph, path: &str, folder: &str, root: &str) -> Option<u32> {
+    let folder = if folder.is_empty() { root } else { folder };
+    let path = paths::resolve(path, folder);
+    let name = paths::within(&path, root).or_else(|| paths::within(&path, folder))?;
+    let ix = graph.index_of(&name)?;
+    graph.nodes[ix as usize].path.replace('\\', "/").eq_ignore_ascii_case(&name).then_some(ix)
 }
 
 /// Files `seeds` can break, counted by hop distance: changed, 1, 2, 3 steps.
@@ -1456,18 +1465,56 @@ mod tests {
         let graph = small_graph();
         let session = graph.index_of("src/auth/session.ts").unwrap_or(99);
         let tools = [1_000.0, 9_000.0].map(|created| read_at("src/auth/session.ts", created));
-        let inputs = tools.each_ref().map(|tool| ToolInput { session: "s1", agent: "Mira", tool });
-        let before = collect(&inputs, 5_000.0, &graph);
+        let inputs = tools.each_ref().map(|tool| ToolInput { session: "s1", folder: "", agent: "Mira", tool });
+        let before = collect(&inputs, 5_000.0, &graph, "/work/harbor");
         assert_eq!(before.touches.len(), 1);
         assert_eq!(before.touches[0].node, session);
         assert_eq!(before.touches[0].at, 1_000.0);
-        let after = collect(&inputs, 9_500.0, &graph);
+        let after = collect(&inputs, 9_500.0, &graph, "/work/harbor");
         assert_eq!(after.touches.len(), 2);
         // Only the touch inside the last eight seconds stays lit.
         let lit: Vec<_> = after.touches.iter().filter(|touch| 9_500.0 - touch.at < TOUCH_MS).collect();
         assert_eq!(lit.len(), 1);
         assert_eq!(lit[0].at, 9_000.0);
         assert_eq!(after.last_by_agent.get("s1").map(|entry| entry.0), Some(session));
+    }
+
+    #[test]
+    fn a_patch_marks_every_file_it_changed() {
+        let graph = small_graph();
+        let files = ["src/auth/tokens.ts", "/work/harbor/src/payments/invoices.ts"];
+        let mut tool = read_at("", 1_000.0);
+        tool.name = "patch".into();
+        tool.state = ToolState::Completed {
+            input: serde_json::json!({ "patchText": "*** Begin Patch" }),
+            content: Vec::new(),
+            metadata: serde_json::json!({ "files": files.map(|file| serde_json::json!({ "file": file, "patch": "" })) }),
+        };
+        let input = ToolInput { session: "s1", folder: "/work/harbor", agent: "Mira", tool: &tool };
+        let seen = collect(&[input], 5_000.0, &graph, "/work/harbor");
+        let ix = |path: &str| graph.index_of(path).expect("a file of the map");
+        assert_eq!(seen.edited, HashSet::from([ix("src/auth/tokens.ts"), ix("src/payments/invoices.ts")]));
+    }
+
+    #[test]
+    fn paths_reach_their_own_file_and_no_other() {
+        let file = |path: &str| GraphFile { id: path.into(), path: path.into(), ..Default::default() };
+        let folder = "C:\\work\\harbor";
+        let files = ["index.ts", "src\\auth\\session.ts"].map(|path| file(&format!("{folder}\\{path}")));
+        let inputs = inputs_from(folder, files.to_vec(), Vec::new(), Vec::new());
+        let graph = Graph::layout(inputs.files, inputs.edges, 2);
+        let name = |path: &str, from: &str| {
+            file_at(&graph, path, from, &inputs.root).map(|ix| graph.nodes[ix as usize].path.clone())
+        };
+        let session = Some("src/auth/session.ts".to_owned());
+        assert_eq!(name("./src/auth/session.ts", folder), session);
+        assert_eq!(name("c:/work/harbor/src/auth/session.ts", folder), session);
+        assert_eq!(name("C:\\work\\harbor\\src\\auth\\session.ts", folder), session);
+        assert_eq!(name("../auth/session.ts", "C:\\work\\harbor\\src\\db"), session);
+        assert_eq!(name("D:\\trees\\one\\src\\auth\\session.ts", "D:\\trees\\one"), session);
+        assert_eq!(name("C:\\work\\harbor\\src\\new\\index.ts", folder), None);
+        assert_eq!(name("C:\\other\\index.ts", folder), None);
+        assert_eq!(name("lib/src/auth/session.ts", folder), None);
     }
 
     #[test]
