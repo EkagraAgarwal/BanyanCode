@@ -1,6 +1,8 @@
 //! Optional ways to make the app your own. Each one is a [`Feature`] with a switch under
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
+pub mod gallery;
+mod gallery_data;
 pub mod hub;
 // Shared by the scheme features.
 #[allow(dead_code)]
@@ -55,6 +57,7 @@ impl Feature {
 pub const FEATURES: &[Feature] = &[
     // Colour studio
     // Scheme gallery
+    gallery::FEATURE,
     // Schemes by time of day
     // Editor themes
     // Shortcuts
