@@ -102,7 +102,7 @@ pub struct FilePatch {
 /// Reads one file's patch. Accepts git and `diff` library headers; line counts in `@@` are
 /// recomputed, so a slightly wrong header does not lose lines.
 pub fn parse(file: &str, status: &str, patch: &str) -> FilePatch {
-    let path = file.replace('\\', "/");
+    let path = if cfg!(windows) { file.replace('\\', "/") } else { file.to_owned() };
     let mut blocks: Vec<(u32, u32, Vec<Line>)> = Vec::new();
     let (mut old, mut new, mut old_left, mut new_left) = (0, 0, 0u32, 0u32);
     let mut body = patch.split('\n').peekable();
@@ -168,7 +168,7 @@ pub fn parse(file: &str, status: &str, patch: &str) -> FilePatch {
         write_block(&mut text, *old_start, *new_start, lines);
     }
     if blocks.is_empty() {
-        text = format!("diff --git a/{path} b/{path}\n");
+        text = format!("diff --git {} {}\n", named("a/", &path), named("b/", &path));
         let known = ["old mode ", "new mode ", "new file mode ", "deleted file mode ", "index ", "Binary files "];
         let before = text.len();
         for line in patch.lines().filter(|line| known.iter().any(|start| line.starts_with(start))) {
@@ -209,14 +209,30 @@ pub fn hunk_patch(file: &FilePatch, hunk: &Hunk, undone: impl Fn(u64) -> bool) -
 }
 
 fn file_header(path: &str, status: Status, mode: &str) -> String {
+    let (a, b) = (named("a/", path), named("b/", path));
     // git marks the end of a name that holds spaces with a tab.
     let end = if path.contains(' ') { "\t" } else { "" };
     let (mode, old, new) = match status {
-        Status::Added => (format!("new file mode {mode}\n"), "/dev/null".to_owned(), format!("b/{path}{end}")),
-        Status::Deleted => (format!("deleted file mode {mode}\n"), format!("a/{path}{end}"), "/dev/null".to_owned()),
-        Status::Modified => (String::new(), format!("a/{path}{end}"), format!("b/{path}{end}")),
+        Status::Added => (format!("new file mode {mode}\n"), "/dev/null".to_owned(), format!("{b}{end}")),
+        Status::Deleted => (format!("deleted file mode {mode}\n"), format!("{a}{end}"), "/dev/null".to_owned()),
+        Status::Modified => (String::new(), format!("{a}{end}"), format!("{b}{end}")),
     };
-    format!("diff --git a/{path} b/{path}\n{mode}--- {old}\n+++ {new}\n")
+    format!("diff --git {a} {b}\n{mode}--- {old}\n+++ {new}\n")
+}
+
+fn named(side: &str, path: &str) -> String {
+    if !path.contains(|c: char| c.is_ascii_control() || c == '"' || c == '\\') {
+        return format!("{side}{path}");
+    }
+    let mut out = format!("\"{side}");
+    for c in path.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_ascii_control() => out.push_str(&format!("\\{:03o}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out + "\""
 }
 
 fn write_block(out: &mut String, old_start: u32, new_start: u32, lines: &[Line]) {

@@ -635,6 +635,32 @@ mod tests {
     }
 
     #[test]
+    fn undoes_in_files_with_awkward_names() {
+        let dir = scratch("names");
+        let mut names = vec!["-n", " lead", "a b.txt", "it's a.txt", "[x].txt", "h\u{e9}llo.txt", "a b/a b.txt"];
+        if cfg!(unix) {
+            names.extend(["qu\"ote", "back\\slash", "tab\there", "new\nline", "end "]);
+        }
+        std::fs::create_dir(Path::new(&dir).join("a b")).unwrap();
+        for name in &names {
+            write(&dir, name, lines("\n", &[]));
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        for name in &names {
+            write(&dir, name, lines("\n", &[2]));
+            let file = asked(&dir, &["HEAD"], name, "modified");
+            turn(&dir, &file, 0, true).unwrap_or_else(|said| panic!("{name:?}: {said}"));
+            assert_eq!(read(&dir, name), lines("\n", &[]).as_bytes(), "{name:?}");
+            let shown = gpui_kit::component::diff::DiffFile::parse(&file.text).unwrap();
+            assert_eq!(shown[0].path().to_string(), *name);
+            std::fs::remove_file(Path::new(&dir).join(name)).unwrap();
+            turn(&dir, &asked(&dir, &["HEAD"], name, "deleted"), 0, true).unwrap();
+        }
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
     fn works_on_crlf_files() {
         undo_one_piece("crlf", "\r\n", false);
         undo_one_piece("crlf-stripped", "\r\n", true);
