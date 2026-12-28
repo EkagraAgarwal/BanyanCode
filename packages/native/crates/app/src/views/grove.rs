@@ -19,7 +19,7 @@ use gpui_kit::{
     SharedString, Subscription, Window, canvas, div, px,
 };
 
-use crate::paint::Shapes;
+use crate::paint::{Shapes, turn_to};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
@@ -217,8 +217,7 @@ impl Grove {
         let size = self.bounds.get().size;
         self.camera.viewport = v2(f32::from(size.width).max(1.0), f32::from(size.height).max(1.0));
         if !effects.three_d {
-            self.camera.yaw.target = 0.0;
-            self.camera.pitch.target = 0.0;
+            turn_to(&mut self.camera, 0.0, 0.0);
         }
         self.voxels.sync(&self.tree);
         if !self.free {
@@ -325,8 +324,7 @@ impl Grove {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.free = false;
-        self.camera.yaw.target = 0.0;
-        self.camera.pitch.target = 0.0;
+        turn_to(&mut self.camera, 0.0, 0.0);
         cx.notify();
     }
 
@@ -349,6 +347,7 @@ impl Grove {
                 let id = limb.id.clone();
                 v_flex()
                     .id(SharedString::from(format!("limb-{}", limb.id)))
+                    .occlude()
                     .absolute()
                     .left(px(beside.clamp(8.0, (width - TAG_WIDTH - 8.0).max(8.0))))
                     .top(px((tag.anchor.y - TAG_HEIGHT / 2.0).clamp(8.0, (height - TAG_HEIGHT - 8.0).max(8.0))))
@@ -386,6 +385,7 @@ impl Grove {
             Button::new(id).ghost().small().icon(Icon::empty().path(icon)).selected(on).tooltip(tip)
         };
         h_flex()
+            .occlude()
             .absolute()
             .right_3()
             .bottom_3()

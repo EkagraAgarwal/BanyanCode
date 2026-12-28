@@ -4,16 +4,19 @@
 //! camera, and lights up what agents touch. A block grows with the number of files that use it.
 
 mod city;
+mod paths;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use banyan_client::{Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart};
+use banyan_client::{
+    Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
+};
 use banyan_scene::Camera;
-use banyan_scene::graph::{Detail, Edge, EdgeInput, FileInput, Graph};
+use banyan_scene::graph::{Cluster, Detail, Edge, EdgeInput, FileInput, Graph};
 use banyan_scene::math::{Rng, V2, V3, v2, v3};
 use gpui_kit::Focusable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -27,7 +30,7 @@ use gpui_kit::{
 };
 
 use self::city::{City, Shape};
-use crate::paint::{Shapes, mix};
+use crate::paint::{Shapes, mix, turn_to};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, Stage};
 use crate::theme::Palette;
@@ -36,11 +39,15 @@ use crate::words;
 /// How long a touched file stays lit, in milliseconds.
 const TOUCH_MS: Millis = 8_000.0;
 const MAX_HITS: usize = 8;
+/// How often to ask whether the service is done building.
+const BUILD_POLL: Duration = Duration::from_millis(700);
 /// The camera at rest: over a corner, high enough to read the plan.
 const YAW: f32 = 0.62;
 const PITCH: f32 = 0.78;
 const TILT: (f32, f32) = (0.35, 1.45);
 const ZOOM: (f32, f32) = (0.5, 2000.0);
+/// Room for an agent's coloured dot and the space around it, beside its name.
+const DOT: f32 = 24.0;
 /// Side of a block, for a file of radius 1.
 const SIDE: f32 = 1.16;
 
@@ -56,8 +63,18 @@ pub struct CodeMap {
     symbols: Vec<u32>,
     /// How many files use the most used one.
     most_used: u32,
+    /// Height of the highest block, in world units.
+    tallest: f32,
     task: Option<Task<()>>,
+    /// The folder the map was loaded for.
+    directory: String,
+    /// The service built the graph again since it was loaded.
+    outdated: bool,
+    /// The project folder whose files the map shows; they are named from here.
+    root: String,
     fitted: bool,
+    /// The view the whole map was last fitted to, until the user moves the camera.
+    fitted_to: Option<V2>,
     was_map: bool,
     /// The transcripts changed since the last frame.
     stale: bool,
@@ -81,6 +98,8 @@ pub struct CodeMap {
     hits: Vec<u32>,
     hit_ix: usize,
     touches: Vec<Touch>,
+    /// Wakes the map when the oldest lit file goes dark, at the moment beside it.
+    fade: Option<(Millis, Task<()>)>,
     edited: HashSet<u32>,
     notes: HashMap<u32, Note>,
     agents: Vec<Agent>,
@@ -98,6 +117,7 @@ enum Load {
 }
 
 struct Inputs {
+    root: String,
     files: Vec<FileInput>,
     edges: Vec<EdgeInput>,
     symbols: Vec<u32>,
@@ -137,12 +157,13 @@ struct Agent {
     target: V3,
 }
 
-/// Where one file's block was drawn: the middle of its foot and of its roof, and half its width, in pixels.
+/// Where one file's block was drawn: the middle of its foot and of its roof, half its width and its faces, in pixels.
 struct Block {
     ix: u32,
     foot: V2,
     roof: V2,
     half: f32,
+    faces: [[V2; 4]; 3],
 }
 
 struct Label {
@@ -164,11 +185,19 @@ impl CodeMap {
         let subscriptions = vec![
             cx.subscribe(&state, |this, _, signal, cx| match signal {
                 Signal::Store(Change::Inbox(_) | Change::Catalog) => {}
-                Signal::Store(_) | Signal::Active | Signal::Playhead | Signal::Focus => {
+                Signal::Store(change) => {
+                    this.outdated |= matches!(change, Change::Rpc { name, data } if this.rebuilt(name, data));
                     this.stale = true;
                     cx.notify();
                 }
-                Signal::Stage => cx.notify(),
+                Signal::Active | Signal::Playhead | Signal::Focus => {
+                    this.stale = true;
+                    cx.notify();
+                }
+                Signal::Stage => {
+                    this.was_map &= this.state.read(cx).stage == Stage::Map;
+                    cx.notify();
+                }
                 _ => {}
             }),
             cx.subscribe(&search_input, |this, _, event, cx| match event {
@@ -192,8 +221,13 @@ impl CodeMap {
             graph: None,
             symbols: Vec::new(),
             most_used: 0,
+            tallest: 0.0,
             task: None,
+            directory: String::new(),
+            outdated: false,
+            root: String::new(),
             fitted: false,
+            fitted_to: None,
             was_map: false,
             stale: true,
             detail: Detail::default(),
@@ -215,6 +249,7 @@ impl CodeMap {
             hits: Vec::new(),
             hit_ix: 0,
             touches: Vec::new(),
+            fade: None,
             edited: HashSet::new(),
             notes: HashMap::new(),
             agents: Vec::new(),
@@ -225,7 +260,8 @@ impl CodeMap {
         if let Some(seed) = map.state.read(cx).demo.clone() {
             map.worktree = seed.diffs.iter().map(|diff| diff.file.clone()).collect();
             map.load = Load::Loading;
-            let inputs = inputs_from(seed.files.clone(), seed.nodes.clone(), seed.edges.clone());
+            map.root = map.state.read(cx).directory.clone();
+            let inputs = inputs_from(&map.root, seed.files.clone(), seed.nodes.clone(), seed.edges.clone());
             map.task = Some(cx.spawn(async move |this, cx| Self::arrange(this, inputs, cx).await));
         }
         map
@@ -233,38 +269,76 @@ impl CodeMap {
 
     /// Lays the files out on a background thread and shows them.
     async fn arrange(this: WeakEntity<Self>, inputs: Inputs, cx: &mut AsyncApp) {
-        let (graph, symbols) = cx
+        let (graph, symbols, root) = cx
             .background_executor()
             .spawn(async move {
                 let paths: Vec<String> = inputs.files.iter().map(|file| file.path.clone()).collect();
                 let graph = Graph::layout(inputs.files, inputs.edges, 2);
                 let symbols = arrange_symbols(&graph, &paths, &inputs.symbols);
-                (graph, symbols)
+                (graph, symbols, inputs.root)
             })
             .await;
         this.update(cx, |this, cx| {
             this.most_used = graph.nodes.iter().map(|node| node.degree_in).max().unwrap_or(0);
+            let heights = graph.nodes.iter().map(|node| {
+                // One more for the roof of a changed file.
+                node.radius * SIDE * (floors(node.degree_in, this.most_used) + 1) as f32
+            });
+            this.tallest = heights.fold(0.0, f32::max);
+            let kept = this.graph.as_ref().zip(this.selected).map(|(old, ix)| old.nodes[ix as usize].path.clone());
+            let kept = kept.and_then(|path| graph.index_of(&path));
+            this.fitted &= this.graph.is_some();
             this.graph = Some(Rc::new(graph));
             this.symbols = symbols;
+            this.root = root;
             this.load = Load::Ready;
-            (this.fitted, this.stale, this.detail_key) = (false, true, None);
-            this.select(None, cx);
+            (this.stale, this.detail_key, this.hover) = (true, None, None);
+            this.blocks.clear();
+            this.select(kept, cx);
+            this.refresh_hits(cx);
         })
         .ok();
     }
 
-    /// Loads the graph from the service, building it first when `build` is set.
+    /// Whether an event says that the service finished building this folder's graph.
+    fn rebuilt(&self, name: &str, data: &serde_json::Value) -> bool {
+        let root = data["root"].as_str().unwrap_or(&self.directory);
+        name == "banyancode.codegraph.build"
+            && data["status"] == "completed"
+            && (paths::holds(root, &self.directory) || paths::holds(root, &self.root))
+    }
+
+    /// Takes everything off the map, for another folder.
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.graph = None;
+        self.picture = Rc::default();
+        self.blocks.clear();
+        self.labels.clear();
+        self.agents.clear();
+        self.touches.clear();
+        self.edited.clear();
+        self.notes.clear();
+        self.break_seeds.clear();
+        self.break_dist.clear();
+        self.break_counts = [0; 4];
+        self.hits.clear();
+        self.hover = None;
+        self.select(None, cx);
+    }
+
+    /// Loads the graph of the open folder from the service, building it first when `build` is set.
     fn start_fetch(&mut self, cx: &mut Context<Self>, build: bool) {
         let state = self.state.read(cx);
         let Some(api) = state.api.clone() else { return };
         let dir = state.directory.clone();
+        if self.directory != dir {
+            self.clear(cx);
+            self.directory = dir.clone();
+        }
+        self.outdated = false;
         self.load = Load::Loading;
         self.task = Some(cx.spawn(async move |this, cx| {
-            let built = if build { api.graph_build(&dir).await } else { Ok(()) };
-            let fetched = match built {
-                Ok(()) => fetch_inputs(&api, &dir).await,
-                Err(error) => Err(Fetch::Failed(error.to_string())),
-            };
+            let fetched = fetch_inputs(&api, &dir, build, cx).await;
             let failed = match fetched {
                 Ok(inputs) => return Self::arrange(this, inputs, cx).await,
                 Err(Fetch::Empty) => Load::Empty,
@@ -284,12 +358,13 @@ impl CodeMap {
         let effects = Settings::get(cx).effects;
         let state = self.state.read(cx);
         let (moment, is_map, live) = (state.moment(), state.stage == Stage::Map, state.is_live());
+        let other = self.load == Load::Idle || self.directory != state.directory;
         let connected = state.api.is_some();
         if is_map && !self.was_map {
             self.focus.focus(window, cx);
         }
         self.was_map = is_map;
-        if is_map && self.load == Load::Idle && connected {
+        if is_map && connected && (other || (self.outdated && self.load != Load::Loading)) {
             self.start_fetch(cx, false);
         }
         if std::mem::take(&mut self.stale) {
@@ -301,26 +376,51 @@ impl CodeMap {
         let size = self.bounds.get().size;
         self.camera.viewport = v2(f32::from(size.width).max(1.0), f32::from(size.height).max(1.0));
         if !effects.three_d {
-            self.camera.yaw.target = YAW;
-            self.camera.pitch.target = PITCH;
+            turn_to(&mut self.camera, YAW, PITCH);
         }
         let first = self.graph.is_some() && !self.fitted && size.width > px(10.0);
-        if first {
+        let resized = self.fitted && self.fitted_to.is_some_and(|size| size != self.camera.viewport);
+        if first || resized {
             self.fit_all();
             self.fitted = true;
         }
-        let dt = if first || !effects.motion { 10.0 } else { dt };
+        let dt = if first || resized || !effects.motion { 10.0 } else { dt };
         let mut moving = self.camera.step(dt);
         let keep = (-dt * 5.0).exp();
         for agent in &mut self.agents {
             agent.at = agent.target + (agent.at - agent.target) * keep;
             moving |= agent.at.distance(agent.target) > 0.01;
         }
-        let lit = live && self.touches.iter().any(|touch| touch.at <= moment && moment - touch.at < TOUCH_MS);
+        let ends = self.touches.iter().filter(|_| live).map(|touch| touch.at + TOUCH_MS);
+        let end = ends.filter(|end| (0.0..TOUCH_MS).contains(&(end - moment))).min_by(f64::total_cmp);
+        self.darken_at(end, moment, cx);
         self.draw(moment, Palette::of(cx));
-        if (moving || lit) && effects.motion && window.is_window_active() {
+        // The map may have moved under a pointer that stays.
+        if let Some(at) = self.hover.as_ref().map(|hover| hover.at) {
+            self.hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
+        }
+        if (moving || end.is_some()) && effects.motion && window.is_window_active() {
             window.request_animation_frame();
         }
+    }
+
+    /// Reads the agents again once a file stops being lit. Without motion no other frame would show it.
+    fn darken_at(&mut self, end: Option<Millis>, moment: Millis, cx: &mut Context<Self>) {
+        if self.fade.as_ref().map(|fade| fade.0) == end {
+            return;
+        }
+        self.fade = end.map(|end| {
+            let wait = Duration::from_secs_f64((end - moment + 20.0) / 1000.0);
+            let wake = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    this.stale = true;
+                    cx.notify();
+                })
+                .ok();
+            });
+            (end, wake)
+        });
     }
 
     fn fit_all(&mut self) {
@@ -329,7 +429,12 @@ impl CodeMap {
             let (at, r) = (cluster.center, cluster.radius);
             [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| v3(at.x + x, 0.0, at.y + y))
         });
-        self.camera.fit(corners, 36.0);
+        let roofs = graph.nodes.iter().map(|node| {
+            let height = node.radius * SIDE * floors(node.degree_in, self.most_used) as f32;
+            v3(node.at.x, height, node.at.y)
+        });
+        self.camera.fit(corners.chain(roofs), 36.0);
+        self.fitted_to = Some(self.camera.viewport);
     }
 
     /// Asks the graph what to draw, only when the camera moved.
@@ -342,7 +447,11 @@ impl CodeMap {
             return;
         }
         let size = view.viewport;
-        let corners = [v2(0.0, 0.0), v2(size.x, 0.0), v2(0.0, size.y), size].map(|corner| view.ground(corner));
+        // A tall block still shows when its foot is just below the view.
+        let up = view.project(v3(0.0, 0.0, 0.0)).y - view.project(v3(0.0, self.tallest, 0.0)).y;
+        let bottom = size.y + up;
+        let corners = [v2(0.0, 0.0), v2(size.x, 0.0), v2(0.0, bottom), v2(size.x, bottom)];
+        let corners = corners.map(|corner| view.ground(corner));
         let low = corners.iter().fold(v2(f32::MAX, f32::MAX), |low, at| v2(low.x.min(at.x), low.y.min(at.z)));
         let high = corners.iter().fold(v2(f32::MIN, f32::MIN), |high, at| v2(high.x.max(at.x), high.y.max(at.z)));
         let budget = (size.x * size.y / 500.0).clamp(400.0, 3000.0) as usize;
@@ -358,18 +467,10 @@ impl CodeMap {
             let at = graph.nodes[ix as usize].at;
             v2(at.x, at.y)
         };
-        let far_first = |a: V2, b: V2| {
-            let depth = |at: V2| self.camera.depth(v3(at.x, 0.0, at.y));
-            depth(b).total_cmp(&depth(a))
-        };
 
         // Folder plates. Zoomed right out they carry the whole picture, so they get stronger colours.
         let far_out = self.detail.nodes.is_empty();
-        let mut plates: Vec<_> = graph.clusters.iter().collect();
-        plates.sort_by(|a, b| {
-            a.depth.cmp(&b.depth).then(far_first(v2(a.center.x, a.center.y), v2(b.center.x, b.center.y)))
-        });
-        for cluster in plates {
+        for cluster in plates(&graph, &self.camera) {
             let middle = v2(cluster.center.x, cluster.center.y);
             let radius = cluster.radius * zoom;
             let at = city.at(middle, 0.0);
@@ -392,7 +493,8 @@ impl CodeMap {
         let mut drawn: Vec<u32> = self.detail.nodes.clone();
         let mut known: HashSet<u32> = drawn.iter().copied().collect();
         drawn.extend(named.chain(recent.keys().copied()).filter(|ix| known.insert(*ix)));
-        drawn.sort_by(|a, b| far_first(ground(*a), ground(*b)));
+        let away = |ix: u32| self.camera.depth(v3(ground(ix).x, 0.0, ground(ix).y));
+        drawn.sort_by(|a, b| away(*b).total_cmp(&away(*a)));
 
         let reached =
             |ix: u32| Some(ix) == self.selected || self.sel_dist.contains_key(&ix) || self.break_dist.contains_key(&ix);
@@ -440,8 +542,10 @@ impl CodeMap {
             }
             let (middle, half) = (ground(*ix), half(*ix));
             city.tower(middle, half, 0.0, &colors);
-            let roof = city.at(middle, half * 2.0 * colors.len() as f32);
-            self.blocks.push(Block { ix: *ix, foot: city.at(middle, 0.0), roof, half: half * zoom });
+            let height = half * 2.0 * colors.len() as f32;
+            let (foot, roof) = (city.at(middle, 0.0), city.at(middle, height));
+            let faces = city.faces(middle, half, height);
+            self.blocks.push(Block { ix: *ix, foot, roof, half: half * zoom, faces });
         }
         for edge in hot.into_iter().take(400) {
             let end = |ix: u32| (ground(ix), height(ix));
@@ -456,9 +560,14 @@ impl CodeMap {
             let at = v2(agent.at.x, agent.at.z);
             city.tower(at, size, agent.at.y + size * 2.0, &[agent_color(p, agent.slot)]);
             let mut label = city.at(at, agent.at.y + size * 5.0) - v2(0.0, 12.0);
+            let view = self.camera.viewport;
+            if label.x > 0.0 && label.x < view.x {
+                let side = (width(&agent.name) + DOT) * 0.5 + 4.0;
+                label.x = label.x.min(view.x - side).max(side);
+            }
             let covers = |label: V2, other: &Label| {
                 (other.at.y - label.y).abs() < 17.0
-                    && (other.at.x - label.x).abs() < (width(&other.text) + width(&agent.name)) * 0.5 + 24.0
+                    && (other.at.x - label.x).abs() < (width(&other.text) + width(&agent.name)) * 0.5 + DOT
             };
             while labels.iter().any(|other| covers(label, other)) {
                 label.y -= 17.0;
@@ -473,11 +582,14 @@ impl CodeMap {
     fn name(&mut self, mut labels: Vec<Label>, city: &City, graph: &Graph, hit: Option<u32>) {
         let size = self.camera.viewport;
         let mut taken: Vec<(V2, f32)> = labels.iter().map(|label| (label.at, width(&label.text))).collect();
+        // The buttons in the corners have no ground of their own.
+        taken.extend([(v2(100.0, 22.0), 200.0), (v2(size.x - 36.0, size.y - 22.0), 72.0)]);
         let mut place = |at: V2, text: &str, kind: LabelKind| {
             let wide = width(text);
             let clear =
                 |(other, w): &(V2, f32)| (other.x - at.x).abs() > (w + wide) * 0.5 || (other.y - at.y).abs() > 17.0;
-            let inside = at.x > 20.0 && at.x < size.x - 20.0 && at.y > 10.0 && at.y < size.y - 14.0;
+            let side = wide * 0.5;
+            let inside = at.x > side && at.x < size.x - side && at.y > 10.0 && at.y < size.y - 14.0;
             if inside && taken.iter().all(clear) {
                 taken.push((at, wide));
                 labels.push(Label { at, text: text.to_owned().into(), kind });
@@ -547,11 +659,11 @@ impl CodeMap {
                 let parts = if let MessageBody::Assistant(body) = &message.body { &body.content[..] } else { &[] };
                 parts.iter().filter_map(move |part| {
                     let Part::Tool(tool) = part else { return None };
-                    Some(ToolInput { session: id, agent: name, tool })
+                    Some(ToolInput { session: id, folder: &session.info.location.directory, agent: name, tool })
                 })
             }));
         }
-        let activity = collect(&tools, moment, &graph);
+        let activity = collect(&tools, moment, &graph, &self.root);
         let known = std::mem::take(&mut self.agents);
         let mut seen = HashMap::new();
         self.agents = names
@@ -597,7 +709,7 @@ impl CodeMap {
     fn compute_break(&mut self) {
         let Some(graph) = self.graph.clone() else { return };
         self.break_seeds = self.edited.clone();
-        self.break_seeds.extend(self.worktree.iter().filter_map(|path| graph.index_of(path)));
+        self.break_seeds.extend(self.worktree.iter().filter_map(|path| file_at(&graph, path, "", &self.root)));
         let seeds: Vec<u32> = self.break_seeds.iter().copied().collect();
         (self.break_counts, self.break_dist) = blast_counts(&graph, &seeds, 3);
     }
@@ -623,6 +735,7 @@ impl CodeMap {
     fn fly_to_hit(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.hits.get(self.hit_ix).copied() else { return };
         self.select(Some(ix), cx);
+        self.fitted_to = None;
         let Some(node) = self.graph.as_ref().map(|graph| &graph.nodes[ix as usize]) else { return };
         self.camera.look_at(v3(node.at.x, 0.0, node.at.y));
         self.camera.zoom.target =
@@ -632,22 +745,6 @@ impl CodeMap {
     fn local(&self, at: Point<Pixels>) -> V2 {
         let origin = self.bounds.get().origin;
         v2(f32::from(at.x - origin.x), f32::from(at.y - origin.y))
-    }
-
-    /// The file under a point: the nearest block it is on, else the closest one within a few pixels.
-    fn pick(&self, at: V2) -> Option<u32> {
-        let on = |block: &&Block| {
-            let slack = block.half * 0.7;
-            (at.x - block.foot.x).abs() <= block.half * 1.3
-                && at.y >= block.roof.y - slack
-                && at.y <= block.foot.y + slack
-        };
-        let away = |block: &&Block| block.foot.distance(at).min(block.roof.distance(at));
-        let close = || {
-            let near = self.blocks.iter().filter(|block| away(block) < 8.0);
-            near.min_by(|a, b| away(a).total_cmp(&away(b)))
-        };
-        self.blocks.iter().rev().find(on).or_else(close).map(|block| block.ix)
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -671,10 +768,10 @@ impl CodeMap {
             } else {
                 self.camera.pan(by)
             }
-            self.hover = None;
+            (self.hover, self.fitted_to) = (None, None);
             return cx.notify();
         }
-        let hover = self.pick(at).map(|ix| Hover { at, ix });
+        let hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
         if hover != self.hover {
             self.hover = hover;
             cx.notify();
@@ -685,7 +782,7 @@ impl CodeMap {
         if self.drag.take().is_none_or(|drag| drag.moved) || event.button != MouseButton::Left {
             return;
         }
-        let hit = self.pick(self.local(event.position));
+        let hit = pick(&self.blocks, self.local(event.position));
         if event.click_count == 2 && hit.is_none() {
             self.fit_all();
             return cx.notify();
@@ -776,6 +873,7 @@ impl CodeMap {
             })
             .collect();
         v_flex()
+            .occlude()
             .absolute()
             .top_3()
             .left_3()
@@ -805,7 +903,7 @@ impl CodeMap {
 
     fn names(&self, p: Palette) -> impl Iterator<Item = impl IntoElement + use<>> {
         self.labels.iter().map(move |label| {
-            let wide = width(&label.text) + 24.0;
+            let wide = width(&label.text) + DOT;
             let place = div().absolute().left(px(label.at.x - wide * 0.5)).top(px(label.at.y - 9.0)).w(px(wide));
             let row = h_flex().justify_center().gap_1().text_xs().whitespace_nowrap().text_color(p.muted);
             let row = match label.kind {
@@ -816,13 +914,14 @@ impl CodeMap {
                     .text_color(p.text)
                     .child(div().size(px(7.)).flex_none().rounded(px(2.)).bg(agent_color(p, slot))),
             };
-            place.child(row.child(label.text.clone()))
+            place.child(row.child(div().min_w_0().truncate().child(label.text.clone())))
         })
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let effects = Settings::get(cx).effects;
         h_flex()
+            .occlude()
             .absolute()
             .right_3()
             .bottom_3()
@@ -859,6 +958,7 @@ impl CodeMap {
         };
         let [changed, one, two, three] = self.break_counts;
         v_flex()
+            .occlude()
             .absolute()
             .left_3()
             .bottom_3()
@@ -888,6 +988,7 @@ impl CodeMap {
             |note| format!("{} {} · {}", note.who, note.what, words::duration((moment - note.at).max(0.0))),
         );
         let mut column = v_flex()
+            .occlude()
             .absolute()
             .top_3()
             .right_3()
@@ -958,8 +1059,9 @@ impl CodeMap {
             }
             column = column.child(rows);
         }
-        let ask_path = node.path.clone();
-        let open_path = self.absolute_path(cx, &node.path);
+        let whole = paths::resolve(&node.path, &self.root);
+        let ask_path = paths::within(&whole, &self.state.read(cx).directory).unwrap_or_else(|| whole.clone());
+        let open_path = whole.replace('/', std::path::MAIN_SEPARATOR_STR);
         column = column.child(
             h_flex()
                 .gap_1()
@@ -974,15 +1076,6 @@ impl CodeMap {
                 })),
         );
         Some(column)
-    }
-
-    fn absolute_path(&self, cx: &Context<Self>, path: &str) -> String {
-        let path = Path::new(path);
-        if path.is_absolute() {
-            return path.display().to_string();
-        }
-        let directory = self.state.read(cx).directory.clone();
-        Path::new(&directory).join(path).display().to_string()
     }
 
     fn status_panel(&self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -1105,13 +1198,14 @@ impl Render for CodeMap {
             .tooltip("Mark changed files and everything that depends on them")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_break(cx)));
 
-        let top_left = h_flex().absolute().top_3().left_3().gap_1().child(search_button).child(break_button);
+        let top_left = h_flex().occlude().absolute().top_3().left_3().gap_1().child(search_button).child(break_button);
 
         let path_chip = (!self.path.is_empty()).then(|| {
             let Some(graph) = self.graph.as_ref() else { return div() };
             let text = path_text(graph, &self.path);
             div().absolute().bottom_3().left_0().right_0().flex().justify_center().child(
                 div()
+                    .occlude()
                     .max_w(px(640.))
                     .px_2p5()
                     .py_1()
@@ -1135,6 +1229,11 @@ impl Render for CodeMap {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over && this.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
@@ -1142,6 +1241,7 @@ impl Render for CodeMap {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let by = f32::from(event.delta.pixel_delta(px(20.)).y);
                 this.camera.zoom_at(this.local(event.position), (by * 0.004).exp(), ZOOM);
+                this.fitted_to = None;
                 cx.notify();
             }))
             .child(scene)
@@ -1165,24 +1265,56 @@ enum Fetch {
 /// Reads files, symbols and symbol edges from the service. An empty folder
 /// of files, or a service that answers status but has no graph yet, both
 /// mean there is nothing to show until the user builds the map.
-async fn fetch_inputs(api: &Api, dir: &str) -> Result<Inputs, Fetch> {
-    match api.graph_files(dir).await {
-        Ok(files) if !files.is_empty() => {
-            let nodes = api.graph_nodes(dir, usize::MAX).await.unwrap_or_default();
-            let edges = api.graph_edges(dir, usize::MAX).await.unwrap_or_default();
-            Ok(inputs_from(files, nodes, edges))
+async fn fetch_inputs(api: &Api, dir: &str, build: bool, cx: &AsyncApp) -> Result<Inputs, Fetch> {
+    if build {
+        api.graph_build(dir).await.map_err(|error| Fetch::Failed(error.to_string()))?;
+        built(api, dir, cx).await?;
+    }
+    let mut files = match api.graph_files(dir).await {
+        Ok(files) => files,
+        Err(error) => {
+            let reached = api.graph_status(dir).await.is_ok();
+            return Err(if reached { Fetch::Empty } else { Fetch::Failed(error.to_string()) });
         }
-        Ok(_) => Err(Fetch::Empty),
-        Err(error) => match api.graph_status(dir).await {
-            Ok(_) => Err(Fetch::Empty),
-            Err(_) => Err(Fetch::Failed(error.to_string())),
-        },
+    };
+    if files.is_empty() && !build {
+        // The service builds a new folder's graph by itself, so it may be at work already.
+        built(api, dir, cx).await.map_err(|_| Fetch::Empty)?;
+        files = api.graph_files(dir).await.unwrap_or_default();
+    }
+    if files.is_empty() {
+        return Err(Fetch::Empty);
+    }
+    let nodes = api.graph_nodes(dir, usize::MAX).await.unwrap_or_default();
+    let edges = api.graph_edges(dir, usize::MAX).await.unwrap_or_default();
+    let dir = dir.to_owned();
+    Ok(cx.background_executor().spawn(async move { inputs_from(&dir, files, nodes, edges) }).await)
+}
+
+/// Waits until the service is done building; it answers a build request before it starts.
+async fn built(api: &Api, dir: &str, cx: &AsyncApp) -> Result<(), Fetch> {
+    loop {
+        let status = api.graph_status(dir).await.map_err(|error| Fetch::Failed(error.to_string()))?;
+        if let Some(outcome) = build_outcome(&status) {
+            return outcome.map_err(Fetch::Failed);
+        }
+        cx.background_executor().timer(BUILD_POLL).await;
+    }
+}
+
+/// How the last build ended, or None while it runs.
+fn build_outcome(status: &serde_json::Value) -> Option<Result<(), String>> {
+    let build = &status["build"];
+    match build["status"].as_str() {
+        Some("running") => None,
+        Some("failed") => Some(Err(build["error"].as_str().unwrap_or("The build failed.").to_owned())),
+        _ => Some(Ok(())),
     }
 }
 
 /// Turns wire rows into layout inputs. Symbol edges between the same pair
 /// of files merge into one weighted edge, and each file counts its symbols.
-fn inputs_from(files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Inputs {
+fn inputs_from(directory: &str, files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Inputs {
     let mut file_ix: HashMap<&str, u32> = HashMap::new();
     let mut symbols = vec![0u32; files.len()];
     for (ix, file) in files.iter().enumerate() {
@@ -1205,12 +1337,13 @@ fn inputs_from(files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdg
         }
         *merged.entry((*from, *to)).or_default() += 1.0;
     }
+    let root = paths::root_of(directory, files.iter().map(|file| file.path.as_str()));
     Inputs {
         files: files
             .iter()
             .enumerate()
             .map(|(ix, file)| FileInput {
-                path: file.path.clone(),
+                path: paths::within(&file.path, &root).unwrap_or_else(|| file.path.clone()),
                 language: file.language.clone(),
                 symbols: symbols[ix],
                 size: file.size.unwrap_or(0.0) as f32,
@@ -1218,6 +1351,7 @@ fn inputs_from(files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdg
             .collect(),
         edges: merged.into_iter().map(|((from, to), weight)| EdgeInput { from, to, weight: weight.max(1.0) }).collect(),
         symbols,
+        root,
     }
 }
 
@@ -1236,6 +1370,8 @@ fn arrange_symbols(graph: &Graph, paths: &[String], symbols: &[u32]) -> Vec<u32>
 /// One tool call in the open family, with the agent who made it.
 struct ToolInput<'a> {
     session: &'a str,
+    /// The folder the agent works in, which its short paths start from.
+    folder: &'a str,
     agent: &'a str,
     tool: &'a ToolPart,
 }
@@ -1249,7 +1385,7 @@ struct Activity {
 
 /// Folds tool calls into touches, edits, per-file notes and each agent's
 /// last file. Only reads and edits name a file. Nothing past `moment` counts.
-fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph) -> Activity {
+fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph, root: &str) -> Activity {
     let mut activity =
         Activity { touches: Vec::new(), edited: HashSet::new(), notes: HashMap::new(), last_by_agent: HashMap::new() };
     for input in inputs {
@@ -1263,49 +1399,57 @@ fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph) -> Activity 
         }
         let finished = input.tool.time.completed.or(input.tool.time.ran).unwrap_or(created);
         let at = if finished <= moment { finished } else { created };
-        let Some(path) = tool_file(input.tool) else { continue };
-        let Some(node) = graph.index_of(&path) else { continue };
-        activity.touches.push(Touch { node, kind, at });
-        if kind == ToolKind::Edit {
-            activity.edited.insert(node);
+        let mut last = None;
+        for node in tool_files(input.tool).iter().filter_map(|path| file_at(graph, path, input.folder, root)) {
+            activity.touches.push(Touch { node, kind, at });
+            if kind == ToolKind::Edit && !matches!(input.tool.state, ToolState::Error { .. }) {
+                activity.edited.insert(node);
+            }
+            let fresher = activity.notes.get(&node).is_none_or(|note| at >= note.at);
+            if fresher {
+                activity.notes.insert(node, Note { who: input.agent.to_owned(), what: words::action(input.tool), at });
+            }
+            last = Some(node);
         }
-        let fresher = activity.notes.get(&node).is_none_or(|note| at >= note.at);
-        if fresher {
-            activity.notes.insert(node, Note { who: input.agent.to_owned(), what: words::action(input.tool), at });
-        }
+        let Some(node) = last else { continue };
         let later = activity.last_by_agent.get(input.session).is_none_or(|&(_, seen)| at >= seen);
         if later {
             activity.last_by_agent.insert(input.session.to_owned(), (node, at));
         }
     }
+    // Agents take turns on a file; what was done last is what shows.
+    activity.touches.sort_by(|a, b| a.at.total_cmp(&b.at));
     activity
 }
 
-/// The file a tool call works on, from its input or its metadata.
-fn tool_file(tool: &ToolPart) -> Option<String> {
-    let text = |value: &serde_json::Value, keys: &[&str]| -> Option<String> {
-        keys.iter()
-            .find_map(|key| value.get(*key).and_then(|value| value.as_str()))
-            .map(|text| text.trim().lines().next().unwrap_or_default().to_owned())
-            .filter(|text| !text.is_empty())
-    };
-    let files = |value: &serde_json::Value| -> Option<String> {
-        value
-            .get("files")
-            .and_then(|files| files.as_array())
-            .and_then(|files| files.first())
-            .and_then(|file| file.as_str())
-            .map(str::to_owned)
-            .filter(|text| !text.is_empty())
+/// The files a tool call works on, from its input or its metadata. A patch lists its files only once it is applied.
+fn tool_files(tool: &ToolPart) -> Vec<String> {
+    let line = |value: &serde_json::Value| {
+        let text = value.as_str()?.trim().lines().next()?;
+        (!text.is_empty()).then(|| text.to_owned())
     };
     let keys = ["path", "filePath", "file_path", "file"];
-    for source in [tool.state.input(), tool.state.metadata()] {
-        let Some(value) = source else { continue };
-        if let Some(found) = text(value, &keys).or_else(|| files(value)) {
-            return Some(found);
+    for value in [tool.state.input(), tool.state.metadata()].into_iter().flatten() {
+        if let Some(path) = keys.iter().find_map(|key| value.get(*key).and_then(line)) {
+            return vec![path];
+        }
+        let files = value.get("files").and_then(|files| files.as_array()).into_iter().flatten();
+        let files: Vec<String> = files.filter_map(|file| line(file.get("file").unwrap_or(file))).collect();
+        if !files.is_empty() {
+            return files;
         }
     }
-    None
+    Vec::new()
+}
+
+/// The file at a path as an agent in `folder` wrote it, on a map of `root`.
+/// An agent in its own worktree touches the same file as one in the project.
+fn file_at(graph: &Graph, path: &str, folder: &str, root: &str) -> Option<u32> {
+    let folder = if folder.is_empty() { root } else { folder };
+    let path = paths::resolve(path, folder);
+    let name = paths::within(&path, root).or_else(|| paths::within(&path, folder))?;
+    let ix = graph.index_of(&name)?;
+    graph.nodes[ix as usize].path.replace('\\', "/").eq_ignore_ascii_case(&name).then_some(ix)
 }
 
 /// Files `seeds` can break, counted by hop distance: changed, 1, 2, 3 steps.
@@ -1330,6 +1474,25 @@ fn blast_counts(graph: &Graph, seeds: &[u32], hops: u8) -> ([usize; 4], HashMap<
         }
     }
     (counts, dist)
+}
+
+/// The folder plates, far to near. They never overlap on the ground, but the rim of one hangs down behind the next.
+fn plates<'a>(graph: &'a Graph, camera: &Camera) -> Vec<&'a Cluster> {
+    let away = |cluster: &Cluster| camera.depth(v3(cluster.center.x, 0.0, cluster.center.y));
+    let mut plates: Vec<_> = graph.clusters.iter().collect();
+    plates.sort_by(|a, b| away(b).total_cmp(&away(a)));
+    plates
+}
+
+/// The file under a point: the nearest block it is on, else the closest one within a few pixels.
+fn pick(blocks: &[Block], at: V2) -> Option<u32> {
+    let on = |block: &&Block| block.faces.iter().any(|face| city::inside(face, at));
+    let away = |block: &&Block| block.foot.distance(at).min(block.roof.distance(at));
+    let close = || {
+        let near = blocks.iter().filter(|block| away(block) < 8.0);
+        near.min_by(|a, b| away(a).total_cmp(&away(b)))
+    };
+    blocks.iter().rev().find(on).or_else(close).map(|block| block.ix)
 }
 
 /// "session.ts -> tokens.ts -> passkey-routes.ts"
@@ -1375,15 +1538,15 @@ fn step_color(p: &Palette, steps: u8) -> Hsla {
     }
 }
 
-/// About how wide a name is on screen, in pixels.
+/// About how wide a name is on screen, in pixels. A longer one is cut short.
 fn width(text: &str) -> f32 {
-    text.chars().count() as f32 * 6.6
+    (text.chars().count() as f32 * 6.6).min(200.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use banyan_client::{PartTime, ToolState};
+    use banyan_client::PartTime;
     use banyan_scene::graph::{EdgeInput, FileInput, Graph};
 
     fn small_graph() -> Graph {
@@ -1405,6 +1568,76 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_click_picks_the_block_that_shows_there() {
+        let spots = [(0u32, v2(0.0, 0.0), 1.0, 1), (1, v2(2.4, 0.3), 1.0, 5), (2, v2(1.0, 2.6), 0.5, 2)];
+        for (yaw, pitch) in (0..12).flat_map(|turn| [0.35, 0.78, 1.45].map(|pitch| (turn as f32 * 0.55, pitch))) {
+            let mut camera = Camera::new(v3(1.0, 0.0, 1.0), 40.0);
+            camera.viewport = v2(800.0, 600.0);
+            camera.yaw.snap(yaw);
+            camera.pitch.snap(pitch);
+            let mut city = City::new(&camera);
+            let mut order = spots;
+            let depth = |at: V2| camera.depth(v3(at.x, 0.0, at.y));
+            order.sort_by(|a, b| depth(b.1).total_cmp(&depth(a.1)));
+            let (mut blocks, mut painted) = (Vec::new(), Vec::new());
+            for (ix, middle, half, floors) in order {
+                let height = half * 2.0 * floors as f32;
+                let from = city.shapes.len();
+                city.tower(middle, half, 0.0, &vec![gpui_kit::white(); floors]);
+                painted.extend(city.shapes[from..].iter().map(|shape| (ix, shape)).filter_map(|(ix, shape)| {
+                    let Shape::Face(corners, _) = shape else { return None };
+                    Some((ix, *corners))
+                }));
+                let (foot, roof) = (city.at(middle, 0.0), city.at(middle, height));
+                let faces = city.faces(middle, half, height);
+                blocks.push(Block { ix, foot, roof, half: half * 40.0, faces });
+            }
+            for at in (0..80 * 60).map(|ix| v2((ix % 80) as f32 * 10.0 + 0.3, (ix / 80) as f32 * 10.0 + 0.3)) {
+                let shown = painted.iter().rev().find(|(_, face)| city::inside(face, at)).map(|(ix, _)| *ix);
+                if shown.is_some() {
+                    assert_eq!(pick(&blocks, at), shown, "at {at:?}, turned {yaw}, tilted {pitch}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_plate_covers_a_nearer_one() {
+        let seed = banyan_client::demo::seed(0.0);
+        let inputs = inputs_from("", seed.files, seed.nodes, seed.edges);
+        let graph = Graph::layout(inputs.files, inputs.edges, 2);
+        for turn in 0..12 {
+            let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 60.0);
+            camera.yaw.snap(turn as f32 * 0.55);
+            camera.pitch.snap(0.35);
+            let mut city = City::new(&camera);
+            let mut painted = Vec::new();
+            for cluster in plates(&graph, &camera) {
+                let from = city.shapes.len();
+                city.plate(
+                    v2(cluster.center.x, cluster.center.y),
+                    cluster.radius,
+                    cluster.radius * 0.08,
+                    gpui_kit::white(),
+                );
+                painted.resize(painted.len() + city.shapes.len() - from, &cluster.path);
+            }
+            for cluster in &graph.clusters {
+                for step in 0..64 {
+                    let (sin, cos) = (step as f32 * 0.0982).sin_cos();
+                    let edge = v2(cos, sin) * (cluster.radius * 0.95);
+                    let at = city.at(v2(cluster.center.x, cluster.center.y) + edge, 0.0);
+                    let top = city.shapes.iter().zip(&painted).rev().find(|(shape, _)| match shape {
+                        Shape::Face(corners, _) => city::inside(corners, at),
+                        Shape::Line(..) => false,
+                    });
+                    assert_eq!(top.map(|(_, path)| *path), Some(&cluster.path), "turned {turn}");
+                }
+            }
+        }
+    }
+
     fn read_at(path: &str, created: Millis) -> ToolPart {
         ToolPart {
             id: format!("tool-{path}-{created}"),
@@ -1419,18 +1652,88 @@ mod tests {
         let graph = small_graph();
         let session = graph.index_of("src/auth/session.ts").unwrap_or(99);
         let tools = [1_000.0, 9_000.0].map(|created| read_at("src/auth/session.ts", created));
-        let inputs = tools.each_ref().map(|tool| ToolInput { session: "s1", agent: "Mira", tool });
-        let before = collect(&inputs, 5_000.0, &graph);
+        let inputs = tools.each_ref().map(|tool| ToolInput { session: "s1", folder: "", agent: "Mira", tool });
+        let before = collect(&inputs, 5_000.0, &graph, "/work/harbor");
         assert_eq!(before.touches.len(), 1);
         assert_eq!(before.touches[0].node, session);
         assert_eq!(before.touches[0].at, 1_000.0);
-        let after = collect(&inputs, 9_500.0, &graph);
+        let after = collect(&inputs, 9_500.0, &graph, "/work/harbor");
         assert_eq!(after.touches.len(), 2);
         // Only the touch inside the last eight seconds stays lit.
         let lit: Vec<_> = after.touches.iter().filter(|touch| 9_500.0 - touch.at < TOUCH_MS).collect();
         assert_eq!(lit.len(), 1);
         assert_eq!(lit[0].at, 9_000.0);
         assert_eq!(after.last_by_agent.get("s1").map(|entry| entry.0), Some(session));
+    }
+
+    #[test]
+    fn a_patch_marks_every_file_it_changed() {
+        let graph = small_graph();
+        let files = ["src/auth/tokens.ts", "/work/harbor/src/payments/invoices.ts"];
+        let mut tool = read_at("", 1_000.0);
+        tool.name = "patch".into();
+        tool.state = ToolState::Completed {
+            input: serde_json::json!({ "patchText": "*** Begin Patch" }),
+            content: Vec::new(),
+            metadata: serde_json::json!({ "files": files.map(|file| serde_json::json!({ "file": file, "patch": "" })) }),
+        };
+        let input = ToolInput { session: "s1", folder: "/work/harbor", agent: "Mira", tool: &tool };
+        let seen = collect(&[input], 5_000.0, &graph, "/work/harbor");
+        let ix = |path: &str| graph.index_of(path).expect("a file of the map");
+        assert_eq!(seen.edited, HashSet::from([ix("src/auth/tokens.ts"), ix("src/payments/invoices.ts")]));
+    }
+
+    #[test]
+    fn paths_reach_their_own_file_and_no_other() {
+        let file = |path: &str| GraphFile { id: path.into(), path: path.into(), ..Default::default() };
+        let folder = "C:\\work\\harbor";
+        let files = ["index.ts", "src\\auth\\session.ts"].map(|path| file(&format!("{folder}\\{path}")));
+        let inputs = inputs_from(folder, files.to_vec(), Vec::new(), Vec::new());
+        let graph = Graph::layout(inputs.files, inputs.edges, 2);
+        let name = |path: &str, from: &str| {
+            file_at(&graph, path, from, &inputs.root).map(|ix| graph.nodes[ix as usize].path.clone())
+        };
+        let session = Some("src/auth/session.ts".to_owned());
+        assert_eq!(name("./src/auth/session.ts", folder), session);
+        assert_eq!(name("c:/work/harbor/src/auth/session.ts", folder), session);
+        assert_eq!(name("C:\\work\\harbor\\src\\auth\\session.ts", folder), session);
+        assert_eq!(name("../auth/session.ts", "C:\\work\\harbor\\src\\db"), session);
+        assert_eq!(name("D:\\trees\\one\\src\\auth\\session.ts", "D:\\trees\\one"), session);
+        assert_eq!(name("C:\\work\\harbor\\src\\new\\index.ts", folder), None);
+        assert_eq!(name("C:\\other\\index.ts", folder), None);
+        assert_eq!(name("lib/src/auth/session.ts", folder), None);
+    }
+
+    #[test]
+    fn a_failed_edit_changes_nothing_and_the_last_touch_shows() {
+        let graph = small_graph();
+        let mut edit = read_at("src/auth/tokens.ts", 4_000.0);
+        edit.name = "edit".into();
+        let mut failed = read_at("src/payments/invoices.ts", 4_000.0);
+        failed.name = "edit".into();
+        failed.state = ToolState::Error {
+            input: serde_json::json!({ "path": "src/payments/invoices.ts" }),
+            error: Default::default(),
+            content: Vec::new(),
+            metadata: serde_json::Value::Null,
+        };
+        let read = read_at("src/auth/tokens.ts", 1_000.0);
+        let inputs = [("lead", &edit), ("lead", &failed), ("scout", &read)];
+        let inputs = inputs.map(|(session, tool)| ToolInput { session, folder: "", agent: "Mira", tool });
+        let seen = collect(&inputs, 5_000.0, &graph, "/work/harbor");
+        let tokens = graph.index_of("src/auth/tokens.ts").expect("a file of the map");
+        assert_eq!(seen.edited, HashSet::from([tokens]));
+        let last = seen.touches.iter().rfind(|touch| touch.node == tokens).expect("a touch");
+        assert_eq!((last.kind, last.at), (ToolKind::Edit, 4_000.0));
+    }
+
+    #[test]
+    fn a_build_is_over_only_when_it_stops_running() {
+        let outcome = |build: serde_json::Value| build_outcome(&serde_json::json!({ "build": build }));
+        assert_eq!(outcome(serde_json::json!({ "status": "running", "phase": "indexing" })), None);
+        assert_eq!(outcome(serde_json::json!({ "status": "completed" })), Some(Ok(())));
+        let failed = serde_json::json!({ "status": "failed", "error": "No space left" });
+        assert_eq!(outcome(failed), Some(Err("No space left".to_owned())));
     }
 
     #[test]
