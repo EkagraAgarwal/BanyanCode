@@ -4,6 +4,7 @@
 pub mod arrange;
 pub mod hub;
 pub mod status;
+pub mod topbar;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -62,6 +63,7 @@ pub const FEATURES: &[Feature] = &[
     // Status bar
     status::FEATURE,
     // Top bar
+    topbar::FEATURE,
     // Settings history
     // Settings search
     // Profiles

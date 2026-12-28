@@ -341,7 +341,7 @@ impl Render for Shell {
                     }
                 })
             }))
-            .child(self.title_bar(p, cx))
+            .child(own::topbar::or(self.title_bar(p, cx), &self.state, cx))
             .children(self.connection(p, cx))
             .child(
                 h_flex()
