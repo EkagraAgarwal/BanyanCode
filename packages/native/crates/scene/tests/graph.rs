@@ -686,6 +686,74 @@ fn paths_are_found_as_a_plain_search_finds_them() {
 }
 
 #[test]
+fn odd_repositories_still_give_a_sound_map() {
+    let paths = [
+        "",
+        "/",
+        "//",
+        "a",
+        "a",
+        "./b.rs",
+        "x/b.rs",
+        "x//y///z.rs",
+        "\\win\\file.rs",
+        "C:\\repo\\src\\a.rs",
+        "dir/",
+        "ünï/Straße.rs",
+        " / ",
+        "../up/one.rs",
+        "x/b.rs",
+    ];
+    for seed in 0..20 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |limit: usize| (rng.next_u64() % limit as u64) as usize;
+        let mut files: Vec<FileInput> = (0..5 + pick(200)).map(|_| file(paths[pick(paths.len())], 0)).collect();
+        files.iter_mut().for_each(|file| {
+            file.symbols = [0, 1, 40, u32::MAX][pick(4)];
+            file.size = [0.0, -1.0, f32::NAN, f32::INFINITY][pick(4)];
+        });
+        let count = files.len();
+        // Reaches past the last file, meets itself, repeats and runs in circles.
+        let edges: Vec<EdgeInput> = (0..count * 3)
+            .map(|_| {
+                let weight = [1.0, 0.0, -5.0, f32::NAN, f32::INFINITY, f32::MAX][pick(6)];
+                edge(pick(count + 2) as u32, pick(count.min(6)) as u32, weight)
+            })
+            .collect();
+        for dimensions in [2, 3] {
+            let graph = Graph::layout(files.clone(), edges.clone(), dimensions);
+            assert_finite(&graph);
+            assert_clusters_disjoint(&graph);
+            assert!(worst_node_ratio(&graph) >= 0.95, "seed {seed}: {}", worst_node_ratio(&graph));
+            let mut members: Vec<u32> = graph.clusters.iter().flat_map(|cluster| cluster.members.clone()).collect();
+            members.sort_unstable();
+            assert_eq!(members, (0..count as u32).collect::<Vec<_>>());
+            assert!(graph.edges.iter().all(|edge| edge.from != edge.to && (edge.from.max(edge.to) as usize) < count));
+            let again = Graph::layout(files.clone(), edges.clone(), dimensions);
+            assert_eq!((&graph.nodes, &graph.clusters, &graph.edges), (&again.nodes, &again.clusters, &again.edges));
+
+            let plain = |path: &str| path.replace('\\', "/").trim_end_matches('/').trim_start_matches("./").to_owned();
+            for path in paths.iter().filter(|path| files.iter().any(|file| file.path == **path)) {
+                let known = graph.index_of(path).map(|ix| plain(&files[ix as usize].path));
+                assert_eq!(known.unwrap_or_default(), plain(path), "seed {seed}");
+            }
+            for ix in 0..count as u32 {
+                let near = graph.dependents(ix, 255);
+                assert!(near.is_sorted_by_key(|(node, hops)| (*hops, *node)));
+                assert!(near.iter().all(|(node, hops)| *node != ix && *hops > 0));
+                for (node, hops) in near.iter().take(5) {
+                    let path = graph.path_between(ix, *node).expect("a dependent is connected");
+                    assert!(path.len() <= *hops as usize + 1 && path[0] == ix && path.last() == Some(node));
+                }
+            }
+            assert_eq!(graph.hit(v2(f32::NAN, 0.0), 1.0), None);
+            assert_eq!(graph.hit(v2(f32::NAN, 0.0), f32::INFINITY), None);
+            assert!(graph.hit(v2(0.0, 0.0), f32::INFINITY).is_some());
+        }
+    }
+}
+
+#[test]
 fn a_path_written_from_here_is_not_mistaken_for_a_deeper_one() {
     let graph = Graph::layout(vec![file("x/src/a.rs", 1), file("./src/a.rs", 1)], Vec::new(), 2);
     assert_eq!(graph.index_of("./src/a.rs"), Some(1));

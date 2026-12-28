@@ -1498,7 +1498,7 @@ impl Graph {
 
     /// Nearest node to a flat point within `reach`, using the spatial grid.
     pub fn hit(&self, at: V2, reach: f32) -> Option<u32> {
-        if self.nodes.is_empty() || reach.is_nan() {
+        if self.nodes.is_empty() || reach.is_nan() || at.x.is_nan() || at.y.is_nan() {
             return None;
         }
         let reach = reach.max(0.0);
