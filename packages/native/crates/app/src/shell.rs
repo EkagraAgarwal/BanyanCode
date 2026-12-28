@@ -7,8 +7,8 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, KeyBinding, Role, SharedString, StyleRefinement, Subscription,
-    SystemNotification, Window, actions, div, px,
+    App, Context, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement, Subscription,
+    SystemNotification, TestSupportExt, Window, actions, div, px,
 };
 
 use crate::alerts::Alerts;
@@ -65,6 +65,7 @@ pub fn bind_keys(cx: &mut App) {
 pub struct Shell {
     state: Entity<AppState>,
     focus: FocusHandle,
+    tab_focus: [FocusHandle; Stage::ALL.len()],
     sessions: Entity<sessions::Sessions>,
     grove: Entity<grove::Grove>,
     map: Entity<map::CodeMap>,
@@ -101,6 +102,7 @@ impl Shell {
         focus.focus(window, cx);
         Self {
             focus,
+            tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
             map: cx.new(|cx| map::CodeMap::new(state.clone(), window, cx)),
@@ -243,13 +245,23 @@ impl Shell {
 
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
-        let tabs = Stage::ALL.map(|(stage, label)| {
+        let handles: Vec<FocusHandle> = self.tab_focus.to_vec();
+        let tabs = Stage::ALL.iter().enumerate().map(|(ix, (stage, label))| {
+            let (stage, label) = (*stage, *label);
             let active = stage == current;
+            // One tab stop for the whole list, on the selected tab. Arrows move
+            // focus between tabs; Enter or Space chooses the focused one.
+            self.tab_focus[ix].clone().tab_stop(active);
+            let handles = handles.clone();
             div()
                 .id(label)
+                .test_support()
+                .track_focus(&self.tab_focus[ix])
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
+                .aria_position_in_set(ix + 1)
+                .aria_size_of_set(Stage::ALL.len())
                 .px_3()
                 .h(px(30.))
                 .flex()
@@ -260,7 +272,26 @@ impl Shell {
                 .text_color(if active { p.text } else { p.muted })
                 .when(active, |tab| tab.bg(p.bg))
                 .hover(|tab| tab.text_color(p.text))
+                .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
                 .child(label)
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    let len = handles.len();
+                    let focus = match event.keystroke.key.as_str() {
+                        "left" | "up" => Some((ix + len - 1) % len),
+                        "right" | "down" => Some((ix + 1) % len),
+                        "home" => Some(0),
+                        "end" => Some(len - 1),
+                        _ => None,
+                    };
+                    if let Some(next) = focus {
+                        handles[next].focus(window, cx);
+                        cx.stop_propagation();
+                    }
+                    if matches!(event.keystroke.key.as_str(), "enter" | "return" | "space") {
+                        this.show(stage, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
         let view = match current {
@@ -277,6 +308,8 @@ impl Shell {
             .child(
                 h_flex().h(px(48.)).px_3().flex_none().child(
                     h_flex()
+                        .id("stage-tabs")
+                        .role(Role::TabList)
                         .p(px(3.))
                         .gap(px(2.))
                         .rounded(px(10.))
@@ -308,9 +341,11 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
+        // Below this width the chat panel squeezes the stage until its tabs run off the edge.
+        let show_chat = settings.show_chat && window.viewport_size().width >= px(1050.);
         let stage = self.stage(p, cx).into_any_element();
         v_flex()
             .id("shell")
@@ -356,7 +391,7 @@ impl Render for Shell {
                         )
                     })
                     // Without a zero minimum the split keeps its own width and runs off a small window.
-                    .child(div().flex_1().min_w_0().child(if settings.show_chat {
+                    .child(div().flex_1().min_w_0().child(if show_chat {
                         h_resizable("main")
                             .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
                             .child(

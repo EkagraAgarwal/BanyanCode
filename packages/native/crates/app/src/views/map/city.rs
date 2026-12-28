@@ -114,7 +114,7 @@ impl City {
     /// A line through the air between two points above the ground.
     pub fn arc(&mut self, from: (V2, f32), to: (V2, f32), width: f32, color: Hsla) {
         const STEPS: usize = 14;
-        let lift = from.0.distance(to.0) * 0.3;
+        let lift = from.0.distance(to.0) * 0.22;
         let at = |step: usize| {
             let t = step as f32 / STEPS as f32;
             let height = from.1 + (to.1 - from.1) * t + lift * 4.0 * t * (1.0 - t);
@@ -146,11 +146,15 @@ mod tests {
             camera.pitch.snap(0.7);
             let mut city = City::new(&camera);
             city.tower(v2(0.0, 0.0), 1.0, 0.0, &[gpui_kit::white()]);
-            let base = city.at(v2(0.0, 0.0), 0.0).y;
-            // A side facing the camera has its lower edge below the middle of the block's footprint.
+            // A side facing the camera is nearer than the middle of the block.
+            // Screen height cannot say this: one near side can sit above the
+            // middle on screen while still facing the camera. Depth can.
+            let centre = camera.depth(v3(0.0, 0.0, 0.0));
             for shape in &city.shapes[..2] {
                 let Shape::Face(corners, _) = shape else { panic!("a tower is made of faces") };
-                assert!((corners[2].y + corners[3].y) * 0.5 > base, "turned {step}");
+                let lower = (corners[2] + corners[3]) * 0.5;
+                let ground = camera.ground(lower);
+                assert!(camera.depth(ground) < centre, "turned {step}: {ground:?}");
             }
         }
     }

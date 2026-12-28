@@ -101,8 +101,12 @@ impl Camera {
 
     /// Advances every follower. Returns true while anything still moves.
     pub fn step(&mut self, dt: f32) -> bool {
-        let followers = self.focus.iter_mut().chain([&mut self.yaw, &mut self.pitch, &mut self.zoom]);
-        followers.fold(false, |moving, follow| follow.step(dt, 9.0) || moving)
+        // Every follower steps even when one is still moving, so this cannot short-circuit.
+        let mut moving = false;
+        for follow in self.focus.iter_mut().chain([&mut self.yaw, &mut self.pitch, &mut self.zoom]) {
+            moving |= follow.step(dt, 9.0);
+        }
+        moving
     }
 
     fn shift(&mut self, by: V3) {

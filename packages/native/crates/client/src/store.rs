@@ -132,7 +132,7 @@ impl Transcript {
 
     fn tool(&mut self, message: &str, tool: &str) -> Option<&mut ToolPart> {
         self.assistant(message)?.content.iter_mut().rev().find_map(|part| match part {
-            Part::Tool(part) if part.id == tool => Some(part),
+            Part::Tool(part) if part.id == tool => Some(&mut **part),
             _ => None,
         })
     }
@@ -759,12 +759,12 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
         "tool.input.started" => push_part(
             transcript,
             message,
-            Part::Tool(ToolPart {
+            Part::Tool(Box::new(ToolPart {
                 id: tool.to_owned(),
                 name: event.str("name").unwrap_or_default().to_owned(),
                 state: ToolState::Streaming { input: String::new() },
                 time: PartTime { created: event.created, ..Default::default() },
-            }),
+            })),
         ),
         "tool.input.delta" | "tool.input.ended" => {
             if let Some(ToolPart { state: ToolState::Streaming { input }, .. }) = transcript.tool(message, tool) {

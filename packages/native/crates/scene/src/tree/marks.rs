@@ -42,16 +42,35 @@ impl Tree {
     }
 }
 
-/// Pushes names on the same side apart so none cover each other.
+/// Pushes names apart so none cover each other. A name's box reaches about
+/// 190 pixels from its anchor, left or right with its side, so boxes that
+/// would overlap are moved down a row whichever side they are on.
 fn spread(tags: &mut [Tag]) {
     const ROW: f32 = 50.0;
-    tags.sort_by(|a, b| (a.side, a.anchor.y).partial_cmp(&(b.side, b.anchor.y)).unwrap_or(std::cmp::Ordering::Equal));
+    const BOX: f32 = 190.0;
+    let span = |tag: &Tag| {
+        if tag.side > 0.0 { (tag.anchor.x, tag.anchor.x + BOX) } else { (tag.anchor.x - BOX, tag.anchor.x) }
+    };
+    tags.sort_by(|a, b| a.anchor.y.total_cmp(&b.anchor.y));
     for ix in 1..tags.len() {
-        let (before, after) = tags.split_at_mut(ix);
-        let (above, tag) = (&before[ix - 1], &mut after[0]);
-        let near = (above.anchor.x - tag.anchor.x).abs() < 190.0;
-        if above.side == tag.side && near && tag.anchor.y - above.anchor.y < ROW {
-            tag.anchor.y = above.anchor.y + ROW;
+        let (placed, rest) = tags.split_at_mut(ix);
+        let tag = &mut rest[0];
+        let mut moved = true;
+        while moved {
+            moved = false;
+            for other in placed.iter() {
+                let (low_a, high_a) = span(other);
+                let (low_b, high_b) = span(tag);
+                if low_a < high_b && low_b < high_a && (tag.anchor.y - other.anchor.y).abs() < ROW {
+                    // Guarded by growth: at some heights (y + ROW) - y rounds to just under ROW,
+                    // which would otherwise push to the same value forever.
+                    let pushed = other.anchor.y + ROW;
+                    if pushed > tag.anchor.y {
+                        tag.anchor.y = pushed;
+                        moved = true;
+                    }
+                }
+            }
         }
     }
 }
@@ -152,4 +171,37 @@ fn plant(neighbour: &Neighbour, foot: V2, haze: f32, view: &View, facets: &mut V
         }
     }
     top as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tag(x: f32, y: f32, side: f32) -> Tag {
+        Tag { limb: 0, anchor: v2(x, y), side, alpha: 1.0 }
+    }
+
+    #[test]
+    fn spread_ends_at_the_float_boundary() {
+        // (220.1686 + 50) - 220.1686 rounds to just under 50 in f32. Without a
+        // growth guard this case pushed to the same value forever.
+        let mut tags = vec![
+            tag(188.40791, 126.73648, -1.0),
+            tag(186.19893, 193.23093, -1.0),
+            tag(529.4367, 220.1686, 1.0),
+            tag(627.63794, 266.62698, 1.0),
+        ];
+        spread(&mut tags);
+        let span = |tag: &Tag| {
+            if tag.side > 0.0 { (tag.anchor.x, tag.anchor.x + 190.0) } else { (tag.anchor.x - 190.0, tag.anchor.x) }
+        };
+        for (ix, first) in tags.iter().enumerate() {
+            for second in &tags[ix + 1..] {
+                let (low_a, high_a) = span(first);
+                let (low_b, high_b) = span(second);
+                let overlap = low_a < high_b && low_b < high_a && (first.anchor.y - second.anchor.y).abs() < 44.0;
+                assert!(!overlap, "{first:?} covers {second:?}");
+            }
+        }
+    }
 }

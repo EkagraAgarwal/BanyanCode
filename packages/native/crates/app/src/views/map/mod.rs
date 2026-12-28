@@ -394,23 +394,16 @@ impl CodeMap {
         drawn.extend(named.chain(recent.keys().copied()).filter(|ix| known.insert(*ix)));
         drawn.sort_by(|a, b| far_first(ground(*a), ground(*b)));
 
-        let reached =
-            |ix: u32| Some(ix) == self.selected || self.sel_dist.contains_key(&ix) || self.break_dist.contains_key(&ix);
-        let marked = |ix: u32| reached(ix) || self.break_seeds.contains(&ix);
         let asking = self.selected.is_some() || self.break_on;
-        let edges = self.detail.edges.iter().map(|ix| graph.edges[*ix as usize]);
-        let (hot, plain): (Vec<Edge>, Vec<Edge>) =
-            edges.partition(|edge| asking && marked(edge.from) && marked(edge.to));
+        let edges: Vec<Edge> = self.detail.edges.iter().map(|ix| graph.edges[*ix as usize]).collect();
         // Every line at once is a tangle: the strongest give the overall shape, the rest appear up close.
+        // At rest they stay faint, so the city reads first and the links second.
         let close = self.detail.nodes.len() < 60;
-        for edge in plain.into_iter().take(if asking {
-            0
-        } else if close {
-            400
-        } else {
-            90
-        }) {
-            city.line(ground(edge.from), ground(edge.to), 1.0, p.line_strong);
+        let rest = ((zoom - 0.4) / 1.0).clamp(0.25, 1.0);
+        if !asking {
+            for edge in edges.iter().take(if close { 400 } else { 90 }) {
+                city.line(ground(edge.from), ground(edge.to), 1.0, p.line_strong.opacity(0.5 * rest));
+            }
         }
 
         let half = |ix: u32| graph.nodes[ix as usize].radius * SIDE * 0.5;
@@ -443,9 +436,37 @@ impl CodeMap {
             let roof = city.at(middle, half * 2.0 * colors.len() as f32);
             self.blocks.push(Block { ix: *ix, foot: city.at(middle, 0.0), roof, half: half * zoom });
         }
-        for edge in hot.into_iter().take(400) {
-            let end = |ix: u32| (ground(ix), height(ix));
-            city.arc(end(edge.from), end(edge.to), 1.5, if self.break_on { p.amber } else { p.accent });
+        if asking {
+            // Arcs only cross one step boundary, outward from the file asked about:
+            // a direct dependent pointing at what it depends on. Links inside one
+            // step would arc the whole city and hide the answer.
+            let step_of = |ix: u32| {
+                if self.break_on {
+                    self.break_seeds.contains(&ix).then_some(0).or_else(|| self.break_dist.get(&ix).copied())
+                } else {
+                    (Some(ix) == self.selected).then_some(0).or_else(|| self.sel_dist.get(&ix).copied())
+                }
+            };
+            let mut arcs: Vec<(u8, f32, Edge)> = edges
+                .iter()
+                .filter_map(|edge| {
+                    let step = arc_step(step_of(edge.from)?, step_of(edge.to)?, self.break_on)?;
+                    Some((step, edge.weight, *edge))
+                })
+                .collect();
+            arcs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+            // A hub can have more direct dependents than arcs the eye can sort out.
+            arcs.truncate(if self.break_on { 100 } else { 64 });
+            for (step, _, edge) in arcs {
+                let end = |ix: u32| (ground(ix), height(ix));
+                let (width, alpha) = match step {
+                    1 => (1.5, 0.9),
+                    2 => (1.0, 0.35),
+                    _ => (1.0, 0.2),
+                };
+                let color = (if self.break_on { p.amber } else { p.accent }).opacity(alpha);
+                city.arc(end(edge.from), end(edge.to), width, color);
+            }
         }
         for pair in self.path.windows(2) {
             city.arc((ground(pair[0]), height(pair[0])), (ground(pair[1]), height(pair[1])), 2.5, p.accent);
@@ -496,8 +517,12 @@ impl CodeMap {
         let mut folders: Vec<_> = graph.clusters.iter().collect();
         folders.sort_by_key(|cluster| std::cmp::Reverse(cluster.members.len()));
         for cluster in folders {
-            let edge = v2(cluster.center.x, cluster.center.y) + near * cluster.radius;
-            place(city.at(edge, 0.0) + v2(0.0, 12.0), &cluster.label, LabelKind::Folder);
+            // Zoomed far out the plates are small and their names would pile up.
+            if cluster.radius * self.camera.zoom.value < 30.0 {
+                continue;
+            }
+            let edge = v2(cluster.center.x, cluster.center.y) + near * (cluster.radius * 1.12);
+            place(city.at(edge, 0.0) + v2(0.0, 14.0), &cluster.label, LabelKind::Folder);
         }
         for ix in self.detail.node_labels.iter().take(120) {
             if let Some(at) = roof(*ix).filter(|_| blocks[ix].half > 9.0) {
@@ -519,13 +544,13 @@ impl CodeMap {
             };
         }
         if self.selected.is_some() && Some(ix) != self.selected {
-            let share = match self.sel_dist.get(&ix) {
-                Some(1) => 0.0,
-                Some(2) => 0.35,
-                Some(_) => 0.6,
-                None => return mix(folder, p.bg, 0.72),
+            // Tint the folder colour instead of replacing it, so dependents keep their place in the city.
+            return match self.sel_dist.get(&ix) {
+                Some(1) => mix(p.accent, folder, 0.3),
+                Some(2) => mix(p.accent, folder, 0.55),
+                Some(_) => mix(p.accent, folder, 0.72),
+                None => mix(folder, p.bg, 0.72),
             };
-            return mix(p.accent, p.bg, share);
         }
         touched.map_or(folder, |kind| p.tool(kind))
     }
@@ -948,7 +973,10 @@ impl CodeMap {
                     Button::new(SharedString::from(format!("map-dep-{dep_ix}")))
                         .ghost()
                         .small()
-                        .label(label)
+                        .w_full()
+                        .accessibility_label(label.clone())
+                        // A label of its own would be centred.
+                        .child(div().w_full().child(label))
                         .tooltip(dep_node.path.clone())
                         .on_click(cx.listener(move |this, _, _, cx| this.select(Some(dep_ix), cx))),
                 );
@@ -1332,6 +1360,12 @@ fn blast_counts(graph: &Graph, seeds: &[u32], hops: u8) -> ([usize; 4], HashMap<
     (counts, dist)
 }
 
+/// The step an arc may leave from, for an edge from a file `from` steps out to one `to` steps out.
+/// A picked file shows only its direct dependents; "What can break" follows the chain further.
+fn arc_step(from: u8, to: u8, chain: bool) -> Option<u8> {
+    (from == to + 1 && (chain || from == 1)).then_some(from)
+}
+
 /// "session.ts -> tokens.ts -> passkey-routes.ts"
 fn path_text(graph: &Graph, path: &[u32]) -> String {
     path.iter()
@@ -1362,8 +1396,9 @@ fn agent_color(p: Palette, slot: usize) -> Hsla {
 }
 
 /// One floor for a file nobody uses, up to seven for the most used one.
+/// The curve drops faster than a square root, so middling files do not all stand the same height.
 fn floors(used_by: u32, most: u32) -> usize {
-    1 + (6.0 * (used_by as f32 / most.max(1) as f32).sqrt()).round() as usize
+    1 + (6.0 * (used_by as f32 / most.max(1) as f32).powf(0.75)).round() as usize
 }
 
 /// How far a file is from a change.
@@ -1454,6 +1489,31 @@ mod tests {
         // session imports tokens; passkey-routes and invoices import session.
         assert_eq!(counts, [1, 1, 2, 0]);
         assert_eq!(dist.len(), 3);
+    }
+
+    #[test]
+    fn arcs_cross_one_step_outward_only() {
+        // Direct dependents arc in both modes.
+        assert_eq!(arc_step(1, 0, false), Some(1));
+        assert_eq!(arc_step(1, 0, true), Some(1));
+        // Further steps arc only for "What can break".
+        assert_eq!(arc_step(2, 1, false), None);
+        assert_eq!(arc_step(2, 1, true), Some(2));
+        assert_eq!(arc_step(3, 2, true), Some(3));
+        // Same step, inward and skipped steps never arc.
+        assert_eq!(arc_step(1, 1, true), None);
+        assert_eq!(arc_step(0, 1, true), None);
+        assert_eq!(arc_step(3, 1, true), None);
+        assert_eq!(arc_step(0, 0, true), None);
+    }
+
+    #[test]
+    fn floors_spread_between_unused_and_most_used() {
+        assert_eq!(floors(0, 10), 1);
+        assert_eq!(floors(10, 10), 7);
+        assert!(floors(1, 10) < floors(5, 10));
+        assert!(floors(5, 10) < floors(10, 10));
+        assert_eq!(floors(3, 0), floors(3, 1));
     }
 
     #[test]

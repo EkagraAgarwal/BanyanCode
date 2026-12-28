@@ -225,22 +225,22 @@ fn completed_tool(
     input: Value,
     output: &str,
     metadata: Value,
-) -> ToolPart {
-    ToolPart {
+) -> Box<ToolPart> {
+    Box::new(ToolPart {
         id: call.to_owned(),
         name: name.to_owned(),
         state: ToolState::Completed { input, content: vec![ToolContent::Text { text: output.to_owned() }], metadata },
         time: PartTime { created, ran: Some(created + 120.0), completed: Some(completed) },
-    }
+    })
 }
 
-fn running_tool(call: &str, name: &str, created: Millis, input: Value) -> ToolPart {
-    ToolPart {
+fn running_tool(call: &str, name: &str, created: Millis, input: Value) -> Box<ToolPart> {
+    Box::new(ToolPart {
         id: call.to_owned(),
         name: name.to_owned(),
         state: ToolState::Running { input, metadata: Value::Null },
         time: PartTime { created, ran: Some(created + 120.0), completed: None },
-    }
+    })
 }
 
 fn diff_patch(lines: &[&str]) -> String {

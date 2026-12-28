@@ -235,7 +235,8 @@ pub enum Part {
         #[serde(default)]
         time: Option<PartTime>,
     },
-    Tool(ToolPart),
+    // Boxed: a tool part carries its whole state, and every message would pay for that size.
+    Tool(Box<ToolPart>),
     #[serde(other)]
     Unknown,
 }

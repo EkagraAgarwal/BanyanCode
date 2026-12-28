@@ -68,12 +68,17 @@ fn every_agent_but_the_lead_has_a_name_once_its_limb_grew() {
 }
 
 #[test]
-fn names_on_one_side_do_not_cover_each_other() {
+fn names_do_not_cover_each_other_whichever_side_they_are_on() {
     let tags = tags(11, 60.0);
+    let span = |tag: &Tag| {
+        if tag.side > 0.0 { (tag.anchor.x, tag.anchor.x + 190.0) } else { (tag.anchor.x - 190.0, tag.anchor.x) }
+    };
     for (ix, first) in tags.iter().enumerate() {
         for second in &tags[ix + 1..] {
-            let close = (first.anchor.x - second.anchor.x).abs() < 190.0 && first.side == second.side;
-            assert!(!close || (first.anchor.y - second.anchor.y).abs() >= 30.0, "{first:?} covers {second:?}");
+            let (low_a, high_a) = span(first);
+            let (low_b, high_b) = span(second);
+            let overlap = low_a < high_b && low_b < high_a && (first.anchor.y - second.anchor.y).abs() < 44.0;
+            assert!(!overlap, "{first:?} covers {second:?}");
         }
     }
 }

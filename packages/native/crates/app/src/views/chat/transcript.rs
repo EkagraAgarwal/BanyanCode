@@ -547,12 +547,12 @@ mod tests {
     use super::*;
 
     fn tool(id: &str, name: &str, at: Millis, input: Value) -> Part {
-        Part::Tool(ToolPart {
+        Part::Tool(Box::new(ToolPart {
             id: id.into(),
             name: name.into(),
             state: ToolState::Completed { input, content: Vec::new(), metadata: Value::Null },
             time: PartTime { created: at, ran: None, completed: Some(at + 10.0) },
-        })
+        }))
     }
 
     fn message(id: &str, at: Millis, body: MessageBody) -> Message {
