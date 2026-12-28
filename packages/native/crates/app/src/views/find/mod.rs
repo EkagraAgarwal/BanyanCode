@@ -22,7 +22,7 @@ use crate::views::{chat::Chat, map::CodeMap};
 
 // One module to a line, with a line between, so features can be taken one by one.
 //
-// search
+mod search;
 //
 // saved
 //
@@ -65,7 +65,7 @@ pub struct Feature {
 }
 
 pub const FEATURES: &[Feature] = &[
-    // search
+    search::FEATURE,
     //
     // saved
     //

@@ -13,6 +13,7 @@ pub mod api;
 pub mod demo;
 pub mod discovery;
 pub mod events;
+pub mod index;
 pub mod model;
 pub mod place;
 pub mod pty;

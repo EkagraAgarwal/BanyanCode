@@ -573,7 +573,7 @@ fn needs_you(state: &AppState, root: &Id) -> bool {
 
 /// Local time minus UTC in milliseconds. The standard library only knows UTC.
 #[cfg(windows)]
-fn utc_offset() -> Millis {
+pub fn utc_offset() -> Millis {
     #[repr(C)]
     #[derive(Default)]
     struct SystemTime {
@@ -607,7 +607,7 @@ fn utc_offset() -> Millis {
 }
 
 #[cfg(unix)]
-fn utc_offset() -> Millis {
+pub fn utc_offset() -> Millis {
     #[repr(C)]
     struct Tm {
         fields: [i32; 9],
