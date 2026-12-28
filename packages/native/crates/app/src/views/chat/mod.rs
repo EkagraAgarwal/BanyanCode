@@ -313,6 +313,7 @@ impl Render for Chat {
             .children(header)
             .child(transcript)
             .children(bars)
+            .children(crate::views::find::left_off::bar(parts::clock, cx))
             .child(self.asks.clone())
             .child(self.composer.clone())
             .into_any_element()

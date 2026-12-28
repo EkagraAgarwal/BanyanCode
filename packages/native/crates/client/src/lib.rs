@@ -8,6 +8,7 @@
 //! * [`link`]: a place as a link, and back.
 //! * [`place`]: somewhere in the app to go back to.
 //! * [`pty`]: terminal sessions over WebSocket.
+//! * [`seen`]: what happened in a session while the user was away.
 //! * [`demo`]: a scripted session that needs no server and no model.
 
 pub mod api;
@@ -20,6 +21,7 @@ pub mod model;
 pub mod place;
 pub mod pty;
 pub mod runtime;
+pub mod seen;
 pub mod store;
 
 pub use api::{Api, ApiError};

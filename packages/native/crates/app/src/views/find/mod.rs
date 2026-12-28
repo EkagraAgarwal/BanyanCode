@@ -46,7 +46,7 @@ pub mod links;
 //
 // crumbs
 //
-// left off
+pub mod left_off;
 //
 
 pub struct Feature {
@@ -89,7 +89,7 @@ pub const FEATURES: &[Feature] = &[
     //
     // crumbs
     //
-    // left off
+    left_off::FEATURE,
     //
 ];
 
