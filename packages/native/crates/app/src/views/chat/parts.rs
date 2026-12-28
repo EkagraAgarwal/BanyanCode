@@ -70,10 +70,14 @@ impl Chat {
             .into_any_element()
     }
 
-    fn load_older(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_older(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let Some(id) = state.shown().cloned() else { return };
-        if state.playhead.is_some() || state.store.transcript(&id).is_none_or(|known| known.older.is_none()) {
+        if state.playhead.is_some() {
+            return;
+        }
+        let Some(cursor) = state.store.transcript(&id).and_then(|known| known.older.clone()) else { return };
+        if !self.top.ask(&cursor) {
             return;
         }
         let state = self.state.clone();
