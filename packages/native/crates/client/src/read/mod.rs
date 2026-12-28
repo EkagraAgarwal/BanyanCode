@@ -9,3 +9,4 @@ pub mod spots;
 pub mod test_map;
 pub mod split;
 pub mod reader;
+pub mod copies;
