@@ -137,12 +137,13 @@ struct Agent {
     target: V3,
 }
 
-/// Where one file's block was drawn: the middle of its foot and of its roof, and half its width, in pixels.
+/// Where one file's block was drawn: the middle of its foot and of its roof, half its width and its faces, in pixels.
 struct Block {
     ix: u32,
     foot: V2,
     roof: V2,
     half: f32,
+    faces: [[V2; 4]; 3],
 }
 
 struct Label {
@@ -440,8 +441,10 @@ impl CodeMap {
             }
             let (middle, half) = (ground(*ix), half(*ix));
             city.tower(middle, half, 0.0, &colors);
-            let roof = city.at(middle, half * 2.0 * colors.len() as f32);
-            self.blocks.push(Block { ix: *ix, foot: city.at(middle, 0.0), roof, half: half * zoom });
+            let height = half * 2.0 * colors.len() as f32;
+            let (foot, roof) = (city.at(middle, 0.0), city.at(middle, height));
+            let faces = city.faces(middle, half, height);
+            self.blocks.push(Block { ix: *ix, foot, roof, half: half * zoom, faces });
         }
         for edge in hot.into_iter().take(400) {
             let end = |ix: u32| (ground(ix), height(ix));
@@ -634,22 +637,6 @@ impl CodeMap {
         v2(f32::from(at.x - origin.x), f32::from(at.y - origin.y))
     }
 
-    /// The file under a point: the nearest block it is on, else the closest one within a few pixels.
-    fn pick(&self, at: V2) -> Option<u32> {
-        let on = |block: &&Block| {
-            let slack = block.half * 0.7;
-            (at.x - block.foot.x).abs() <= block.half * 1.3
-                && at.y >= block.roof.y - slack
-                && at.y <= block.foot.y + slack
-        };
-        let away = |block: &&Block| block.foot.distance(at).min(block.roof.distance(at));
-        let close = || {
-            let near = self.blocks.iter().filter(|block| away(block) < 8.0);
-            near.min_by(|a, b| away(a).total_cmp(&away(b)))
-        };
-        self.blocks.iter().rev().find(on).or_else(close).map(|block| block.ix)
-    }
-
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         let turns = Settings::get(cx).effects.three_d && (event.button == MouseButton::Right || event.modifiers.shift);
@@ -674,7 +661,7 @@ impl CodeMap {
             self.hover = None;
             return cx.notify();
         }
-        let hover = self.pick(at).map(|ix| Hover { at, ix });
+        let hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
         if hover != self.hover {
             self.hover = hover;
             cx.notify();
@@ -685,7 +672,7 @@ impl CodeMap {
         if self.drag.take().is_none_or(|drag| drag.moved) || event.button != MouseButton::Left {
             return;
         }
-        let hit = self.pick(self.local(event.position));
+        let hit = pick(&self.blocks, self.local(event.position));
         if event.click_count == 2 && hit.is_none() {
             self.fit_all();
             return cx.notify();
@@ -1109,8 +1096,7 @@ impl Render for CodeMap {
             .tooltip("Mark changed files and everything that depends on them")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_break(cx)));
 
-        let top_left =
-            h_flex().occlude().absolute().top_3().left_3().gap_1().child(search_button).child(break_button);
+        let top_left = h_flex().occlude().absolute().top_3().left_3().gap_1().child(search_button).child(break_button);
 
         let path_chip = (!self.path.is_empty()).then(|| {
             let Some(graph) = self.graph.as_ref() else { return div() };
@@ -1338,6 +1324,17 @@ fn blast_counts(graph: &Graph, seeds: &[u32], hops: u8) -> ([usize; 4], HashMap<
     (counts, dist)
 }
 
+/// The file under a point: the nearest block it is on, else the closest one within a few pixels.
+fn pick(blocks: &[Block], at: V2) -> Option<u32> {
+    let on = |block: &&Block| block.faces.iter().any(|face| city::inside(face, at));
+    let away = |block: &&Block| block.foot.distance(at).min(block.roof.distance(at));
+    let close = || {
+        let near = blocks.iter().filter(|block| away(block) < 8.0);
+        near.min_by(|a, b| away(a).total_cmp(&away(b)))
+    };
+    blocks.iter().rev().find(on).or_else(close).map(|block| block.ix)
+}
+
 /// "session.ts -> tokens.ts -> passkey-routes.ts"
 fn path_text(graph: &Graph, path: &[u32]) -> String {
     path.iter()
@@ -1409,6 +1406,40 @@ mod tests {
             ],
             2,
         )
+    }
+
+    #[test]
+    fn a_click_picks_the_block_that_shows_there() {
+        let spots = [(0u32, v2(0.0, 0.0), 1.0, 1), (1, v2(2.4, 0.3), 1.0, 5), (2, v2(1.0, 2.6), 0.5, 2)];
+        for (yaw, pitch) in (0..12).flat_map(|turn| [0.35, 0.78, 1.45].map(|pitch| (turn as f32 * 0.55, pitch))) {
+            let mut camera = Camera::new(v3(1.0, 0.0, 1.0), 40.0);
+            camera.viewport = v2(800.0, 600.0);
+            camera.yaw.snap(yaw);
+            camera.pitch.snap(pitch);
+            let mut city = City::new(&camera);
+            let mut order = spots;
+            let depth = |at: V2| camera.depth(v3(at.x, 0.0, at.y));
+            order.sort_by(|a, b| depth(b.1).total_cmp(&depth(a.1)));
+            let (mut blocks, mut painted) = (Vec::new(), Vec::new());
+            for (ix, middle, half, floors) in order {
+                let height = half * 2.0 * floors as f32;
+                let from = city.shapes.len();
+                city.tower(middle, half, 0.0, &vec![gpui_kit::white(); floors]);
+                painted.extend(city.shapes[from..].iter().map(|shape| (ix, shape)).filter_map(|(ix, shape)| {
+                    let Shape::Face(corners, _) = shape else { return None };
+                    Some((ix, *corners))
+                }));
+                let (foot, roof) = (city.at(middle, 0.0), city.at(middle, height));
+                let faces = city.faces(middle, half, height);
+                blocks.push(Block { ix, foot, roof, half: half * 40.0, faces });
+            }
+            for at in (0..80 * 60).map(|ix| v2((ix % 80) as f32 * 10.0 + 0.3, (ix / 80) as f32 * 10.0 + 0.3)) {
+                let shown = painted.iter().rev().find(|(_, face)| city::inside(face, at)).map(|(ix, _)| *ix);
+                if shown.is_some() {
+                    assert_eq!(pick(&blocks, at), shown, "at {at:?}, turned {yaw}, tilted {pitch}");
+                }
+            }
+        }
     }
 
     fn read_at(path: &str, created: Millis) -> ToolPart {
