@@ -6,6 +6,7 @@
 //! near O(n log n): neighbour searches go through spatial grids, not
 //! all-pairs scans (except inside tiny clusters, where that is cheaper).
 
+use crate::cells::{Cells, Key};
 use crate::math::{Rng, V2, V3, v2, v3};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -88,8 +89,6 @@ pub struct Graph {
 
 const GOLDEN: f32 = 2.3999632;
 
-type Grid3 = HashMap<(i32, i32, i32), Vec<u32>>;
-
 type SearchKey = (u8, usize, usize, usize, u32, u32);
 
 fn normalize(path: &str) -> String {
@@ -145,7 +144,14 @@ fn sanitize_weight(weight: f32) -> f32 {
 }
 
 fn cell_of(value: f32, cell: f32) -> i32 {
-    (value / cell).floor().clamp(-1_000_000.0, 1_000_000.0) as i32
+    // Not `floor`: on x86-64 without SSE4.1 that is a library call, and a layout does millions of these.
+    let scaled = (value / cell).clamp(-1_000_000.0, 1_000_000.0);
+    let cut = scaled as i32;
+    cut - i32::from(scaled < cut as f32)
+}
+
+fn cell_at(pos: V3, cell: f32, three_d: bool) -> Key {
+    (cell_of(pos.x, cell), cell_of(pos.y, cell), if three_d { cell_of(pos.z, cell) } else { 0 })
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -561,33 +567,18 @@ fn separate_clusters(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f
     let max_r = radii.iter().fold(0.0f32, |m, r| m.max(*r));
     if max_r <= 2.5 * (cell * 0.5) {
         let grid_cell = (2.0 * max_r).max(0.05);
+        let mut grid = Cells::default();
         for _sweep in 0..max_sweeps {
-            let mut grid: Grid3 = HashMap::with_capacity(count * 2);
-            for (ix, pos) in positions.iter().enumerate() {
-                let key = (
-                    cell_of(pos.x, grid_cell),
-                    cell_of(pos.y, grid_cell),
-                    if three_d { cell_of(pos.z, grid_cell) } else { 0 },
-                );
-                grid.entry(key).or_default().push(ix as u32);
-            }
+            grid.fill(positions.iter().enumerate().map(|(ix, pos)| (cell_at(*pos, grid_cell, three_d), ix as u32)));
             let mut max_overlap = 0.0f32;
             for i in 0..count {
-                let pos_i = positions[i];
-                let (cx, cy, cz) = (
-                    cell_of(pos_i.x, grid_cell),
-                    cell_of(pos_i.y, grid_cell),
-                    if three_d { cell_of(pos_i.z, grid_cell) } else { 0 },
-                );
+                let (cx, cy, cz) = cell_at(positions[i], grid_cell, three_d);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         let z_range: &[i32] = if three_d { &[-1, 0, 1] } else { &[0] };
                         for dz in z_range {
-                            let Some(members) = grid.get(&(cx + dx, cy + dy, cz + dz)) else {
-                                continue;
-                            };
-                            for &j_raw in members.iter() {
-                                let j = j_raw as usize;
+                            for j in grid.at((cx + dx, cy + dy, cz + dz)) {
+                                let j = j as usize;
                                 if j > i {
                                     max_overlap = max_overlap.max(push_apart(positions, i, j, radii, three_d));
                                 }
@@ -609,57 +600,49 @@ fn separate_clusters(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f
         }
         return;
     }
+    // A disc covers a box of cells. Flat ones would lie in the same layers around zero, so they share one layer
+    // here, but the lowest layer a pair would have met in still decides which pair is pushed apart first.
+    let span = |value: f32, r: f32| cell_of(value - r, cell)..=cell_of(value + r, cell);
+    let lowest: Vec<i32> = radii.iter().map(|r| if three_d { 0 } else { cell_of(-r, cell) }).collect();
     let mut stamp = vec![0u32; count];
+    let mut near: Vec<(i32, u32)> = Vec::new();
+    let (mut grid, mut entries): (Cells, Vec<(Key, u32)>) = Default::default();
     for sweep in 0..max_sweeps {
-        let mut grid: Grid3 = HashMap::with_capacity(count * 4);
-        for (ix, pos) in positions.iter().enumerate() {
-            let r = radii[ix];
-            let (x0, x1) = (cell_of(pos.x - r, cell), cell_of(pos.x + r, cell));
-            let (y0, y1) = (cell_of(pos.y - r, cell), cell_of(pos.y + r, cell));
-            let (z0, z1) = if three_d {
-                (cell_of(pos.z - r, cell), cell_of(pos.z + r, cell))
-            } else {
-                (cell_of(-r, cell), cell_of(0.0 + r, cell))
-            };
-            let _ = z1;
-            for cx in x0..=x1 {
-                for cy in y0..=y1 {
-                    for cz in z0..=z1 {
-                        grid.entry((cx, cy, cz)).or_default().push(ix as u32);
-                    }
+        entries.clear();
+        for (ix, (pos, r)) in positions.iter().zip(radii).enumerate() {
+            for cx in span(pos.x, *r) {
+                for cy in span(pos.y, *r) {
+                    let layers = if three_d { span(pos.z, *r) } else { 0..=0 };
+                    entries.extend(layers.map(|cz| ((cx, cy, cz), ix as u32)));
                 }
             }
         }
+        // Filled front to back, so each cell lists its highest index first.
+        grid.clear(entries.len());
+        entries.iter().for_each(|(key, ix)| grid.push(*key, *ix));
         let mut max_overlap = 0.0f32;
         for i in 0..count {
             let mark = sweep as u32 * count as u32 + i as u32 + 1;
             if mark == u32::MAX {
                 stamp.iter_mut().for_each(|v| *v = 0);
             }
-            stamp[i] = mark;
             let (pos_i, r_i) = (positions[i], radii[i]);
-            let (x0, x1) = (cell_of(pos_i.x - r_i, cell), cell_of(pos_i.x + r_i, cell));
-            let (y0, y1) = (cell_of(pos_i.y - r_i, cell), cell_of(pos_i.y + r_i, cell));
-            let (z0, z1) = if three_d {
-                (cell_of(pos_i.z - r_i, cell), cell_of(pos_i.z + r_i, cell))
-            } else {
-                (cell_of(-r_i, cell), cell_of(r_i, cell))
-            };
-            for cx in x0..=x1 {
-                for cy in y0..=y1 {
-                    for cz in z0..=z1 {
-                        let Some(members) = grid.get(&(cx, cy, cz)) else {
-                            continue;
-                        };
-                        for &j_raw in members.iter() {
-                            let j = j_raw as usize;
-                            if j <= i || stamp[j] == mark {
-                                continue;
+            for cx in span(pos_i.x, r_i) {
+                for cy in span(pos_i.y, r_i) {
+                    for cz in if three_d { span(pos_i.z, r_i) } else { 0..=0 } {
+                        near.clear();
+                        for j in grid.at((cx, cy, cz)).take_while(|j| *j as usize > i) {
+                            if stamp[j as usize] != mark {
+                                stamp[j as usize] = mark;
+                                near.push((lowest[i].max(lowest[j as usize]), j));
                             }
-                            stamp[j] = mark;
+                        }
+                        near.sort_unstable();
+                        for &(_, j) in &near {
+                            let j = j as usize;
                             let delta = positions[j] - positions[i];
-                            let dist = delta.length();
                             let min_dist = radii[i] + radii[j];
+                            let dist = delta.length();
                             if dist >= min_dist {
                                 continue;
                             }
@@ -805,30 +788,21 @@ fn separate_nodes(positions: &mut [V3], radii: &[f32], three_d: bool, cluster_ra
     let max_r = radii.iter().fold(0.0f32, |m, r| m.max(*r));
     let cell = (2.0 * max_r).max(0.05);
     let use_grid = count > 56;
+    let mut grid = Cells::default();
     for _sweep in 0..max_sweeps {
-        let mut grid: Grid3 = HashMap::new();
         if use_grid {
-            grid.reserve(count * 2);
-            for (ix, pos) in positions.iter().enumerate() {
-                let key = (cell_of(pos.x, cell), cell_of(pos.y, cell), if three_d { cell_of(pos.z, cell) } else { 0 });
-                grid.entry(key).or_default().push(ix as u32);
-            }
+            grid.fill(positions.iter().enumerate().map(|(ix, pos)| (cell_at(*pos, cell, three_d), ix as u32)));
         }
         let mut max_overlap = 0.0f32;
         if use_grid {
             for i in 0..count {
-                let pos_i = positions[i];
-                let (cx, cy, cz) =
-                    (cell_of(pos_i.x, cell), cell_of(pos_i.y, cell), if three_d { cell_of(pos_i.z, cell) } else { 0 });
+                let (cx, cy, cz) = cell_at(positions[i], cell, three_d);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         let z_range: &[i32] = if three_d { &[-1, 0, 1] } else { &[0] };
                         for dz in z_range {
-                            let Some(members) = grid.get(&(cx + dx, cy + dy, cz + dz)) else {
-                                continue;
-                            };
-                            for &j_raw in members.iter() {
-                                let j = j_raw as usize;
+                            for j in grid.at((cx + dx, cy + dy, cz + dz)) {
+                                let j = j as usize;
                                 if j > i {
                                     max_overlap = max_overlap.max(push_apart(positions, i, j, radii, three_d));
                                 }
@@ -856,42 +830,24 @@ fn separate_nodes(positions: &mut [V3], radii: &[f32], three_d: bool, cluster_ra
 struct PlacedCheck<'a> {
     positions: &'a [V3],
     radii: &'a [f32],
-    placed: &'a [u32],
-    grid: Option<&'a Grid3>,
+    placed: usize,
+    grid: Option<&'a Cells>,
     cell: f32,
     three_d: bool,
 }
 
 impl PlacedCheck<'_> {
-    fn overlaps(&self, cand: V3, cand_r: f32, buffer: &mut Vec<u32>) -> bool {
-        let hits = |indices: &[u32]| {
-            indices.iter().any(|&j_raw| {
-                let j = j_raw as usize;
-                let min_dist = (cand_r + self.radii[j]) * 1.005 + 0.002;
-                (cand - self.positions[j]).dot(cand - self.positions[j]) < min_dist * min_dist
-            })
+    fn overlaps(&self, cand: V3, cand_r: f32) -> bool {
+        let hits = |j: usize| {
+            let min_dist = (cand_r + self.radii[j]) * 1.005 + 0.002;
+            (cand - self.positions[j]).dot(cand - self.positions[j]) < min_dist * min_dist
         };
-        if let Some(grid) = self.grid {
-            buffer.clear();
-            let (cx, cy, cz) = (
-                cell_of(cand.x, self.cell),
-                cell_of(cand.y, self.cell),
-                if self.three_d { cell_of(cand.z, self.cell) } else { 0 },
-            );
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    let z_cells: &[i32] = if self.three_d { &[-1, 0, 1] } else { &[0] };
-                    for dz in z_cells {
-                        if let Some(members) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
-                            buffer.extend(members.iter().copied());
-                        }
-                    }
-                }
-            }
-            hits(buffer)
-        } else {
-            hits(self.placed)
-        }
+        let Some(grid) = self.grid else { return (0..self.placed).any(hits) };
+        let (cx, cy, cz) = cell_at(cand, self.cell, self.three_d);
+        let z_cells = if self.three_d { -1..=1 } else { 0..=0 };
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| z_cells.clone().any(|dz| grid.at((cx + dx, cy + dy, cz + dz)).any(|j| hits(j as usize))))
+        })
     }
 }
 
@@ -952,12 +908,10 @@ fn place_cluster_nodes(
     let mut positions = anchors.clone();
     let cell = (2.0 * max_r).max(0.05);
     let use_grid = count > 56;
-    let mut grid: Grid3 = HashMap::new();
+    let mut grid = Cells::default();
     if use_grid {
-        grid.reserve(count * 2);
+        grid.clear(count);
     }
-    let mut placed: Vec<u32> = Vec::with_capacity(count);
-    let mut buffer: Vec<u32> = Vec::new();
     let trial_limit = if count > 1000 { 160 } else { 320 };
     for ix in 0..count {
         let ri = radii[ix];
@@ -965,13 +919,13 @@ fn place_cluster_nodes(
         let probe = PlacedCheck {
             positions: &positions,
             radii: &radii,
-            placed: &placed,
+            placed: ix,
             grid: if use_grid { Some(&grid) } else { None },
             cell,
             three_d,
         };
         let mut chosen = cand;
-        if probe.overlaps(cand, ri, &mut buffer) {
+        if probe.overlaps(cand, ri) {
             let step = (ri + avg_r) * 0.55;
             for t in 1..=trial_limit {
                 let offset_dist = step * (t as f32).sqrt();
@@ -985,18 +939,15 @@ fn place_cluster_nodes(
                 if trial.length() + ri > cluster_radius {
                     continue;
                 }
-                if !probe.overlaps(trial, ri, &mut buffer) {
+                if !probe.overlaps(trial, ri) {
                     chosen = trial;
                     break;
                 }
             }
         }
         positions[ix] = chosen;
-        placed.push(ix as u32);
         if use_grid {
-            let key =
-                (cell_of(chosen.x, cell), cell_of(chosen.y, cell), if three_d { cell_of(chosen.z, cell) } else { 0 });
-            grid.entry(key).or_default().push(ix as u32);
+            grid.push(cell_at(chosen, cell, three_d), ix as u32);
         }
     }
     // Short relaxation: pull connected nodes together and back toward their
@@ -1827,4 +1778,84 @@ fn place_label(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One sweep of the separation as it reads on paper: every disc in every cell and layer it touches.
+    fn plain_sweep(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f32) {
+        let span = |value: f32, r: f32| cell_of(value - r, cell)..=cell_of(value + r, cell);
+        let layers = |pos: V3, r: f32| span(if three_d { pos.z } else { 0.0 }, r);
+        let mut grid: HashMap<Key, Vec<usize>> = HashMap::new();
+        for (ix, pos) in positions.iter().enumerate() {
+            for cx in span(pos.x, radii[ix]) {
+                for cy in span(pos.y, radii[ix]) {
+                    for cz in layers(*pos, radii[ix]) {
+                        grid.entry((cx, cy, cz)).or_default().push(ix);
+                    }
+                }
+            }
+        }
+        for i in 0..positions.len() {
+            let from = positions[i];
+            let mut met = vec![false; positions.len()];
+            for cx in span(from.x, radii[i]) {
+                for cy in span(from.y, radii[i]) {
+                    for cz in layers(from, radii[i]) {
+                        for &j in grid.get(&(cx, cy, cz)).into_iter().flatten() {
+                            if j > i && !std::mem::replace(&mut met[j], true) {
+                                push_apart_far(positions, i, j, radii, three_d);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn push_apart_far(positions: &mut [V3], i: usize, j: usize, radii: &[f32], three_d: bool) {
+        let delta = positions[j] - positions[i];
+        let (dist, min_dist) = (delta.length(), radii[i] + radii[j]);
+        if dist >= min_dist {
+            return;
+        }
+        let dir = if dist <= f32::EPSILON { pair_dir(i, j, three_d) } else { delta / dist };
+        let push = (min_dist - dist) * 0.5 + min_dist * 0.001 + 1e-5;
+        positions[i] = positions[i] - dir * push;
+        positions[j] += dir * push;
+    }
+
+    #[test]
+    fn separation_pushes_the_same_pairs_in_the_same_order() {
+        for seed in 0..12 {
+            let mut rng = Rng::new(seed);
+            let three_d = seed % 3 == 2;
+            let radii: Vec<f32> =
+                (0..90).map(|ix| if ix % 15 == 0 { rng.range(2.0, 5.0) } else { rng.range(0.1, 0.6) }).collect();
+            let deep = if three_d { 4.0 } else { 0.0 };
+            let mut plain: Vec<V3> =
+                radii.iter().map(|_| v3(rng.range(-6.0, 6.0), rng.range(-6.0, 6.0), rng.range(-deep, deep))).collect();
+            plain[7] = plain[8];
+            let mut fast = plain.clone();
+            for _ in 0..4 {
+                plain_sweep(&mut plain, &radii, three_d, 0.8);
+                separate_clusters(&mut fast, &radii, three_d, 0.8, 1, false);
+                assert_eq!(fast, plain, "seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn cells_without_floor_are_the_same_cells() {
+        let mut rng = Rng::new(4);
+        let odd = [0.0, -0.0, 1e30, -1e30, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.34, -0.34];
+        for value in (0..100_000).map(|_| rng.range(-900.0, 900.0)).chain(odd) {
+            for cell in [0.05, 0.34, 1.0, 7.3] {
+                let plain = (value / cell).floor().clamp(-1_000_000.0, 1_000_000.0) as i32;
+                assert_eq!(cell_of(value, cell), plain, "{value} in cells of {cell}");
+            }
+        }
+    }
 }
