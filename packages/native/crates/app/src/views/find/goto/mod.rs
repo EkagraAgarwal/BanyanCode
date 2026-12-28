@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use banyan_client::{Change, Id, Millis, Place};
-use gpui_kit::component::input::MoveDown;
-use gpui_kit::component::{WindowExt, h_flex, v_flex};
+use gpui_kit::component::dialog::Confirm;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyView, App, Context, Div, Entity, KeyBinding, Role, SharedString, Stateful, Subscription, Task,
-    WeakEntity, Window, actions, div, px,
+    Window, actions, div, px,
 };
 
 use self::data::{Activity, Code, Touch, Visits};
@@ -65,7 +65,6 @@ pub struct Goto {
     reach: Reach,
     graphs: Vec<Graph>,
     visits: Visits,
-    open: Option<WeakEntity<Picker<Finder>>>,
     _loading: Task<()>,
     _saving: Task<()>,
     _subscription: Subscription,
@@ -117,7 +116,6 @@ impl Goto {
             reach,
             graphs: Vec::new(),
             visits: Visits::default(),
-            open: None,
             _loading: loading,
             _saving: Task::ready(()),
             _subscription: subscription,
@@ -201,11 +199,6 @@ impl Goto {
 }
 
 fn open(goto: &Entity<Goto>, window: &mut Window, cx: &mut App) {
-    // Pressed again while it is open, the shortcut steps down the list.
-    let shown = goto.read(cx).open.as_ref().is_some_and(|picker| picker.upgrade().is_some());
-    if shown && window.has_active_dialog(cx) {
-        return window.dispatch_action(Box::new(MoveDown), cx);
-    }
     let folder = goto.read(cx).reach.state.read(cx).directory.clone();
     goto.update(cx, |goto, cx| goto.read_graph(&folder, cx));
     let state = goto.read(cx).reach.state.clone();
@@ -223,7 +216,6 @@ fn open(goto: &Entity<Goto>, window: &mut Window, cx: &mut App) {
         });
         picker.source.subscriptions = vec![graph, live];
     });
-    goto.update(cx, |goto, _| goto.open = Some(picker.downgrade()));
 }
 
 /// Where a row leads.
@@ -621,14 +613,19 @@ impl Finder {
             .children(kind.map(|kind| div().text_color(p.faint).child(kind.prefix().to_string())))
             .child(label)
             .child(div().text_color(p.faint).child(thousands(count)))
-            .on_click(cx.listener(move |picker, _, window, cx| {
-                let typed = Query::with_kind(&picker.query(cx), kind);
-                picker.input.update(cx, |input, cx| {
-                    input.replace_all(typed, window, cx);
-                    input.focus(window, cx);
-                });
-            }))
+            // Without this, enter on a chip would close the dialog.
+            .on_action(cx.listener(move |picker, _: &Confirm, window, cx| only(picker, kind, window, cx)))
+            .on_click(cx.listener(move |picker, _, window, cx| only(picker, kind, window, cx)))
     }
+}
+
+/// Puts the kind's sign in the field, so the field alone says what is searched.
+fn only(picker: &mut Picker<Finder>, kind: Option<Kind>, window: &mut Window, cx: &mut Context<Picker<Finder>>) {
+    let typed = Query::with_kind(&picker.query(cx), kind);
+    picker.input.update(cx, |input, cx| {
+        input.replace_all(typed, window, cx);
+        input.focus(window, cx);
+    });
 }
 
 /// `12,480`.

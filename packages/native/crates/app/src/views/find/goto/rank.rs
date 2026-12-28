@@ -140,8 +140,12 @@ pub fn opened(times: &[Millis], now: Millis) -> i32 {
 const MOST_LIFT: i32 = 140;
 const EXACT: i32 = 1000;
 const PREFIX: i32 = 850;
+/// The whole name of a folder, which brings what is in it.
+const FOLDER: i32 = 780;
 const WORD: i32 = 700;
 const MIDDLE: i32 = 400;
+/// Only letters scattered over a name or a path score less.
+const LOOSE: i32 = 280;
 /// What a symbol must reach on a one or two letter search.
 const SHORT_SYMBOL: i32 = 600;
 
@@ -180,18 +184,23 @@ impl Corpus {
     /// The best `limit` matches. None when `stop` was raised, because the user typed on.
     pub fn rank(&self, query: &Query, limit: usize, stop: &AtomicBool) -> Option<Ranked> {
         let mut scorer = Scorer::new(query);
-        let mut ranked = Ranked::default();
+        // Scattered letters help with a slip of the finger. Next to a real match they are noise.
+        let (mut ranked, mut loose) = (Ranked::default(), Ranked::default());
         for (ix, item) in self.code.iter().chain(&self.rest).enumerate() {
             if ix % 2048 == 0 && stop.load(Ordering::Relaxed) {
                 return None;
             }
             let Some(mut score) = scorer.score(item) else { continue };
-            ranked.counts[item.kind as usize] += 1;
+            let list = if scorer.loose { &mut loose } else { &mut ranked };
+            list.counts[item.kind as usize] += 1;
             if query.kind.is_some_and(|kind| kind != item.kind) {
                 continue;
             }
             score += self.lifts.get(&(ix as u32)).copied().unwrap_or(0).min(MOST_LIFT);
-            ranked.hits.push(Hit { ix: ix as u32, score });
+            list.hits.push(Hit { ix: ix as u32, score });
+        }
+        if ranked.counts == [0; 4] {
+            ranked = loose;
         }
         let weight = |hit: &Hit| self.get(hit.ix).map_or(0, |item| item.weight);
         let order = |a: &Hit, b: &Hit| {
@@ -272,6 +281,8 @@ pub struct Scorer {
     single: bool,
     short: bool,
     pathlike: bool,
+    /// Part of the last score came from scattered letters.
+    loose: bool,
     text: Letters,
     matcher: Matcher,
     haystack: Vec<char>,
@@ -311,6 +322,7 @@ impl Scorer {
             single: words.len() == 1,
             short: letters <= 2,
             pathlike: slashed || text.contains('.'),
+            loose: false,
             words,
             parts,
             text: Letters::default(),
@@ -356,6 +368,7 @@ impl Scorer {
     }
 
     fn fit(&mut self, item: &Item, marks: &mut Option<&mut Marks>) -> Option<i32> {
+        self.loose = false;
         if !self.parts.is_empty() {
             return self.fit_path(item, marks);
         }
@@ -364,13 +377,21 @@ impl Scorer {
         let mut named = false;
         let mut fits = true;
         for word in &words {
-            let in_name = self.in_name(item, word, marks);
+            // `payments` means the folder src/payments more than the letters of payment-methods.ts.
+            let of_folder = item.kind == Kind::File
+                && item.place.split('/').any(|part| part.chars().map(lower).eq(word.raw.iter().copied()));
+            let in_name = self.in_name(item, word, &mut if of_folder { None } else { marks.as_deref_mut() });
+            let in_name = in_name.filter(|score| !of_folder || *score >= FOLDER);
+            if of_folder && in_name.is_some() && marks.is_some() {
+                self.in_name(item, word, marks);
+            }
             let found = in_name.or_else(|| self.in_place(item, word, marks));
             named |= in_name.is_some();
             let Some(found) = found else {
                 fits = false;
                 break;
             };
+            self.loose |= found < LOOSE;
             sum += found;
         }
         let apart = fits.then(|| sum / words.len().max(1) as i32);
@@ -380,6 +401,9 @@ impl Scorer {
         // The marks of the separate words already cover the same letters.
         let together = self.in_name(item, &joined, &mut if apart.is_none() { marks.take() } else { None });
         self.joined = Some(joined);
+        if together > apart {
+            self.loose = together.is_some_and(|score| score < LOOSE);
+        }
         apart.max(together)
     }
 
@@ -392,7 +416,7 @@ impl Scorer {
         let stem = if item.kind == Kind::File { stem_end(&item.name) } else { length };
         let scattered = |this: &mut Self| {
             let quality = this.scattered(&item.name, word, 3)?;
-            (quality >= 0.6).then_some(100 + (200.0 * quality) as i32)
+            (quality >= 0.6).then_some(80 + (170.0 * quality) as i32)
         };
         let mut score = self.text.fit(word, stem).or_else(|| scattered(self))?;
         score -= (length.saturating_sub(word.raw.len()) as i32).min(60) / 2;
@@ -418,9 +442,10 @@ impl Scorer {
         for part in item.place.split('/') {
             self.text.read(part);
             let length = self.text.all.len();
-            let score = self.text.fit(word, length).filter(|score| *score >= MIDDLE - 40);
-            if let Some(score) = score.filter(|score| best.is_none_or(|best| *score / 2 >= best)) {
-                best = Some(score / 2);
+            let fit = self.text.fit(word, length).filter(|fit| *fit >= MIDDLE - 40);
+            let score = fit.map(|fit| if fit >= EXACT - 20 { FOLDER } else { fit / 2 });
+            if let Some(score) = score.filter(|score| best.is_none_or(|best| *score >= best)) {
+                best = Some(score);
                 trail = self.text.trail.iter().map(|at| at + from).collect();
             }
             from += length as u32 + 1;
@@ -430,7 +455,9 @@ impl Scorer {
             self.text.read(&whole);
             let length = self.text.all.len();
             // Chunks that start words, such as `authses` for src/auth/session.ts.
-            best = self.text.chunks(word, length).map(|_| 330);
+            // A path has many words, so single letters spread over it would fit almost anything.
+            best =
+                self.text.chunks(word, length).map(|_| 330).filter(|_| (self.text.breaks() + 1) * 2 < word.bare.len());
             if best.is_none() {
                 let quality = self.scattered(&whole, word, 4)?;
                 best = (quality >= 0.62).then_some((120.0 * quality) as i32);
@@ -458,7 +485,11 @@ impl Scorer {
             if self.in_folder { (None, parts) } else { parts.split_last().map(|(l, f)| (Some(l), f))? };
         let mut own = Marks::default();
         let mut score = match last {
-            Some(last) => self.in_name(item, last, &mut Some(&mut own))?,
+            Some(last) => {
+                let score = self.in_name(item, last, &mut Some(&mut own))?;
+                self.loose = score < LOOSE;
+                score
+            }
             None => WORD,
         };
         let segments: Vec<&str> = item.place.split('/').collect();
@@ -565,7 +596,12 @@ impl Letters {
             if !self.walk(at, &word.bare) {
                 continue;
             }
-            let score = self.judge(stem);
+            let mut score = self.judge(stem);
+            // `payments` starts PaymentService only by running on into its second word.
+            let whole = score >= EXACT - 20 || word.cased || word.raw.len() != word.bare.len();
+            if !whole && score >= WORD && self.runs_on() {
+                score -= 90;
+            }
             if best.is_none_or(|best| score > best) {
                 best = Some(score);
                 std::mem::swap(&mut kept, &mut self.trail);
@@ -614,12 +650,22 @@ impl Letters {
         false
     }
 
+    /// How often the match jumps over letters.
+    fn breaks(&self) -> usize {
+        let apart = |pair: &&[u32]| self.all[pair[0] as usize + 1..pair[1] as usize].iter().any(|letter| letter.word);
+        self.trail.windows(2).filter(apart).count()
+    }
+
+    /// Whether an unbroken match goes on into another word.
+    fn runs_on(&self) -> bool {
+        self.breaks() == 0 && self.trail.iter().skip(1).any(|at| self.all[*at as usize].start)
+    }
+
     fn judge(&self, stem: usize) -> i32 {
         let (Some(&first), Some(&last)) = (self.trail.first(), self.trail.last()) else { return 0 };
         let (first, last) = (first as usize, last as usize);
         let leads = !self.all[..first].iter().any(|letter| letter.word);
-        let between = |a: usize, b: usize| self.all[a + 1..b].iter().filter(|letter| letter.word).count();
-        let breaks = self.trail.windows(2).filter(|pair| between(pair[0] as usize, pair[1] as usize) > 0).count();
+        let breaks = self.breaks();
         let after = self.all.get(last + 1);
         let whole = after.is_none_or(|next| next.start || !next.word);
         if breaks == 0 {
@@ -717,6 +763,8 @@ mod tests {
             ("src/auth/pasrou", "src/auth/passkey-routes.ts"),
             ("berths/avail", "src/berths/availability.ts"),
             ("search", "src/search/search-index.ts"),
+            ("payments", "test/http/payments-api.spec.ts"),
+            ("coder", "@Server: passkey registration and login routes"),
             ("rout", "src/http/router.ts"),
             ("err", "src/lib/errors.ts"),
             ("stripe", "src/payments/stripe-webhooks.ts"),
@@ -752,6 +800,26 @@ mod tests {
         }
         let files = found(&corpus, "/b");
         assert!(!files.is_empty() && files.iter().all(|name| name.contains('/')));
+    }
+
+    #[test]
+    fn scattered_letters_only_show_when_nothing_fits_better() {
+        let corpus = harbor();
+        let services = found(&corpus, "#sessionserv");
+        assert!(
+            !services.is_empty() && services.iter().all(|name| name.to_lowercase().contains("session")),
+            "{services:?}"
+        );
+        assert_eq!(found(&corpus, "slow berth"), [">Investigate slow berth search queries"]);
+        assert_eq!(found(&corpus, "midlware")[0], "src/http/middleware.ts");
+        assert_eq!(found(&corpus, "sesion")[0], "src/auth/session.ts");
+    }
+
+    #[test]
+    fn the_name_of_a_folder_brings_its_files() {
+        let found = found(&harbor(), "payments");
+        let files = found.iter().take(12).filter(|name| name.starts_with("src/payments/")).count();
+        assert_eq!(files, 8, "{found:?}");
     }
 
     #[test]
