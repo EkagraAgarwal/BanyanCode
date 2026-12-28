@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
-use crate::settings::Settings;
+use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
 use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
@@ -89,6 +89,11 @@ impl Shell {
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, window, cx| theme::install(window, cx)),
+            cx.observe_global_in::<SaveProblem>(window, |_, window, cx| {
+                if let Some(text) = cx.global::<SaveProblem>().0.clone() {
+                    window.push_notification(Notification::warning(text), cx);
+                }
+            }),
         ];
         // Clicking a notification brings the window back with that session open.
         let (weak, handle) = (state.downgrade(), window.window_handle());
