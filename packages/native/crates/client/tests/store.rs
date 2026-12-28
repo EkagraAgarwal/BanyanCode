@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use banyan_client::store::{RunState, Transcript};
-use banyan_client::{Change, Event, MessageBody, Outcome, Part, Store, ToolState};
+use banyan_client::{Assistant, Change, Event, Message, MessageBody, Outcome, Part, Store, ToolState};
 use serde_json::{Value, json};
 
 struct Feed {
@@ -367,6 +367,7 @@ fn a_run_that_failed_while_away_shows_as_failed() {
     feed.session("execution.started", json!({}));
     let mut info = feed.store.session("ses_1").unwrap().info.clone();
     info.outcome = Some(Outcome::Failed);
+    feed.store.keep_transcripts(&["ses_1".into()]);
     feed.store.set_sessions(vec![info]);
     feed.store.set_active(&[]);
     assert_eq!(feed.run(), RunState::Failed);
@@ -408,8 +409,161 @@ fn a_folder_replaces_only_its_own_permissions() {
     let ask = |id: &str, session: &str| json!({ "id": id, "sessionID": session, "action": "shell" });
     feed.send("permission.asked", ask("per_1", "ses_1"));
     feed.send("permission.asked", ask("per_2", "ses_2"));
+    feed.store.keep_transcripts(&[]);
     let listed = serde_json::from_value(ask("per_3", "ses_1")).unwrap();
     feed.store.set_permissions("/repo", vec![listed]);
     let ids: Vec<_> = feed.store.permissions.iter().map(|ask| ask.id.as_str()).collect();
     assert_eq!(ids, ["per_2", "per_3"]);
+}
+
+fn assistant<'a>(feed: &'a Feed, message: &str) -> &'a Assistant {
+    match &feed.transcript().get(message).unwrap().body {
+        MessageBody::Assistant(assistant) => assistant,
+        other => panic!("not an assistant message: {other:?}"),
+    }
+}
+
+fn provider_error() -> Value {
+    json!({ "type": "provider", "message": "overloaded" })
+}
+
+fn user(id: &str, created: f64) -> Message {
+    serde_json::from_value(json!({ "id": id, "type": "user", "text": id, "time": { "created": created } })).unwrap()
+}
+
+#[test]
+fn a_step_that_ran_while_its_session_loaded_is_whole() {
+    let mut feed = Feed::new();
+    feed.store.keep_transcripts(&[]);
+    feed.start_step("msg_a");
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "Hel" }));
+    feed.store.set_messages(&"ses_1".into(), Vec::new(), None);
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "lo" }));
+    assert_eq!(feed.content("msg_a"), [Part::Text { text: "Hello".into() }]);
+}
+
+#[test]
+fn an_event_the_loaded_copy_already_holds_adds_nothing() {
+    let mut feed = Feed::new();
+    let step = json!({ "id": "msg_a", "type": "assistant", "agent": "build", "time": { "created": 1 },
+        "model": { "id": "m", "providerID": "p" }, "content": [{ "type": "text", "text": "Hello" }] });
+    feed.store.set_messages(&"ses_1".into(), vec![serde_json::from_value(step).unwrap()], None);
+    feed.start_step("msg_a");
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("text.ended", "msg_a", json!({ "ordinal": 0, "text": "Hello" }));
+    assert_eq!(feed.content("msg_a"), [Part::Text { text: "Hello".into() }]);
+}
+
+#[test]
+fn an_older_step_still_on_its_way_does_not_end_the_running_one() {
+    let mut feed = Feed::new();
+    let step = json!({ "id": "msg_b", "type": "assistant", "agent": "build", "time": { "created": 9.0 },
+        "model": { "id": "m", "providerID": "p" }, "content": [] });
+    feed.store.set_messages(&"ses_1".into(), vec![serde_json::from_value(step).unwrap()], Some("cursor".into()));
+    feed.start_step("msg_a");
+    assert_eq!(feed.ids(), ["msg_b"]);
+    assert_eq!(feed.transcript().get("msg_b").unwrap().time.completed, None);
+}
+
+/// One session's events in the order a server sends them. `ties` puts several in each millisecond.
+fn log(ties: bool) -> Vec<Event> {
+    let model = json!({ "id": "m", "providerID": "p" });
+    let error = provider_error();
+    let tokens = json!({ "input": 1, "output": 2, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
+    let content = json!([{ "type": "text", "text": "done" }]);
+    let user = |text: &str| json!({ "type": "user", "payload": { "text": text }, "delivery": "steer" });
+    let shell = |status: &str| json!({ "id": "sh_1", "status": status, "command": "ls", "metadata": {} });
+    let a = |mut data: Value, message: &str| {
+        data["assistantMessageID"] = message.into();
+        data
+    };
+    let step = |message: &str| json!({ "assistantMessageID": message, "agent": "build", "model": model });
+    let events = [
+        ("agent.selected", json!({ "agent": "build" })),
+        ("inbox.enqueued", json!({ "inboxID": "msg_010", "item": user("one") })),
+        ("execution.started", json!({})),
+        ("inbox.delivered", json!({ "inboxID": "msg_010" })),
+        ("instructions.updated", json!({ "delta": { "core": 1 }, "text": "rules" })),
+        ("step.started", step("msg_020")),
+        ("reasoning.started", a(json!({ "ordinal": 0 }), "msg_020")),
+        ("reasoning.delta", a(json!({ "ordinal": 0, "delta": "hm" }), "msg_020")),
+        ("reasoning.ended", a(json!({ "ordinal": 0, "text": "hm" }), "msg_020")),
+        ("text.started", a(json!({ "ordinal": 0 }), "msg_020")),
+        ("text.delta", a(json!({ "ordinal": 0, "delta": "Hel" }), "msg_020")),
+        ("text.delta", a(json!({ "ordinal": 0, "delta": "lo" }), "msg_020")),
+        ("text.ended", a(json!({ "ordinal": 0, "text": "Hello" }), "msg_020")),
+        ("tool.input.started", a(json!({ "id": "call_1", "name": "shell" }), "msg_020")),
+        ("tool.input.delta", a(json!({ "id": "call_1", "delta": "{}" }), "msg_020")),
+        ("tool.input.ended", a(json!({ "id": "call_1", "text": "{}" }), "msg_020")),
+        ("tool.called", a(json!({ "id": "call_1", "input": { "a": 1 }, "executed": false }), "msg_020")),
+        ("tool.input.started", a(json!({ "id": "call_2", "name": "read" }), "msg_020")),
+        ("tool.progress", a(json!({ "id": "call_1", "metadata": { "pid": 7 } }), "msg_020")),
+        ("tool.failed", a(json!({ "id": "call_2", "error": error, "executed": false }), "msg_020")),
+        ("step.streamed", a(json!({}), "msg_020")),
+        ("tool.success", a(json!({ "id": "call_1", "content": content, "executed": false }), "msg_020")),
+        ("text.started", a(json!({ "ordinal": 1 }), "msg_020")),
+        ("text.delta", a(json!({ "ordinal": 1, "delta": "Bye" }), "msg_020")),
+        ("text.ended", a(json!({ "ordinal": 1, "text": "Bye" }), "msg_020")),
+        ("step.ended", a(json!({ "finish": "stop", "cost": 1, "tokens": tokens, "snapshot": "s" }), "msg_020")),
+        ("inbox.enqueued", json!({ "inboxID": "msg_030", "item": user("two") })),
+        ("inbox.delivered", json!({ "inboxID": "msg_030" })),
+        ("step.started", step("msg_040")),
+        ("retry.scheduled", a(json!({ "attempt": 1, "at": 9999, "error": error }), "msg_040")),
+        ("step.started", step("msg_040")),
+        ("text.started", a(json!({ "ordinal": 0 }), "msg_040")),
+        ("step.failed", a(json!({ "error": error }), "msg_040")),
+        ("retry.scheduled", a(json!({ "attempt": 2, "at": 9999, "error": error }), "msg_040")),
+        ("synthetic", json!({ "text": "go on" })),
+        ("compaction.started", json!({ "reason": "auto" })),
+        ("compaction.delta", json!({ "text": "sum" })),
+        ("compaction.ended", json!({ "reason": "auto", "text": "summary" })),
+        ("step.started", step("msg_050")),
+        ("text.started", a(json!({ "ordinal": 0 }), "msg_050")),
+        ("text.ended", a(json!({ "ordinal": 0, "text": "ok" }), "msg_050")),
+        ("step.ended", a(json!({ "finish": "stop", "cost": 1, "tokens": tokens }), "msg_050")),
+        ("execution.succeeded", json!({})),
+        ("shell.started", json!({ "shell": shell("running") })),
+        ("shell.ended", json!({ "shell": shell("exited"), "output": { "output": "a", "truncated": false } })),
+        ("revert.staged", json!({ "revert": { "messageID": "msg_030" } })),
+        ("revert.committed", json!({ "to": "msg_030" })),
+        ("inbox.enqueued", json!({ "inboxID": "msg_960", "item": user("three") })),
+        ("execution.started", json!({})),
+        ("inbox.delivered", json!({ "inboxID": "msg_960" })),
+        ("step.started", step("msg_970")),
+        ("text.started", a(json!({ "ordinal": 0 }), "msg_970")),
+        ("text.ended", a(json!({ "ordinal": 0, "text": "end" }), "msg_970")),
+        ("step.ended", a(json!({ "finish": "stop", "cost": 1, "tokens": tokens }), "msg_970")),
+        ("execution.interrupted", json!({ "reason": "user" })),
+    ];
+    let number = |ix: usize| if ix < 5 { ix } else { 100 + ix * 10 };
+    events
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (kind, mut data))| {
+            let created = 1000.0 + if ties { ix / 3 } else { ix } as f64;
+            data["sessionID"] = "ses_1".into();
+            if kind == "step.started" {
+                data["started"] = json!(created - 1.0 + ix as f64 / 1000.0);
+            }
+            Event {
+                id: format!("evt_{:03}", number(ix)),
+                kind: format!("session.{kind}"),
+                created,
+                data: Arc::new(data),
+                location: None,
+            }
+        })
+        .collect()
+}
+
+/// The newest `size` messages the server has after `events`: it never stores stream fragments.
+fn page(events: &[Event], size: usize) -> (Vec<Message>, Option<String>) {
+    let mut server = Feed::new().store;
+    for event in events.iter().filter(|event| !event.kind.ends_with("delta") && !event.kind.ends_with("progress")) {
+        server.apply(event);
+    }
+    let messages = &server.transcripts["ses_1"].messages;
+    let from = messages.len().saturating_sub(size);
+    (messages[from..].to_vec(), (from > 0).then(|| "cursor".into()))
 }
