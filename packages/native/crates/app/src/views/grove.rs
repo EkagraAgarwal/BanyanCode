@@ -13,8 +13,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
-    SharedString, Subscription, Window, canvas, div, px,
+    Bounds, ContentMask, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollEvent, SharedString, Subscription, Window, canvas, div, px, size,
 };
 
 use crate::paint::Shapes;
@@ -217,11 +217,13 @@ impl Grove {
         }
         if !self.free {
             let (low, high) = self.tree.bounds();
-            let side = if self.camera.viewport.x > 760.0 { TAG_WIDTH * 0.6 } else { 24.0 };
+            // Labels may cover the tips of the limbs; a larger tree is worth more.
+            let side = if self.camera.viewport.x > 760.0 { 46.0 } else { 20.0 };
             let room = v2((self.camera.viewport.x - side * 2.0).max(60.0), (self.camera.viewport.y - 96.0).max(60.0));
             let height = high.y.max(3.2) + 0.45;
             self.camera.zoom.target = (room.x / (high.x - low.x).max(3.0)).min(room.y / height).min(150.0);
-            let ground = if effects.voxel { 130.0 } else { 58.0 };
+            let spare = (room.y - height * self.camera.zoom.target).max(0.0);
+            let ground = if effects.voxel { 130.0 } else { 58.0 } + spare * 0.3;
             let middle = (self.camera.viewport.y * 0.5 - ground) / self.camera.zoom.target;
             self.camera.look_at(v3((low.x + high.x) * 0.5, middle, 0.0));
         }
@@ -475,6 +477,8 @@ impl Render for Grove {
         self.step(window, cx);
         let p = Palette::of(cx);
         let (frame, facets, known, this) = (self.frame.clone(), self.facets.clone(), self.bounds.clone(), cx.entity());
+        let flat = self.camera.pitch.value.abs() < 0.01 && self.camera.depth.value < 0.01;
+        let ground = flat.then(|| self.camera.project(v3(0.0, 0.0, 0.0)).at.y + 1.0);
         let scene = canvas(
             move |bounds, window, _| {
                 if known.replace(bounds) != bounds {
@@ -495,7 +499,10 @@ impl Render for Grove {
                 shapes.paint(window);
                 let mut shapes = Shapes::new(bounds.origin, p);
                 frame.wood.iter().chain(&frame.grain).for_each(|stroke| shapes.ribbon(stroke));
-                shapes.paint(window);
+                // Seen from the side, roots end at the ground; turned in 3D they lie on it.
+                let wood = ground.map_or(bounds.size.height, |ground| px(ground).min(bounds.size.height));
+                let mask = ContentMask { bounds: Bounds { size: size(bounds.size.width, wood), ..bounds } };
+                window.with_content_mask(Some(mask), |window| shapes.paint(window));
                 let mut shapes = Shapes::new(bounds.origin, p);
                 frame.front.iter().for_each(|leaf| shapes.leaf(leaf));
                 shapes.paint(window);

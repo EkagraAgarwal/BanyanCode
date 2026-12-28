@@ -485,7 +485,10 @@ impl Painter<'_> {
             let side = if ix % 2 == 0 { -1.0 } else { 1.0 };
             let rank = (ix / 2) as f32;
             let mut rng = Rng::from_text(&neighbour.id);
-            let base = v3(side * (3.6 + rank * 1.55 + rng.range(-0.25, 0.25)), 0.0, 3.2 + rank * 0.5);
+            // Beside the tree, but never outside a narrow view.
+            let edge = (self.camera.viewport.x * 0.5 / self.camera.zoom.value.max(1.0) - 0.7).max(1.6);
+            let away = (3.6 + rank * 1.55).min(edge - rank * 0.5) + rng.range(-0.25, 0.25);
+            let base = v3(self.camera.focus[0].value + side * away, 0.0, 3.2 + rank * 0.5);
             let tall = lerp(0.65, 1.35, neighbour.size) * appear;
             let foot = self.camera.project(base);
             let head = self.camera.project(base + v3(0.0, tall, 0.0));

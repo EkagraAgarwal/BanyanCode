@@ -110,6 +110,8 @@ pub struct Settings {
     pub chat_width: f32,
     /// Reasoning is folded unless the user wants to read along.
     pub expand_reasoning: bool,
+    /// Tell me through the system when an agent finishes or needs me and the window is not in front.
+    pub notifications: bool,
     /// Projects opened here, most recent first.
     pub recent: Vec<String>,
 }
@@ -128,6 +130,7 @@ impl Default for Settings {
             show_timeline: true,
             chat_width: 440.0,
             expand_reasoning: false,
+            notifications: true,
             recent: Vec::new(),
         }
     }

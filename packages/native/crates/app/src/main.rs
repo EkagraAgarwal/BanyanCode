@@ -1,6 +1,7 @@
 //! BanyanCode as a native desktop app: a client of the background service.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod alerts;
 mod paint;
 mod settings;
 mod shell;
@@ -34,6 +35,8 @@ fn main() {
 
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
+        // Windows shows no notification from an app without an identity.
+        cx.set_app_identity("BanyanCode.Native", "BanyanCode Native");
         Settings::load(cx);
         shell::bind_keys(cx);
         let options = WindowOptions {

@@ -1,0 +1,275 @@
+#!/usr/bin/env bun
+// Build BanyanCode Native in release mode and pack it for download:
+//
+//   bun packages/native/script/package.ts [--target=<triple>] [--skip-build]
+//                                         [--outdir=<dir>] [--jobs=<n>]
+//
+// Targets are Rust triples (`x86_64-pc-windows-msvc`) or the short names
+// used elsewhere in this repository (`windows-x64`, `linux-x64`,
+// `darwin-arm64`). The default is the host target.
+//
+// Output (default `packages/native/dist/`):
+//   banyancode-native-windows-<arch>.zip           exe, LICENSE, README.txt
+//   banyancode-native-linux-<arch>.tar.gz          binary, LICENSE, README.txt,
+//                                                  .desktop file and icon
+//   banyancode-native-darwin-<arch>.zip            unsigned .app bundle, LICENSE,
+//                                                  README.txt
+//   <archive>.sha256                               sha256sum-format checksum
+//
+// `CARGO_TARGET_DIR` is honoured when locating the built binary, as cargo
+// itself honours it. `--jobs` defaults to `CARGO_BUILD_JOBS`, then 4: the
+// GPUI build is memory hungry, so err on the side of fewer parallel jobs.
+import { existsSync } from "node:fs"
+import { chmod, copyFile, mkdir, rm } from "node:fs/promises"
+import path from "node:path"
+
+type Target = {
+  triple: string
+  os: "win32" | "linux" | "darwin"
+  arch: "x64" | "arm64"
+  archive: "zip" | "tar.gz"
+  exe: string
+}
+
+const TARGETS: Target[] = [
+  { triple: "x86_64-pc-windows-msvc", os: "win32", arch: "x64", archive: "zip", exe: "banyancode-desktop.exe" },
+  { triple: "aarch64-pc-windows-msvc", os: "win32", arch: "arm64", archive: "zip", exe: "banyancode-desktop.exe" },
+  { triple: "x86_64-unknown-linux-gnu", os: "linux", arch: "x64", archive: "tar.gz", exe: "banyancode-desktop" },
+  { triple: "aarch64-unknown-linux-gnu", os: "linux", arch: "arm64", archive: "tar.gz", exe: "banyancode-desktop" },
+  { triple: "x86_64-apple-darwin", os: "darwin", arch: "x64", archive: "zip", exe: "banyancode-desktop" },
+  { triple: "aarch64-apple-darwin", os: "darwin", arch: "arm64", archive: "zip", exe: "banyancode-desktop" },
+]
+
+const HOST_TRIPLES: Record<string, string> = {
+  "win32-x64": "x86_64-pc-windows-msvc",
+  "win32-arm64": "aarch64-pc-windows-msvc",
+  "linux-x64": "x86_64-unknown-linux-gnu",
+  "linux-arm64": "aarch64-unknown-linux-gnu",
+  "darwin-x64": "x86_64-apple-darwin",
+  "darwin-arm64": "aarch64-apple-darwin",
+}
+
+const FRIENDLY: Record<string, string> = {
+  "windows-x64": "x86_64-pc-windows-msvc",
+  "windows-arm64": "aarch64-pc-windows-msvc",
+  "linux-x64": "x86_64-unknown-linux-gnu",
+  "linux-arm64": "aarch64-unknown-linux-gnu",
+  "darwin-x64": "x86_64-apple-darwin",
+  "darwin-arm64": "aarch64-apple-darwin",
+}
+
+const README = `BanyanCode Native (preview)
+
+BanyanCode Native is a desktop window for the BanyanCode service.
+
+Start it:
+  Windows: run banyancode-desktop.exe.
+  Linux: run ./banyancode-desktop, or open banyancode-native.desktop.
+  macOS: open BanyanCode Native.app. It is unsigned, so if Gatekeeper
+         blocks it, open it from System Settings, Privacy and Security.
+
+The app talks to the BanyanCode service already installed on this
+machine. It does not start a model by itself.
+
+No service running? Try the scripted demo, which needs no server:
+  banyancode-desktop --demo
+
+You can also pass a project directory:
+  banyancode-desktop <path-to-project>
+`
+
+const DESKTOP = `[Desktop Entry]
+Type=Application
+Name=BanyanCode Native
+GenericName=BanyanCode Native (preview)
+Comment=Desktop window for the BanyanCode service
+Exec=banyancode-desktop %U
+Icon=banyancode-native
+Terminal=false
+Categories=Development;
+StartupWMClass=banyancode-desktop
+`
+
+const args = process.argv.slice(2)
+const flag = (name: string): string | undefined => {
+  const inline = args.find((arg) => arg.startsWith(`--${name}=`))
+  if (inline) return inline.slice(`--${name}=`.length)
+  const index = args.indexOf(`--${name}`)
+  if (index === -1) return undefined
+  const next = args[index + 1]
+  return next !== undefined && !next.startsWith("--") ? next : undefined
+}
+
+if (args.includes("--help") || args.includes("-h")) {
+  console.log(
+    [
+      "usage: bun packages/native/script/package.ts [options]",
+      "",
+      "  --target <triple>    Rust target triple or short name (windows-x64,",
+      "                       linux-x64, darwin-arm64, ...). Default: host.",
+      "  --skip-build         pack the binary already in the cargo target dir",
+      "  --outdir <dir>       output directory (default: packages/native/dist)",
+      "  --jobs <n>           cargo parallel jobs (default: $CARGO_BUILD_JOBS, then 4)",
+      "  -h, --help           show this help",
+    ].join("\n"),
+  )
+  process.exit(0)
+}
+
+const skipBuild = args.includes("--skip-build")
+const jobs = flag("jobs") ?? process.env.CARGO_BUILD_JOBS ?? "4"
+if (!/^\d+$/.test(jobs)) {
+  console.error(`--jobs must be a number, got ${jobs}`)
+  process.exit(2)
+}
+
+const hostTriple = HOST_TRIPLES[`${process.platform}-${process.arch}`]
+const requested = flag("target") ?? hostTriple
+const triple = requested ? (FRIENDLY[requested] ?? requested) : undefined
+const target = TARGETS.find((entry) => entry.triple === triple)
+if (!target) {
+  console.error(
+    `unknown --target ${requested ?? "(none)"}; expected a Rust triple or short name: ` +
+      `${[...TARGETS.map((entry) => entry.triple), ...Object.keys(FRIENDLY)].join(", ")}`,
+  )
+  process.exit(2)
+}
+
+const native = path.resolve(import.meta.dir, "..")
+const repo = path.resolve(native, "../..")
+const outdir = path.resolve(native, flag("outdir") ?? "dist")
+const targetDir = process.env.CARGO_TARGET_DIR ? path.resolve(native, process.env.CARGO_TARGET_DIR) : path.join(native, "target")
+const built = path.join(targetDir, target.triple, "release", target.exe)
+const archiveName = `banyancode-native-${target.os === "win32" ? "windows" : target.os}-${target.arch}.${target.archive}`
+const output = path.join(outdir, archiveName)
+const stage = path.join(outdir, "staging")
+
+console.log(`banyancode-native package: target=${target.triple} jobs=${jobs} skipBuild=${skipBuild}`)
+
+if (!skipBuild) {
+  const build = Bun.spawn(["cargo", "build", "--release", "-p", "banyan-app", "--target", target.triple, "-j", jobs], {
+    cwd: native,
+    stdio: ["inherit", "inherit", "inherit"],
+    env: process.env,
+  })
+  const code = await build.exited
+  if (code !== 0) {
+    console.error(`cargo build exited ${code}`)
+    process.exit(code)
+  }
+}
+
+if (!existsSync(built)) {
+  console.error(
+    `no release binary at ${built}; run without --skip-build, or check CARGO_TARGET_DIR ` +
+      `(the binary for ${target.triple} is built under <target-dir>/${target.triple}/release)`,
+  )
+  process.exit(2)
+}
+
+await rm(stage, { recursive: true, force: true })
+await mkdir(stage, { recursive: true })
+await mkdir(outdir, { recursive: true })
+await Bun.write(path.join(stage, "README.txt"), README)
+await copyFile(path.join(repo, "LICENSE"), path.join(stage, "LICENSE"))
+
+if (target.os === "darwin") {
+  await stageMacOS()
+} else {
+  const stagedExe = path.join(stage, target.exe)
+  await copyFile(built, stagedExe)
+  if (target.os === "linux") {
+    await stageLinux(stagedExe)
+  }
+}
+
+await rm(output, { force: true })
+if (target.archive === "tar.gz") {
+  await run(["tar", "-czf", output, "-C", stage, "."], stage)
+} else if (process.platform === "win32") {
+  await zipOnWindows(output)
+} else {
+  if (!Bun.which("zip")) {
+    console.error("`zip` not found on PATH; install it or run this script on Windows (PowerShell Compress-Archive)")
+    process.exit(2)
+  }
+  await run(["zip", "-X", "-q", "-r", output, "."], stage)
+}
+
+const hasher = new Bun.CryptoHasher("sha256")
+hasher.update(await Bun.file(output).arrayBuffer())
+const checksum = `${hasher.digest("hex")}  ${archiveName}\n`
+await Bun.write(`${output}.sha256`, checksum)
+
+const bytes = Bun.file(output).size
+console.log(`  archive  ${output} (${bytes} bytes)`)
+console.log(`  checksum ${output}.sha256`)
+console.log(output)
+
+async function stageLinux(stagedExe: string) {
+  await chmod(stagedExe, 0o755)
+  await Bun.write(path.join(stage, "banyancode-native.desktop"), DESKTOP)
+  const icon = path.join(repo, "packages", "desktop", "icons", "prod", "icon.png")
+  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; a full checkout carries packages/desktop/icons/prod`)
+  await copyFile(icon, path.join(stage, "banyancode-native.png"))
+}
+
+async function stageMacOS() {
+  const app = path.join(stage, "BanyanCode Native.app")
+  const macos = path.join(app, "Contents", "MacOS")
+  const resources = path.join(app, "Contents", "Resources")
+  await mkdir(macos, { recursive: true })
+  await mkdir(resources, { recursive: true })
+  const exe = path.join(macos, target.exe)
+  await copyFile(built, exe)
+  await chmod(exe, 0o755)
+  const icon = path.join(repo, "packages", "desktop", "icons", "prod", "icon.icns")
+  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; a full checkout carries packages/desktop/icons/prod`)
+  await copyFile(icon, path.join(resources, "icon.icns"))
+
+  const cargoToml = await Bun.file(path.join(native, "Cargo.toml")).text()
+  const version = /^\s*version\s*=\s*"([^"]+)"/m.exec(cargoToml)?.[1] ?? "0.1.0"
+  await Bun.write(
+    path.join(app, "Contents", "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>BanyanCode Native</string>
+  <key>CFBundleDisplayName</key>
+  <string>BanyanCode Native</string>
+  <key>CFBundleExecutable</key>
+  <string>banyancode-desktop</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.banyancode.native</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${version}</string>
+  <key>CFBundleVersion</key>
+  <string>${version}</string>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true />
+</dict>
+</plist>
+`,
+  )
+}
+
+async function zipOnWindows(destination: string) {
+  const quote = (value: string) => `'${value.replaceAll("'", "''")}'`
+  await run(
+    ["powershell", "-NoProfile", "-Command", `Compress-Archive -Path ${quote(path.join(stage, "*"))} -DestinationPath ${quote(destination)} -Force`],
+    stage,
+  )
+}
+
+async function run(command: string[], cwd: string) {
+  const child = Bun.spawn(command, { cwd, stdio: ["inherit", "inherit", "inherit"], env: process.env })
+  const code = await child.exited
+  if (code !== 0) throw new Error(`${command[0]} exited ${code}: ${command.join(" ")}`)
+}

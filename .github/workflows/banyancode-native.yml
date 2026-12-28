@@ -1,0 +1,132 @@
+# BanyanCode Native (packages/native) checks.
+#
+# Windows is the tested platform: format, clippy and the workspace tests
+# must pass there. Linux and macOS only get a compile check, and that job
+# is allowed to fail: those platforms are not exercised yet.
+#
+# Path filters keep the GPUI build cost off unrelated changes: this runs
+# only when packages/native/** or this workflow changes. The Rust
+# toolchain comes from packages/native/rust-toolchain.toml.
+name: banyancode-native
+
+on:
+  push:
+    paths: ["packages/native/**", ".github/workflows/banyancode-native.yml"]
+  pull_request:
+    paths: ["packages/native/**", ".github/workflows/banyancode-native.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: native (windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: packages/native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust (pinned toolchain)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          CHANNEL="$(sed -n 's/.*channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)"
+          rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt,clippy
+          rustup default "$CHANNEL"
+          cargo --version
+
+      - name: Restore cargo build cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: packages/native/target
+          key: native-desktop-${{ runner.os }}-${{ hashFiles('packages/native/Cargo.lock', 'packages/native/rust-toolchain.toml') }}
+          restore-keys: |
+            native-desktop-${{ runner.os }}-
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -j 4 -- -D warnings
+
+      - name: Test (all crates)
+        run: cargo test --workspace -j 4
+
+      - name: Save cargo build cache
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: packages/native/target
+          key: native-desktop-${{ runner.os }}-${{ hashFiles('packages/native/Cargo.lock', 'packages/native/rust-toolchain.toml') }}
+
+  compile-unix:
+    name: native compile check (${{ matrix.os }}) (allowed to fail)
+    # Untested platforms: a failure here is a signal, not a gate.
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    defaults:
+      run:
+        working-directory: packages/native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust (pinned toolchain)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          CHANNEL="$(sed -n 's/.*channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)"
+          rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt,clippy
+          rustup default "$CHANNEL"
+          cargo --version
+
+      # GPUI 0.3 on Linux links against Wayland, XKB, X11, fontconfig,
+      # EGL/Vulkan and ALSA. The compile check needs the headers present.
+      - name: Install GPUI Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake libasound2-dev libegl1-mesa-dev libfontconfig1-dev libvulkan-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+
+      - name: Restore cargo build cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: packages/native/target
+          key: native-desktop-${{ runner.os }}-${{ hashFiles('packages/native/Cargo.lock', 'packages/native/rust-toolchain.toml') }}
+          restore-keys: |
+            native-desktop-${{ runner.os }}-
+
+      - name: Compile check (workspace)
+        run: cargo check --workspace -j 4
+
+      - name: Save cargo build cache
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: packages/native/target
+          key: native-desktop-${{ runner.os }}-${{ hashFiles('packages/native/Cargo.lock', 'packages/native/rust-toolchain.toml') }}

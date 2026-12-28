@@ -26,7 +26,16 @@ pub fn action(part: &ToolPart) -> String {
         ToolKind::Agent => (say("Working with", "Got an answer from"), target(&["description", "agent"])),
         ToolKind::Other => (say("Using", "Used"), Some(part.name.replace('_', " "))),
     };
-    format!("{verb} {}", object.unwrap_or_else(|| "something".into()))
+    // While the model still writes the call, its target is not known yet.
+    let unknown = match kind {
+        ToolKind::Read | ToolKind::Edit => "a file",
+        ToolKind::Search => "code",
+        ToolKind::Shell => "a command",
+        ToolKind::Web => "a page",
+        ToolKind::Agent => "a subagent",
+        ToolKind::Verify | ToolKind::Other => "a tool",
+    };
+    format!("{verb} {}", object.unwrap_or_else(|| unknown.into()))
 }
 
 pub fn file_name(path: &str) -> String {

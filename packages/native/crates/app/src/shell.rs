@@ -1,16 +1,17 @@
 //! The window: title bar, session list, stage, chat and time machine.
 
-use banyan_client::RunState;
+use banyan_client::{Change, Id, RunState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, KeyBinding, SharedString, StyleRefinement, Subscription, Window, actions, div,
-    px,
+    App, Context, Entity, FocusHandle, KeyBinding, SharedString, StyleRefinement, Subscription, SystemNotification,
+    Window, actions, div, px,
 };
 
+use crate::alerts::Alerts;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -72,6 +73,7 @@ pub struct Shell {
     terminal: Entity<terminal::Terminal>,
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
+    alerts: Alerts,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -79,13 +81,22 @@ impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&state, window, |_, _, signal, window, cx| {
-                if let Signal::Notice(text) = signal {
-                    window.push_notification(Notification::warning(text.clone()), cx);
+            cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
+                Signal::Notice(text) => window.push_notification(Notification::warning(text.clone()), cx),
+                Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms) => {
+                    shell.alert(window, cx);
                 }
+                _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, window, cx| theme::install(window, cx)),
         ];
+        // Clicking a notification brings the window back with that session open.
+        let (weak, handle) = (state.downgrade(), window.window_handle());
+        cx.on_system_notification_response(move |response, cx| {
+            let id = Id::from(response.tag.as_ref());
+            weak.update(cx, |state, cx| state.open(id, cx)).ok();
+            handle.update(cx, |_, window, _| window.activate_window()).ok();
+        });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
@@ -99,7 +110,26 @@ impl Shell {
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
+            alerts: Alerts::default(),
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Tells the user what they would miss while another window is in front.
+    fn alert(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        // Everything already running or waiting at connect is old news.
+        let alerts = self.alerts.next(&state.store);
+        if window.is_window_active() || !Settings::get(cx).notifications {
+            return;
+        }
+        for alert in alerts {
+            cx.show_system_notification(SystemNotification {
+                tag: alert.session.to_string().into(),
+                title: alert.title.into(),
+                body: alert.body.into(),
+                actions: Vec::new(),
+            });
         }
     }
 

@@ -1,5 +1,6 @@
 [package]
 name = "banyan-app"
+description = "BanyanCode Native (preview)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -33,3 +34,6 @@ similar = "2"
 smallvec = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
