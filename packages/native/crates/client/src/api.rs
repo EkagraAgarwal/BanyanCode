@@ -193,7 +193,9 @@ impl Api {
             Some("[::]") => base.set_host(Some("[::1]"))?,
             _ => {}
         }
-        let mut http = reqwest::Client::builder().connect_timeout(Duration::from_secs(5));
+        let mut http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(4));
         // A system proxy cannot reach this machine's loopback.
         if matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
             http = http.no_proxy();
