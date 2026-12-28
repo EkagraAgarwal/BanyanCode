@@ -475,6 +475,14 @@ fn a_tool_result_after_the_tool_settled_is_ignored() {
 }
 
 #[test]
+fn a_running_step_moves_its_session_to_the_top_as_on_the_server() {
+    let mut feed = Feed::new();
+    feed.create("ses_2", None);
+    feed.start_step("msg_a");
+    assert_eq!(&*feed.store.roots()[0].info.id, "ses_1");
+}
+
+#[test]
 fn a_shutdown_after_a_start_keeps_the_last_outcome() {
     let mut feed = Feed::new();
     feed.session("execution.failed", json!({ "error": provider_error() }));

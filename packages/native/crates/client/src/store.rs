@@ -911,7 +911,11 @@ fn order(id: &str) -> (&str, u32) {
 fn touches(kind: &str) -> bool {
     matches!(
         kind,
-        "archived"
+        "step.started"
+            | "step.ended"
+            | "step.failed"
+            | "permissions"
+            | "archived"
             | "unarchived"
             | "renamed"
             | "metadata.updated"
