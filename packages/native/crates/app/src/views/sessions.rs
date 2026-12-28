@@ -1,6 +1,7 @@
 //! The session list: project switcher, search and every top-level session.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use banyan_client::store::Change;
 use banyan_client::{Id, Millis};
@@ -12,7 +13,7 @@ use gpui_kit::component::{IconName, Sizable, VirtualListScrollHandle, WindowExt,
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, PathPromptOptions,
-    ScrollStrategy, SharedString, Size, Subscription, WeakEntity, Window, div, px, size,
+    ScrollStrategy, SharedString, Size, Subscription, Task, WeakEntity, Window, div, px, size,
 };
 use rustc_hash::FxHashMap;
 
@@ -21,6 +22,7 @@ use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
 
 const DAY: f64 = 86_400_000.0;
+const MINUTE: Duration = Duration::from_secs(60);
 const HEADER: f32 = 28.0;
 const ROW: f32 = 50.0;
 
@@ -36,6 +38,7 @@ pub struct Sessions {
     seen: FxHashMap<Id, Millis>,
     scroll: VirtualListScrollHandle,
     focus: FocusHandle,
+    _clock: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -75,6 +78,15 @@ impl Sessions {
             }),
             cx.observe_global::<Settings>(|this, cx| this.rebuild(cx)),
         ];
+        // Ages and day headers grow old even when nothing happens.
+        let clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(MINUTE).await;
+                if this.update(cx, |this: &mut Self, cx| this.rebuild(cx)).is_err() {
+                    return;
+                }
+            }
+        });
         let mut this = Self {
             state,
             search,
@@ -85,6 +97,7 @@ impl Sessions {
             seen: FxHashMap::default(),
             scroll: VirtualListScrollHandle::new(),
             focus: cx.focus_handle(),
+            _clock: clock,
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
