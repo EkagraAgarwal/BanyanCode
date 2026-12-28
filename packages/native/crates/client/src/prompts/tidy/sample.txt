@@ -1,0 +1,173 @@
+2026-12-28T14:02:07.140Z INFO  [36mstarting[0m harbor-api from C:\work\harbor\src\main.ts
+2026-12-28T14:02:07.180Z INFO  reading settings from C:\work\harbor\src\lib\config.ts
+2026-12-28T14:02:07.220Z INFO  [36mmigrations[0m 0%migrations 4%migrations 8%migrations 12%migrations 16%migrations 20%migrations 24%migrations 28%migrations 32%migrations 36%migrations 40%migrations 44%migrations 48%migrations 52%migrations 56%migrations 60%migrations 64%migrations 68%migrations 72%migrations 76%migrations 80%migrations 84%migrations 88%migrations 92%migrations 96%migrations 100%, 14 applied
+2026-12-28T14:02:07.292Z INFO  GET /berths/220 200 in 21 ms
+2026-12-28T14:02:07.391Z INFO  GET /berths/302 200 in 32 ms
+2026-12-28T14:02:07.421Z INFO  GET /berths/146 200 in 6 ms
+2026-12-28T14:02:07.589Z INFO  GET /berths/305 200 in 37 ms
+2026-12-28T14:02:07.875Z INFO  GET /berths/130 200 in 16 ms
+2026-12-28T14:02:08.036Z INFO  GET /berths/374 200 in 25 ms
+2026-12-28T14:02:08.190Z INFO  GET /berths/188 200 in 8 ms
+2026-12-28T14:02:08.538Z INFO  GET /berths/209 200 in 3 ms
+2026-12-28T14:02:08.657Z INFO  GET /berths/233 200 in 19 ms
+2026-12-28T14:02:08.825Z INFO  GET /berths/184 200 in 21 ms
+2026-12-28T14:02:09.155Z INFO  GET /berths/290 200 in 7 ms
+2026-12-28T14:02:09.434Z INFO  GET /berths/272 200 in 26 ms
+2026-12-28T14:02:09.580Z INFO  GET /berths/227 200 in 13 ms
+2026-12-28T14:02:09.645Z INFO  GET /berths/342 200 in 19 ms
+2026-12-28T14:02:09.668Z INFO  GET /berths/380 200 in 21 ms
+2026-12-28T14:02:10.048Z INFO  GET /berths/249 200 in 38 ms
+2026-12-28T14:02:10.167Z INFO  GET /berths/259 200 in 34 ms
+2026-12-28T14:02:10.493Z INFO  GET /berths/311 200 in 29 ms
+2026-12-28T14:02:10.744Z INFO  GET /berths/247 200 in 29 ms
+2026-12-28T14:02:10.920Z INFO  GET /berths/182 200 in 16 ms
+2026-12-28T14:02:10.981Z INFO  GET /berths/232 200 in 4 ms
+2026-12-28T14:02:11.321Z INFO  GET /berths/123 200 in 31 ms
+2026-12-28T14:02:11.614Z INFO  GET /berths/243 200 in 35 ms
+2026-12-28T14:02:11.708Z INFO  GET /berths/341 200 in 23 ms
+2026-12-28T14:02:11.939Z INFO  GET /berths/200 200 in 6 ms
+2026-12-28T14:02:12.100Z INFO  GET /berths/203 200 in 30 ms
+2026-12-28T14:02:12.343Z INFO  GET /berths/194 200 in 24 ms
+2026-12-28T14:02:12.464Z INFO  GET /berths/264 200 in 37 ms
+2026-12-28T14:02:12.515Z INFO  GET /berths/265 200 in 8 ms
+2026-12-28T14:02:12.833Z INFO  GET /berths/217 200 in 19 ms
+2026-12-28T14:02:13.022Z INFO  GET /berths/221 200 in 9 ms
+2026-12-28T14:02:13.277Z INFO  GET /berths/190 200 in 20 ms
+2026-12-28T14:02:13.479Z INFO  GET /berths/113 200 in 4 ms
+2026-12-28T14:02:13.875Z INFO  GET /berths/142 200 in 20 ms
+2026-12-28T14:02:14.060Z INFO  GET /berths/267 200 in 3 ms
+2026-12-28T14:02:14.158Z INFO  GET /berths/247 200 in 22 ms
+2026-12-28T14:02:14.328Z INFO  GET /berths/310 200 in 6 ms
+2026-12-28T14:02:14.497Z INFO  GET /berths/198 200 in 30 ms
+2026-12-28T14:02:14.712Z INFO  GET /berths/169 200 in 18 ms
+2026-12-28T14:02:15.025Z INFO  GET /berths/181 200 in 23 ms
+2026-12-28T14:02:15.067Z INFO  GET /berths/104 200 in 25 ms
+2026-12-28T14:02:15.273Z INFO  GET /berths/332 200 in 12 ms
+2026-12-28T14:02:15.585Z INFO  GET /berths/285 200 in 20 ms
+2026-12-28T14:02:15.711Z INFO  GET /berths/149 200 in 30 ms
+2026-12-28T14:02:15.789Z INFO  GET /berths/317 200 in 15 ms
+2026-12-28T14:02:15.837Z INFO  GET /berths/130 200 in 5 ms
+2026-12-28T14:02:16.167Z INFO  GET /berths/186 200 in 11 ms
+2026-12-28T14:02:16.438Z INFO  GET /berths/120 200 in 36 ms
+2026-12-28T14:02:16.622Z INFO  GET /berths/398 200 in 17 ms
+2026-12-28T14:02:16.912Z INFO  GET /berths/118 200 in 9 ms
+2026-12-28T14:02:17.265Z INFO  GET /berths/249 200 in 28 ms
+2026-12-28T14:02:17.388Z INFO  GET /berths/202 200 in 32 ms
+2026-12-28T14:02:17.618Z INFO  GET /berths/223 200 in 30 ms
+2026-12-28T14:02:17.750Z INFO  GET /berths/351 200 in 4 ms
+2026-12-28T14:02:17.897Z INFO  GET /berths/315 200 in 30 ms
+2026-12-28T14:02:18.172Z INFO  GET /berths/319 200 in 15 ms
+2026-12-28T14:02:18.210Z INFO  GET /berths/196 200 in 4 ms
+2026-12-28T14:02:18.354Z INFO  GET /berths/230 200 in 18 ms
+2026-12-28T14:02:18.492Z INFO  GET /berths/369 200 in 15 ms
+2026-12-28T14:02:18.584Z INFO  GET /berths/313 200 in 18 ms
+2026-12-28T14:02:18.765Z INFO  GET /berths/266 200 in 5 ms
+2026-12-28T14:02:19.076Z INFO  GET /berths/389 200 in 9 ms
+2026-12-28T14:02:19.349Z INFO  GET /berths/306 200 in 4 ms
+2026-12-28T14:02:19.589Z INFO  GET /berths/298 200 in 7 ms
+2026-12-28T14:02:19.629Z INFO  POST /auth/passkey/login/assertion 200 in 48 ms
+2026-12-28T14:02:19.669Z ERROR GET /bookings/218 500 in 31 ms
+SessionError: session_not_found
+    at requireSession (C:\work\harbor\src\auth\session.ts:36:23)
+    at signedIn (C:\work\harbor\src\http\middleware.ts:26:27)
+    at dispatch (C:\work\harbor\node_modules\hono\dist\compose.js:29:17)
+    at dispatch (C:\work\harbor\node_modules\hono\dist\compose.js:24:30)
+    at dispatch (C:\work\harbor\node_modules\hono\dist\compose.js:29:17)
+    at dispatch (C:\work\harbor\node_modules\hono\dist\compose.js:24:30)
+    at dispatch (C:\work\harbor\node_modules\hono\dist\compose.js:29:17)
+    at bookingsApi (C:\work\harbor\src\http\bookings-api.ts:41:12)
+    at Hono.dispatch (C:\work\harbor\node_modules\hono\dist\hono-base.js:186:33)
+    at Server.serve (node:internal/http/server:902:9)
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+2026-12-28T14:02:21.169Z WARN  retrying the mail server, attempt 1
+2026-12-28T14:02:22.669Z WARN  retrying the mail server, attempt 2
+2026-12-28T14:02:24.169Z WARN  retrying the mail server, attempt 3
+2026-12-28T14:02:25.669Z WARN  retrying the mail server, attempt 4
+2026-12-28T14:02:27.169Z WARN  retrying the mail server, attempt 5
+2026-12-28T14:02:28.669Z WARN  retrying the mail server, attempt 6
+2026-12-28T14:02:30.169Z WARN  retrying the mail server, attempt 7
+2026-12-28T14:02:31.669Z WARN  retrying the mail server, attempt 8
+2026-12-28T14:02:33.169Z WARN  retrying the mail server, attempt 9
+2026-12-28T14:02:34.669Z WARN  retrying the mail server, attempt 10
+2026-12-28T14:02:36.169Z WARN  retrying the mail server, attempt 11
+2026-12-28T14:02:37.669Z WARN  retrying the mail server, attempt 12
+2026-12-28T14:02:39.169Z WARN  retrying the mail server, attempt 13
+2026-12-28T14:02:40.669Z WARN  retrying the mail server, attempt 14
+2026-12-28T14:02:42.169Z WARN  retrying the mail server, attempt 15
+2026-12-28T14:02:43.669Z WARN  retrying the mail server, attempt 16
+2026-12-28T14:02:45.169Z WARN  retrying the mail server, attempt 17
+2026-12-28T14:02:46.669Z WARN  retrying the mail server, attempt 18
+2026-12-28T14:02:48.169Z WARN  retrying the mail server, attempt 19
+2026-12-28T14:02:49.669Z WARN  retrying the mail server, attempt 20
+2026-12-28T14:02:51.169Z WARN  retrying the mail server, attempt 21
+2026-12-28T14:02:52.669Z WARN  retrying the mail server, attempt 22
+2026-12-28T14:02:54.169Z WARN  retrying the mail server, attempt 23
+2026-12-28T14:02:55.669Z WARN  retrying the mail server, attempt 24
+2026-12-28T14:02:57.169Z WARN  retrying the mail server, attempt 25
+2026-12-28T14:02:58.669Z WARN  retrying the mail server, attempt 26
+2026-12-28T14:03:00.169Z WARN  retrying the mail server, attempt 27
+2026-12-28T14:03:01.669Z WARN  retrying the mail server, attempt 28
+2026-12-28T14:03:03.169Z WARN  retrying the mail server, attempt 29
+2026-12-28T14:03:04.669Z WARN  retrying the mail server, attempt 30
+2026-12-28T14:03:06.169Z WARN  retrying the mail server, attempt 31
+2026-12-28T14:03:07.669Z WARN  retrying the mail server, attempt 32
+2026-12-28T14:03:09.169Z WARN  retrying the mail server, attempt 33
+2026-12-28T14:03:10.669Z WARN  retrying the mail server, attempt 34
+2026-12-28T14:03:12.169Z WARN  retrying the mail server, attempt 35
+2026-12-28T14:03:13.669Z WARN  retrying the mail server, attempt 36
+2026-12-28T14:03:15.169Z WARN  retrying the mail server, attempt 37
+2026-12-28T14:03:16.669Z WARN  retrying the mail server, attempt 38
+2026-12-28T14:03:16.709Z INFO  mail server is back
+2026-12-28T14:03:16.813Z INFO  GET /berths/207 200 in 38 ms
+2026-12-28T14:03:17.169Z INFO  GET /berths/272 200 in 20 ms
+2026-12-28T14:03:17.404Z INFO  GET /berths/341 200 in 22 ms
+2026-12-28T14:03:17.759Z INFO  GET /berths/370 200 in 15 ms
+2026-12-28T14:03:17.979Z INFO  GET /berths/237 200 in 23 ms
+2026-12-28T14:03:18.142Z INFO  GET /berths/354 200 in 6 ms
+2026-12-28T14:03:18.364Z INFO  GET /berths/197 200 in 4 ms
+2026-12-28T14:03:18.725Z INFO  GET /berths/165 200 in 19 ms
+2026-12-28T14:03:19.097Z INFO  GET /berths/130 200 in 12 ms
+2026-12-28T14:03:19.358Z INFO  GET /berths/337 200 in 38 ms
+2026-12-28T14:03:19.489Z INFO  GET /berths/306 200 in 26 ms
+2026-12-28T14:03:19.589Z INFO  GET /berths/101 200 in 15 ms
+2026-12-28T14:03:19.668Z INFO  GET /berths/106 200 in 18 ms
+2026-12-28T14:03:19.801Z INFO  GET /berths/302 200 in 26 ms
+2026-12-28T14:03:19.924Z INFO  GET /berths/381 200 in 5 ms
+2026-12-28T14:03:20.231Z INFO  GET /berths/182 200 in 23 ms
+2026-12-28T14:03:20.476Z INFO  GET /berths/341 200 in 35 ms
+2026-12-28T14:03:20.513Z INFO  GET /berths/113 200 in 7 ms
+2026-12-28T14:03:20.820Z INFO  GET /berths/157 200 in 33 ms
+2026-12-28T14:03:20.861Z INFO  GET /berths/231 200 in 10 ms
+2026-12-28T14:03:21.148Z INFO  GET /berths/285 200 in 7 ms
+2026-12-28T14:03:21.345Z INFO  GET /berths/105 200 in 21 ms
+2026-12-28T14:03:21.643Z INFO  GET /berths/138 200 in 7 ms
+2026-12-28T14:03:21.768Z INFO  GET /berths/332 200 in 26 ms
+2026-12-28T14:03:21.907Z INFO  GET /berths/259 200 in 26 ms
+2026-12-28T14:03:21.975Z INFO  GET /berths/349 200 in 27 ms
+2026-12-28T14:03:22.312Z INFO  GET /berths/139 200 in 9 ms
+2026-12-28T14:03:22.554Z INFO  GET /berths/287 200 in 34 ms
+2026-12-28T14:03:22.608Z INFO  GET /berths/312 200 in 30 ms
+2026-12-28T14:03:22.873Z INFO  GET /berths/200 200 in 21 ms
+2026-12-28T14:03:23.178Z INFO  GET /berths/316 200 in 9 ms
+2026-12-28T14:03:23.281Z INFO  GET /berths/185 200 in 25 ms
+2026-12-28T14:03:23.468Z INFO  GET /berths/190 200 in 11 ms
+2026-12-28T14:03:23.620Z INFO  GET /berths/353 200 in 23 ms
+2026-12-28T14:03:24.003Z INFO  GET /berths/377 200 in 2 ms
+2026-12-28T14:03:24.354Z INFO  GET /berths/186 200 in 2 ms
+2026-12-28T14:03:24.653Z INFO  GET /berths/259 200 in 9 ms
+2026-12-28T14:03:25.039Z INFO  GET /berths/156 200 in 33 ms
+2026-12-28T14:03:25.097Z INFO  GET /berths/347 200 in 35 ms
+2026-12-28T14:03:25.327Z INFO  GET /berths/366 200 in 17 ms
+2026-12-28T14:03:25.464Z INFO  GET /berths/250 200 in 24 ms
+2026-12-28T14:03:25.830Z INFO  GET /berths/192 200 in 2 ms
+2026-12-28T14:03:26.128Z INFO  GET /berths/127 200 in 22 ms
+2026-12-28T14:03:26.304Z INFO  GET /berths/339 200 in 38 ms
+2026-12-28T14:03:26.637Z INFO  GET /berths/359 200 in 30 ms
+2026-12-28T14:03:26.729Z INFO  GET /berths/326 200 in 27 ms
+2026-12-28T14:03:27.087Z INFO  GET /berths/228 200 in 25 ms
+2026-12-28T14:03:27.328Z INFO  GET /berths/274 200 in 10 ms
+2026-12-28T14:03:27.693Z INFO  GET /berths/142 200 in 11 ms
+2026-12-28T14:03:27.903Z INFO  GET /berths/190 200 in 20 ms
+2026-12-28T14:03:28.102Z INFO  GET /berths/201 200 in 38 ms
+2026-12-28T14:03:28.328Z INFO  GET /berths/147 200 in 6 ms
+2026-12-28T14:03:28.368Z INFO  shutting down, 0 requests left
