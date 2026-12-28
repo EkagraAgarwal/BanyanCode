@@ -30,7 +30,7 @@ mod search;
 //
 // switcher
 //
-// bookmarks
+mod bookmarks;
 //
 mod jump;
 //
@@ -73,7 +73,7 @@ pub const FEATURES: &[Feature] = &[
     //
     // switcher
     //
-    // bookmarks
+    bookmarks::FEATURE,
     //
     jump::FEATURE,
     //

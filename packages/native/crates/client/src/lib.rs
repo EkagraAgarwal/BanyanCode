@@ -7,11 +7,13 @@
 //! * [`events`]: the reconnecting server event stream.
 //! * [`link`]: a place as a link, and back.
 //! * [`place`]: somewhere in the app to go back to.
+//! * [`bookmarks`]: places the user keeps, with notes and pins.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`seen`]: what happened in a session while the user was away.
 //! * [`demo`]: a scripted session that needs no server and no model.
 
 pub mod api;
+pub mod bookmarks;
 pub mod demo;
 pub mod discovery;
 pub mod events;
