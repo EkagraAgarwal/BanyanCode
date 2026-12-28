@@ -3,6 +3,7 @@
 
 mod desk;
 pub mod kit;
+mod receipts;
 pub mod study;
 
 pub use desk::{Desk, any_on, switches};
@@ -20,4 +21,9 @@ pub struct Lens {
     pub build: fn(Entity<AppState>, &mut Window, &mut App) -> AnyView,
 }
 
-pub const LENSES: &[Lens] = &[];
+pub const LENSES: &[Lens] = &[Lens {
+    id: "receipts",
+    name: "Said and did",
+    about: "Holds what agents claim against what the log shows, and lists what you asked for that left no trace.",
+    build: receipts::build,
+}];

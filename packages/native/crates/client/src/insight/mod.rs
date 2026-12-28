@@ -4,4 +4,5 @@
 //! can run on a background thread. Merging keeps both sides of this file: one line per lens.
 
 pub mod case;
+pub mod receipts;
 pub mod sample;
