@@ -294,7 +294,8 @@ impl AppState {
             model: self.new_model.clone(),
             ..Default::default()
         };
-        self.call_then(
+        let unsent = prompt.text.clone();
+        self.call_or(
             "start a session",
             cx,
             |api| api.create_session(create),
@@ -304,6 +305,7 @@ impl AppState {
                 state.open(id.clone(), cx);
                 state.deliver(id, prompt, cx);
             },
+            |_, cx| cx.emit(Signal::Ask(unsent.into())),
         );
     }
 
@@ -315,7 +317,17 @@ impl AppState {
         });
         match command {
             Some((name, text)) => self.call("run the command", cx, |api| api.run_command(&id, &name, &text)),
-            None => self.call("send the message", cx, |api| api.prompt(&id, prompt)),
+            None => {
+                let unsent = prompt.text.clone();
+                self.call_or(
+                    "send the message",
+                    cx,
+                    |api| api.prompt(&id, prompt),
+                    |_, _, _| {},
+                    // The chat input emptied itself, so the words would be gone.
+                    |_, cx| cx.emit(Signal::Ask(unsent.into())),
+                );
+            }
         }
     }
 
