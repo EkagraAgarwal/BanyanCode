@@ -114,7 +114,8 @@ impl Sessions {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let settings = Settings::get(cx);
-        let (by_project, height) = (settings.group_by_project, settings.density.row(ROW));
+        let scale = (settings.font_size / 14.0).max(1.0);
+        let (by_project, height) = (settings.group_by_project, settings.density.row(ROW) * scale);
         let query = self.search.read(cx).value().trim().to_lowercase();
         let state = self.state.read(cx);
         let items: Vec<Item> = state
@@ -135,7 +136,7 @@ impl Sessions {
         let rows = group(&items, by_project, now(), utc_offset());
         self.sizes = Rc::new(
             rows.iter()
-                .map(|row| size(px(0.), px(if matches!(row, Row::Header(_)) { HEADER } else { height })))
+                .map(|row| size(px(0.), px(if matches!(row, Row::Header(_)) { HEADER * scale } else { height })))
                 .collect(),
         );
         self.rows = Rc::new(rows);
