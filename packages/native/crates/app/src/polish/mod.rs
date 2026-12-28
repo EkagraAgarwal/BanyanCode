@@ -7,7 +7,7 @@ mod notices;
 mod numbers;
 mod panels;
 mod screens;
-mod states;
+pub mod states;
 
 use gpui_kit::component::switch::Switch as Toggle;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};

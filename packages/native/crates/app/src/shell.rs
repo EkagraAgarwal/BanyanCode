@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::polish::states::{busy, connection, focus, look};
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -175,6 +176,7 @@ impl Shell {
                 )
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
+                .children(busy::line(cx))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
                 .when_some(context, |bar, used| {
@@ -259,7 +261,9 @@ impl Shell {
                 .cursor_pointer()
                 .text_color(if active { p.text } else { p.muted })
                 .when(active, |tab| tab.bg(p.bg))
-                .hover(|tab| tab.text_color(p.text))
+                .hover(|tab| look::hovered(tab.text_color(p.text), active, p, cx))
+                .map(|tab| look::pressed(tab, p, cx))
+                .map(|tab| focus::tab(tab, stage, current, &self.state, p, cx))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
@@ -338,7 +342,10 @@ impl Render for Shell {
                 })
             }))
             .child(self.title_bar(p, cx))
-            .children(self.connection(p, cx))
+            .map(|shell| match connection::bar(&self.state, cx) {
+                Some(bar) => shell.child(bar),
+                None => shell.children(self.connection(p, cx)),
+            })
             .child(
                 h_flex()
                     .flex_1()

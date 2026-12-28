@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::paint::Shapes;
+use crate::polish::states::{focus, look};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
@@ -363,6 +364,8 @@ impl Grove {
                     .opacity(tag.alpha)
                     .cursor_pointer()
                     .hover(|tag| tag.bg(p.lifted))
+                    .map(|tag| look::pressed(tag, p, cx))
+                    .map(|tag| focus::stop(tag, p, cx))
                     .child(
                         h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
                             div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),

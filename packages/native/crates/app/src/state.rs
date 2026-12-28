@@ -8,6 +8,8 @@ use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
 use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, store::Store};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 
+use crate::polish::states::busy;
+
 /// Messages fetched per page. Older ones load when the user scrolls up.
 const PAGE: u32 = 80;
 const SESSIONS: u32 = 200;
@@ -246,11 +248,15 @@ impl AppState {
             return self.notice(format!("Could not {what}: {reason}."), cx);
         };
         let request = request(api);
+        let busy = busy::begin(what, cx);
         cx.spawn(async move |this, cx| {
             let answer = request.await;
-            this.update(cx, |state, cx| match answer {
-                Ok(value) => then(state, value, cx),
-                Err(error) => state.notice(format!("Could not {what}: {error}"), cx),
+            this.update(cx, |state, cx| {
+                busy::end(busy, answer.is_ok(), cx);
+                match answer {
+                    Ok(value) => then(state, value, cx),
+                    Err(error) => state.notice(format!("Could not {what}: {error}"), cx),
+                }
             })
             .ok();
         })
