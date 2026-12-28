@@ -6,3 +6,4 @@ pub mod pulse;
 pub mod claims;
 pub mod board;
 pub mod playbooks;
+pub mod away;

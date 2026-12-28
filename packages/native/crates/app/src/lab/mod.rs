@@ -13,6 +13,7 @@ mod pulse;
 mod claims;
 mod board;
 mod playbooks;
+mod away;
 mod registry;
 
 use std::collections::{BTreeMap, HashSet};
