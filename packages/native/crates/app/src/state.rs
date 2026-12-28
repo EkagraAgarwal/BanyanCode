@@ -148,15 +148,7 @@ impl AppState {
 
     /// The open session and all its subagents, parents before children.
     pub fn family(&self) -> Vec<Id> {
-        let mut family: Vec<Id> = self.active.iter().cloned().collect();
-        let mut ix = 0;
-        while ix < family.len() {
-            let children: Vec<Id> =
-                self.store.children(&family[ix]).iter().map(|child| child.info.id.clone()).collect();
-            family.extend(children.into_iter().filter(|child| !family.contains(child)).collect::<Vec<_>>());
-            ix += 1;
-        }
-        family
+        self.active.as_ref().map_or_else(Vec::new, |id| self.store.family(id))
     }
 
     pub fn open(&mut self, id: Id, cx: &mut Context<Self>) {

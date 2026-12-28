@@ -202,6 +202,44 @@ fn subagents_form_a_tree() {
 }
 
 #[test]
+fn a_family_lists_parents_before_children() {
+    let mut feed = Feed::new();
+    let walk = |store: &Store, id: &str| {
+        let mut family: Vec<banyan_client::Id> = vec![id.into()];
+        let mut ix = 0;
+        while ix < family.len() {
+            let children: Vec<_> = store.children(&family[ix]).iter().map(|child| child.info.id.clone()).collect();
+            family.extend(children.into_iter().filter(|child| !family.contains(child)).collect::<Vec<_>>());
+            ix += 1;
+        }
+        family
+    };
+    // Children arrive before their parents and out of order.
+    for (id, parent) in [
+        ("d", "b"),
+        ("a", "ses_1"),
+        ("e", "a"),
+        ("b", "ses_1"),
+        ("f", "d"),
+        ("c", "ses_1"),
+        ("g", "a"),
+        ("x", "y"),
+        ("y", "z"),
+        ("z", "x"),
+        ("self", "self"),
+        ("orphan", "gone"),
+    ] {
+        feed.create(id, Some(parent));
+    }
+    feed.store.sessions.get_mut("c").unwrap().info.time.created = 0.0;
+    let ids = |family: &[banyan_client::Id]| family.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(" ");
+    assert_eq!(ids(&feed.store.family(&"ses_1".into())), "ses_1 c a b e g d f");
+    for id in ["ses_1", "a", "f", "x", "y", "self", "orphan", "gone", "unknown"] {
+        assert_eq!(ids(&feed.store.family(&id.into())), ids(&walk(&feed.store, id)), "family of {id}");
+    }
+}
+
+#[test]
 fn permissions_are_asked_and_replied() {
     let mut feed = Feed::new();
     let request = json!({ "id": "per_1", "sessionID": "ses_1", "action": "shell", "resources": ["ls"] });

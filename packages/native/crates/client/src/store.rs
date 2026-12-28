@@ -170,6 +170,27 @@ impl Store {
         children
     }
 
+    /// A session and all its subagents, parents before children, siblings oldest first.
+    pub fn family(&self, id: &Id) -> Vec<Id> {
+        let mut children: FxHashMap<&str, Vec<&Session>> = FxHashMap::default();
+        for session in self.sessions.values() {
+            if let Some(parent) = session.info.parent.as_deref() {
+                children.entry(parent).or_default().push(session);
+            }
+        }
+        let mut family = vec![id.clone()];
+        let mut ix = 0;
+        while ix < family.len() {
+            if let Some(mut found) = children.remove(&*family[ix]) {
+                found.sort_by(|a, b| a.info.time.created.total_cmp(&b.info.time.created));
+                // Only `id` could come up twice: every other session is listed under one parent.
+                family.extend(found.into_iter().map(|child| child.info.id.clone()).filter(|child| child != id));
+            }
+            ix += 1;
+        }
+        family
+    }
+
     /// The session at the top of the tree `id` belongs to.
     pub fn root_of(&self, id: &str) -> Option<&Session> {
         let mut current = self.sessions.get(id)?;
