@@ -18,8 +18,9 @@ The server stays the source of truth. The app never edits session data itself: i
 - Only depend on crates already in the crate's `Cargo.toml`. Ask before adding one.
 - Never block or do heavy work in `render`. Compute on `cx.background_executor()`, cache the result, repaint with `cx.notify()`.
 - An idle app draws no frames. Request an animation frame only while something visibly moves.
+- Flat colour only: no gradients, no glows, no drop shadows. Depth comes from borders, a lighter or darker flat tone, and movement.
 - Take every colour from `theme::Palette` by role. No literal colours in views.
-- Every effect (glow, particles, 3D, motion) reads its switch in `settings::Effects` and has a still version. "Reduce motion" turns all motion off.
+- Every effect (3D, voxel style, falling leaves, motion) reads its switch in `settings::Effects` and has a still version. "Reduce motion" turns all motion off.
 - Lists that can grow are virtualized.
 - Every clickable thing has a stable `id`, a hover state and, when it is an icon, a tooltip. Keyboard users can reach it.
 - Copy: short plain sentences, sentence case, no exclamation marks, no em dashes.
