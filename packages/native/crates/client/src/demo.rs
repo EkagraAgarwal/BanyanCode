@@ -43,11 +43,11 @@ const SERVER: &str = "ses_demo_server";
 const CLIENT: &str = "ses_demo_client";
 const SCOUT: &str = "ses_demo_scout";
 const REVIEWER: &str = "ses_demo_reviewer";
-const HARBOR: &str = "proj_harbor";
-const HARBOR_DIR: &str = r"C:\work\harbor";
-const MINUTE: f64 = 60_000.0;
-const HOUR: f64 = 3_600_000.0;
-const DAY: f64 = 86_400_000.0;
+pub(crate) const HARBOR: &str = "proj_harbor";
+pub(crate) const HARBOR_DIR: &str = r"C:\work\harbor";
+pub(crate) const MINUTE: f64 = 60_000.0;
+pub(crate) const HOUR: f64 = 3_600_000.0;
+pub(crate) const DAY: f64 = 86_400_000.0;
 
 const M_LEAD_1: &str = "msg_demo_lead_1";
 const M_LEAD_2: &str = "msg_demo_lead_2";
@@ -86,11 +86,11 @@ pub fn seed(now: Millis) -> Seed {
     }
 }
 
-fn id(value: &str) -> Id {
+pub(crate) fn id(value: &str) -> Id {
     Id::from(value)
 }
 
-fn model_ref(model: &str, provider: &str, variant: Option<&str>) -> ModelRef {
+pub(crate) fn model_ref(model: &str, provider: &str, variant: Option<&str>) -> ModelRef {
     ModelRef { id: model.to_owned(), provider: provider.to_owned(), variant: variant.map(str::to_owned) }
 }
 
@@ -111,11 +111,11 @@ fn model_for_agent(agent: &str) -> ModelRef {
     }
 }
 
-fn tokens(input: f64, output: f64, reasoning: f64, cache_read: f64, cache_write: f64) -> Tokens {
+pub(crate) fn tokens(input: f64, output: f64, reasoning: f64, cache_read: f64, cache_write: f64) -> Tokens {
     Tokens { input, output, reasoning, cache: CacheTokens { read: cache_read, write: cache_write } }
 }
 
-fn sess(
+pub(crate) fn sess(
     session: &str,
     parent: Option<&str>,
     project: &str,
@@ -243,7 +243,7 @@ fn running_tool(call: &str, name: &str, created: Millis, input: Value) -> ToolPa
     }
 }
 
-fn diff_patch(lines: &[&str]) -> String {
+pub(crate) fn diff_patch(lines: &[&str]) -> String {
     let mut patch = lines.join("\n");
     patch.push('\n');
     patch
@@ -936,7 +936,14 @@ fn other_seed(now: Millis) -> (Vec<SessionInfo>, Vec<(Id, Vec<Message>)>) {
     (sessions, messages)
 }
 
-fn project(project: &str, canonical: &str, name: &str, created: Millis, updated: Millis, active: Millis) -> Project {
+pub(crate) fn project(
+    project: &str,
+    canonical: &str,
+    name: &str,
+    created: Millis,
+    updated: Millis,
+    active: Millis,
+) -> Project {
     Project {
         id: project.to_owned(),
         canonical: canonical.to_owned(),
@@ -961,7 +968,7 @@ fn projects(now: Millis) -> Vec<Project> {
     ]
 }
 
-fn agents() -> Vec<AgentInfo> {
+pub(crate) fn agents() -> Vec<AgentInfo> {
     let specs: &[(&str, &str, &str, &str, ModelRef)] = &[
         ("orchestrator", "Orchestrator", "Plans the work and coordinates subagents", "primary", lead_model()),
         ("coder", "Coder", "Writes code and runs the project tools", "subagent", coder_model()),
@@ -1003,7 +1010,7 @@ fn agents() -> Vec<AgentInfo> {
         .collect()
 }
 
-fn models() -> Vec<ModelInfo> {
+pub(crate) fn models() -> Vec<ModelInfo> {
     type ModelSpec =
         (&'static str, &'static str, &'static str, &'static str, f64, f64, f64, f64, f64, f64, &'static [&'static str]);
     let specs: &[ModelSpec] = &[
@@ -1151,7 +1158,7 @@ fn models() -> Vec<ModelInfo> {
         .collect()
 }
 
-fn providers() -> Vec<ProviderInfo> {
+pub(crate) fn providers() -> Vec<ProviderInfo> {
     vec![
         ProviderInfo { id: "opencode-go".to_owned(), name: "OpenCode Go".to_owned() },
         ProviderInfo { id: "anthropic".to_owned(), name: "Anthropic".to_owned() },
@@ -1159,7 +1166,7 @@ fn providers() -> Vec<ProviderInfo> {
     ]
 }
 
-fn commands() -> Vec<CommandInfo> {
+pub(crate) fn commands() -> Vec<CommandInfo> {
     let specs: &[(&str, &str)] = &[
         ("plan", "Write a plan before changing code"),
         ("review", "Review the current change"),
@@ -1176,7 +1183,7 @@ fn commands() -> Vec<CommandInfo> {
         .collect()
 }
 
-fn limits(now: Millis) -> UsageLimits {
+pub(crate) fn limits(now: Millis) -> UsageLimits {
     UsageLimits {
         go: Some(GoLimits {
             rolling: Meter { percent: 38.0, limited: false, resets_at: now + 4.6 * HOUR },
@@ -1212,7 +1219,7 @@ fn pascal(stem: &str) -> String {
         .collect()
 }
 
-fn graph() -> (Vec<GraphFile>, Vec<GraphNode>, Vec<GraphEdge>) {
+pub(crate) fn graph() -> (Vec<GraphFile>, Vec<GraphNode>, Vec<GraphEdge>) {
     // A compact table keeps the demo graph stable without a fixture file.
     let folders: &[(&str, &[&str])] = &[
         (
@@ -1669,7 +1676,7 @@ fn diffs() -> Vec<FileDiff> {
     ]
 }
 
-struct Builder {
+pub(crate) struct Builder {
     now: Millis,
     prefix: String,
     seq: u32,
@@ -1677,11 +1684,11 @@ struct Builder {
 }
 
 impl Builder {
-    fn new(now: Millis, prefix: String) -> Self {
+    pub(crate) fn new(now: Millis, prefix: String) -> Self {
         Self { now, prefix, seq: 0, items: Vec::new() }
     }
 
-    fn push(&mut self, at: u64, kind: &str, data: Value) -> u64 {
+    pub(crate) fn push(&mut self, at: u64, kind: &str, data: Value) -> u64 {
         self.seq += 1;
         let event = Event {
             id: format!("{}_{:04}", self.prefix, self.seq),
@@ -1694,7 +1701,7 @@ impl Builder {
         at
     }
 
-    fn finish(mut self) -> Vec<Beat> {
+    pub(crate) fn finish(mut self) -> Vec<Beat> {
         self.items.sort_by_key(|(at, seq, _)| (*at, *seq));
         let mut previous = 0_u64;
         self.items
@@ -1761,7 +1768,7 @@ fn stream_part(
     at
 }
 
-fn reasoning_stream(
+pub(crate) fn reasoning_stream(
     builder: &mut Builder,
     start: u64,
     session: &str,
@@ -1772,17 +1779,24 @@ fn reasoning_stream(
     stream_part(builder, start, session, message, ordinal, text, true)
 }
 
-fn text_stream(builder: &mut Builder, start: u64, session: &str, message: &str, ordinal: usize, text: &str) -> u64 {
+pub(crate) fn text_stream(
+    builder: &mut Builder,
+    start: u64,
+    session: &str,
+    message: &str,
+    ordinal: usize,
+    text: &str,
+) -> u64 {
     stream_part(builder, start, session, message, ordinal, text, false)
 }
 
-struct ToolSpec<'a> {
-    name: &'a str,
-    input: Value,
-    output: &'a str,
-    metadata: Value,
-    duration: u64,
-    error: Option<Value>,
+pub(crate) struct ToolSpec<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) input: Value,
+    pub(crate) output: &'a str,
+    pub(crate) metadata: Value,
+    pub(crate) duration: u64,
+    pub(crate) error: Option<Value>,
 }
 
 fn ok_tool<'a>(name: &'a str, input: Value, output: &'a str, metadata: Value, duration: u64) -> ToolSpec<'a> {
@@ -1800,7 +1814,14 @@ fn bad_tool<'a>(
     ToolSpec { name, input, output, metadata, duration, error: Some(error) }
 }
 
-fn tool_run(builder: &mut Builder, start: u64, session: &str, message: &str, call: &str, spec: &ToolSpec<'_>) -> u64 {
+pub(crate) fn tool_run(
+    builder: &mut Builder,
+    start: u64,
+    session: &str,
+    message: &str,
+    call: &str,
+    spec: &ToolSpec<'_>,
+) -> u64 {
     let input_text = serde_json::to_string(&spec.input).unwrap_or_default();
     builder.push(
         start,
@@ -1846,7 +1867,14 @@ fn tool_run(builder: &mut Builder, start: u64, session: &str, message: &str, cal
     end
 }
 
-fn step_started(builder: &mut Builder, at: u64, session: &str, message: &str, agent: &str, model: &ModelRef) {
+pub(crate) fn step_started(
+    builder: &mut Builder,
+    at: u64,
+    session: &str,
+    message: &str,
+    agent: &str,
+    model: &ModelRef,
+) {
     builder.push(
         at,
         "session.step.started",
@@ -1861,22 +1889,22 @@ fn step_started(builder: &mut Builder, at: u64, session: &str, message: &str, ag
     );
 }
 
-fn step_streamed(builder: &mut Builder, at: u64, session: &str, message: &str) {
+pub(crate) fn step_streamed(builder: &mut Builder, at: u64, session: &str, message: &str) {
     builder.push(at, "session.step.streamed", json!({"sessionID": session, "assistantMessageID": message}));
 }
 
-struct StepEnd<'a> {
-    finish: &'a str,
-    cost: f64,
-    tokens: Tokens,
-    files: &'a [&'a str],
+pub(crate) struct StepEnd<'a> {
+    pub(crate) finish: &'a str,
+    pub(crate) cost: f64,
+    pub(crate) tokens: Tokens,
+    pub(crate) files: &'a [&'a str],
 }
 
 fn end_spec<'a>(finish: &'a str, cost: f64, end_tokens: Tokens, files: &'a [&'static str]) -> StepEnd<'a> {
     StepEnd { finish, cost, tokens: end_tokens, files }
 }
 
-fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end: &StepEnd<'_>) {
+pub(crate) fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end: &StepEnd<'_>) {
     builder.push(
         at,
         "session.step.ended",
@@ -1892,11 +1920,11 @@ fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end:
     );
 }
 
-fn usage(builder: &mut Builder, at: u64, session: &str, cost: f64, usage_tokens: Tokens) {
+pub(crate) fn usage(builder: &mut Builder, at: u64, session: &str, cost: f64, usage_tokens: Tokens) {
     builder.push(at, "session.usage.updated", json!({"sessionID": session, "cost": cost, "tokens": usage_tokens}));
 }
 
-fn execution(builder: &mut Builder, at: u64, session: &str, kind: &str) {
+pub(crate) fn execution(builder: &mut Builder, at: u64, session: &str, kind: &str) {
     builder.push(at, kind, json!({"sessionID": session}));
 }
 

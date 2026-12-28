@@ -7,8 +7,10 @@
 //! * [`events`]: the reconnecting server event stream.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`demo`]: a scripted session that needs no server and no model.
+//! * [`busy`]: a second script, with many sessions at once and trouble in most of them.
 
 pub mod api;
+pub mod busy;
 pub mod demo;
 pub mod discovery;
 pub mod events;
