@@ -4,3 +4,4 @@ pub mod compare;
 pub mod history;
 pub mod places;
 pub mod conflicts;
+pub mod order;
