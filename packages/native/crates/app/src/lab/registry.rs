@@ -17,3 +17,5 @@ pub const FEATURES: &[Feature] = &[super::fuel::FEATURE];
 ];
 pub const FEATURES: &[Feature] = &[super::tripwires::FEATURE];
 pub const FEATURES: &[Feature] = &[super::rollcall::FEATURE];
+    super::drift::FEATURE,
+];

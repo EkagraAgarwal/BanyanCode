@@ -16,6 +16,7 @@ mod playbooks;
 mod away;
 mod fuel;
 mod lessons;
+mod drift;
 mod registry;
 mod scores;
 mod tripwires;
