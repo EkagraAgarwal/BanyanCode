@@ -355,6 +355,22 @@ fn visible_merges_close_neighbours_and_stays_within_pixels_per_row() {
     assert_eq!(tl.visible(1.0, 0.0, 800.0), tl.visible(0.0, 1.0, 800.0));
 }
 #[test]
+fn a_mark_at_the_very_end_is_drawn() {
+    let tl = Timeline::build(
+        vec![lane_in("root", None, 0.0, Some(10_000.0))],
+        vec![
+            inp(0, MarkKind::Prompt, 0.0, Some(4_000.0), "p"),
+            inp(0, MarkKind::Finished, 10_000.0, Some(10_000.0), "done"),
+        ],
+        10_000.0,
+    );
+    let last = |x0: f32, x1: f32| tl.visible(x0, x1, 500.0).last().map(|bar| (bar.kind, bar.x0));
+    assert_eq!(last(0.0, 1.0), Some((MarkKind::Finished, 1.0)));
+    assert_eq!(last(0.9, 1.0), Some((MarkKind::Finished, 1.0)));
+    assert_eq!(last(0.0, 0.9), Some((MarkKind::Prompt, 0.0)));
+}
+
+#[test]
 fn ticks_never_overlap_and_labels_from_start() {
     // 45 s session at 450 px: 10 s steps land 100 px apart.
     let tl45 = Timeline::build(

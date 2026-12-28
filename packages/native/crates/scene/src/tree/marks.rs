@@ -47,12 +47,16 @@ fn spread(tags: &mut [Tag]) {
     const ROW: f32 = 50.0;
     tags.sort_by(|a, b| (a.side, a.anchor.y).partial_cmp(&(b.side, b.anchor.y)).unwrap_or(std::cmp::Ordering::Equal));
     for ix in 1..tags.len() {
-        let (before, after) = tags.split_at_mut(ix);
-        let (above, tag) = (&before[ix - 1], &mut after[0]);
-        let near = (above.anchor.x - tag.anchor.x).abs() < 190.0;
-        if above.side == tag.side && near && tag.anchor.y - above.anchor.y < ROW {
-            tag.anchor.y = above.anchor.y + ROW;
+        let (placed, rest) = tags.split_at_mut(ix);
+        let tag = &mut rest[0];
+        for above in placed.iter() {
+            let near = (above.anchor.x - tag.anchor.x).abs() < 190.0;
+            if above.side == tag.side && near && (tag.anchor.y - above.anchor.y).abs() < ROW {
+                tag.anchor.y = above.anchor.y + ROW;
+            }
         }
+        let slot = placed.partition_point(|above| (above.side, above.anchor.y) <= (tag.side, tag.anchor.y));
+        tags[slot..=ix].rotate_right(1);
     }
 }
 
@@ -77,9 +81,10 @@ pub struct Sapling {
 pub fn saplings(neighbours: &[Neighbour], camera: &Camera) -> (Vec<Facet>, Vec<Sapling>) {
     let view = View::new(camera);
     let mut facets = Vec::new();
-    let known = neighbours
+    let mut known: Vec<_> = neighbours
         .iter()
         .enumerate()
+        .rev()
         .map(|(ix, neighbour)| {
             let side = if ix % 2 == 0 { -1.0 } else { 1.0 };
             let rank = (ix / 2) as f32;
@@ -95,6 +100,7 @@ pub fn saplings(neighbours: &[Neighbour], camera: &Camera) -> (Vec<Facet>, Vec<S
             Sapling { id: neighbour.id.clone(), at, reach: (view.unit() * SIDE * FAR * tall * 0.6).max(16.0) }
         })
         .collect();
+    known.reverse();
     (facets, known)
 }
 

@@ -61,7 +61,7 @@ impl Follow {
         let decay = (-speed * dt).exp();
         self.velocity = (self.velocity - speed * push) * decay;
         self.value = self.target + (gap + push) * decay;
-        let tolerance = 0.0005 * self.target.abs().max(1.0);
+        let tolerance = 0.0005 * (self.target.abs() * 0.1).max(1.0);
         if (self.value - self.target).abs() < tolerance && self.velocity.abs() < tolerance * 10.0 {
             self.value = self.target;
             self.velocity = 0.0;
@@ -82,6 +82,19 @@ mod tests {
         let steps = (0..600).take_while(|_| follow.step(1.0 / 60.0, 12.0)).count();
         assert_eq!(follow.value, 100.0);
         assert!(steps < 120, "took {steps} frames");
+    }
+
+    #[test]
+    fn follower_does_not_jump_the_last_stretch() {
+        for target in [1.0, 40.0, 700.0] {
+            let mut follow = Follow::at(0.0);
+            follow.target = target;
+            let mut before = 0.0;
+            while follow.step(1.0 / 60.0, 9.0) {
+                before = follow.value;
+            }
+            assert!(target - before < target.max(40.0) * 0.0001, "jumped {} to {target}", target - before);
+        }
     }
 
     #[test]

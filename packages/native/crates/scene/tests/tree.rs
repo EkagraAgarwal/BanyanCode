@@ -48,6 +48,16 @@ fn a_new_limb_never_moves_an_old_one() {
 }
 
 #[test]
+fn every_limb_leaves_the_trunk_and_stays_in_reach_however_many_there_are() {
+    let mut tree = Tree::new(0.0);
+    tree.sync(&limbs(400), &[]);
+    for ix in 1..400 {
+        let at = tree.center_of(&format!("ses_{ix}")).unwrap();
+        assert!((0.25..4.0).contains(&at.x.abs()), "limb {ix} at {at:?}");
+    }
+}
+
+#[test]
 fn the_newest_calls_stay_when_there_are_too_many() {
     let mut tree = Tree::new(0.0);
     let keys = |tree: &Tree| (0..).map_while(|ix| tree.leaf_key(ix).map(str::to_owned)).collect::<Vec<_>>();
@@ -69,11 +79,13 @@ fn every_agent_but_the_lead_has_a_name_once_its_limb_grew() {
 
 #[test]
 fn names_on_one_side_do_not_cover_each_other() {
-    let tags = tags(11, 60.0);
-    for (ix, first) in tags.iter().enumerate() {
-        for second in &tags[ix + 1..] {
-            let close = (first.anchor.x - second.anchor.x).abs() < 190.0 && first.side == second.side;
-            assert!(!close || (first.anchor.y - second.anchor.y).abs() >= 30.0, "{first:?} covers {second:?}");
+    for count in [11, 40, 200] {
+        let tags = tags(count, 60.0);
+        for (ix, first) in tags.iter().enumerate() {
+            for second in &tags[ix + 1..] {
+                let close = (first.anchor.x - second.anchor.x).abs() < 190.0 && first.side == second.side;
+                assert!(!close || (first.anchor.y - second.anchor.y).abs() >= 49.0, "{first:?} covers {second:?}");
+            }
         }
     }
 }
@@ -93,4 +105,13 @@ fn neighbours_stay_in_view_and_can_be_clicked() {
             assert!(facets.iter().any(|facet| facet.corners.iter().all(inside)), "nothing drawn around {}", one.id);
         }
     }
+}
+
+#[test]
+fn a_nearer_neighbour_is_drawn_over_a_farther_one() {
+    let neighbour = |ix: usize| Neighbour { id: format!("other_{ix}"), size: 0.7, state: Growth::Resting };
+    let others: Vec<_> = (0..6).map(neighbour).collect();
+    let (facets, known) = saplings(&others, &camera());
+    assert!(known.iter().zip(&others).all(|(known, other)| known.id == other.id));
+    assert!(facets.windows(2).all(|pair| pair[0].tone.haze >= pair[1].tone.haze));
 }
