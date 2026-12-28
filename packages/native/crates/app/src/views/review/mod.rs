@@ -48,7 +48,7 @@ enum Source {
 
 impl Source {
     const ALL: [(Self, &'static str); 3] =
-        [(Self::Session, "This session"), (Self::Uncommitted, "Not committed"), (Self::Branch, "This branch")];
+        [(Self::Session, "Last turn"), (Self::Uncommitted, "Not committed"), (Self::Branch, "This branch")];
 }
 
 #[derive(Clone, PartialEq)]
@@ -278,7 +278,7 @@ impl Review {
         type Request = std::pin::Pin<Box<dyn Future<Output = Result<Vec<FileDiff>, String>>>>;
         let request: Request = if let Some(seed) = &state.demo {
             if self.source != Source::Session {
-                return self.fail("The demo has no git repository. Switch to This session.", cx);
+                return self.fail("The demo has no git repository. Switch to Last turn.", cx);
             }
             let diffs = seed.diffs.clone();
             Box::pin(async move { Ok(diffs) })
@@ -977,7 +977,7 @@ impl Render for Review {
                 p,
                 "Nothing changed",
                 match self.source {
-                    Source::Session => "This session has not edited any files yet.",
+                    Source::Session => "The last turn did not edit any files.",
                     Source::Uncommitted => "Everything is committed.",
                     Source::Branch => "This branch matches the default branch.",
                 }
