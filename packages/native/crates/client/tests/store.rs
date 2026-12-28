@@ -466,6 +466,53 @@ fn an_older_step_still_on_its_way_does_not_end_the_running_one() {
     assert_eq!(feed.transcript().get("msg_b").unwrap().time.completed, None);
 }
 
+#[test]
+fn a_list_read_before_an_event_does_not_undo_it() {
+    let mut feed = Feed::new();
+    let listed = feed.store.session("ses_1").unwrap().info.clone();
+    feed.session("renamed", json!({ "title": "New name" }));
+    feed.store.set_sessions(vec![listed.clone()]);
+    assert_eq!(feed.store.session("ses_1").unwrap().info.title.as_deref(), Some("New name"));
+    feed.session("deleted", json!({}));
+    feed.store.set_sessions(vec![listed]);
+    assert!(feed.store.session("ses_1").is_none());
+}
+
+#[test]
+fn a_run_that_ended_while_the_running_list_was_on_its_way_stays_ended() {
+    let mut feed = Feed::new();
+    feed.store.keep_transcripts(&["ses_1".into()]);
+    feed.session("execution.started", json!({}));
+    feed.session("execution.succeeded", json!({}));
+    feed.store.set_active(&["ses_1".into()]);
+    assert_eq!(feed.run(), RunState::Idle);
+}
+
+#[test]
+fn a_subagent_listed_after_the_running_ones_shows_as_running() {
+    let mut feed = Feed::new();
+    feed.store.set_active(&["ses_2".into()]);
+    let child = json!({ "id": "ses_2", "parentID": "ses_1", "projectID": "prj" });
+    feed.store.set_sessions(vec![serde_json::from_value(child).unwrap()]);
+    assert!(feed.store.session("ses_2").unwrap().run.is_live());
+}
+
+#[test]
+fn a_question_asked_while_the_list_was_on_its_way_stays() {
+    let mut feed = Feed::new();
+    let ask = |id: &str| json!({ "id": id, "sessionID": "ses_1", "action": "shell" });
+    feed.send("permission.asked", ask("per_1"));
+    feed.send("permission.asked", ask("per_2"));
+    feed.send("permission.replied", json!({ "sessionID": "ses_1", "requestID": "per_1", "reply": "once" }));
+    let form = json!({ "id": "frm_1", "sessionID": "ses_1", "title": "Which", "fields": [] });
+    feed.send("form.created", json!({ "form": form }));
+    feed.store.set_permissions("/repo", vec![serde_json::from_value(ask("per_1")).unwrap()]);
+    feed.store.set_forms("/repo", Vec::new());
+    let ids: Vec<_> = feed.store.permissions.iter().map(|ask| ask.id.as_str()).collect();
+    assert_eq!(ids, ["per_2"]);
+    assert_eq!(feed.store.forms.len(), 1);
+}
+
 /// One session's events in the order a server sends them. `ties` puts several in each millisecond.
 fn log(ties: bool) -> Vec<Event> {
     let model = json!({ "id": "m", "providerID": "p" });

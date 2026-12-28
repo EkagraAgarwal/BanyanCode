@@ -149,6 +149,12 @@ pub struct Store {
     pub limits: Option<UsageLimits>,
     /// Late transcript events with the inbox item each one delivered, for loads that were asked for before them.
     recent: FxHashMap<Id, VecDeque<(Event, Option<InboxItem>)>>,
+    /// Sessions that run now, listed or not.
+    running: FxHashSet<Id>,
+    /// Permissions, forms and sessions whose state events told since the last connection. A list
+    /// asked for before those events is out of date.
+    heard: FxHashSet<Id>,
+    deleted: FxHashSet<Id>,
 }
 
 /// Longer than a request may take, so a slow load still finds every event it missed.
@@ -220,10 +226,15 @@ impl Store {
 
     pub fn put_session(&mut self, info: SessionInfo) -> Change {
         let id = info.id.clone();
+        if self.deleted.contains(&id) {
+            return Change::Sessions;
+        }
         match self.sessions.get_mut(&id) {
+            // A list can answer after the events that changed what it holds.
+            Some(session) if !session.info.project.is_empty() && is_newer(&session.info.time, &info.time) => {}
             Some(session) => session.info = info,
             None => {
-                let run = resting(info.outcome);
+                let run = if self.running.contains(&id) { RunState::Thinking } else { resting(info.outcome) };
                 self.sessions.insert(id.clone(), Session { last_activity: info.time.updated, info, run });
                 return Change::Sessions;
             }
@@ -233,8 +244,11 @@ impl Store {
 
     /// Marks exactly the listed sessions as running, after a (re)connect.
     pub fn set_active(&mut self, active: &[String]) {
+        let heard = &self.heard;
+        self.running.retain(|id| heard.contains(id));
+        self.running.extend(active.iter().map(|id| Id::from(id.as_str())).filter(|id| !heard.contains(id)));
         for session in self.sessions.values_mut() {
-            let running = active.iter().any(|id| **id == *session.info.id);
+            let running = self.running.contains(&session.info.id);
             if running && !session.run.is_live() {
                 session.run = RunState::Thinking;
             }
@@ -244,16 +258,24 @@ impl Store {
         }
     }
 
-    pub fn set_permissions(&mut self, dir: &str, listed: Vec<PermissionRequest>) {
+    pub fn set_permissions(&mut self, dir: &str, mut listed: Vec<PermissionRequest>) {
         let mut known = std::mem::take(&mut self.permissions);
-        known.retain(|ask| self.elsewhere(&ask.session, dir) && listed.iter().all(|other| other.id != ask.id));
+        listed.retain(|ask| !self.heard.contains(ask.id.as_str()));
+        known.retain(|ask| {
+            (self.heard.contains(ask.id.as_str()) || self.elsewhere(&ask.session, dir))
+                && listed.iter().all(|other| other.id != ask.id)
+        });
         known.extend(listed);
         self.permissions = known;
     }
 
-    pub fn set_forms(&mut self, dir: &str, listed: Vec<FormInfo>) {
+    pub fn set_forms(&mut self, dir: &str, mut listed: Vec<FormInfo>) {
         let mut known = std::mem::take(&mut self.forms);
-        known.retain(|form| self.elsewhere(&form.session, dir) && listed.iter().all(|other| other.id != form.id));
+        listed.retain(|form| !self.heard.contains(form.id.as_str()));
+        known.retain(|form| {
+            (self.heard.contains(form.id.as_str()) || self.elsewhere(&form.session, dir))
+                && listed.iter().all(|other| other.id != form.id)
+        });
         known.extend(listed);
         self.forms = known;
     }
@@ -283,6 +305,7 @@ impl Store {
     /// longer the last word: events were missed.
     pub fn keep_transcripts(&mut self, keep: &[Id]) {
         self.recent.clear();
+        self.heard.clear();
         self.transcripts.retain(|id, _| keep.contains(id));
     }
 
@@ -334,12 +357,14 @@ impl Store {
                     return vec![Change::Permissions];
                 };
                 self.permissions.retain(|known| known.id != request.id);
+                self.heard.insert(request.id.as_str().into());
                 self.permissions.push(request);
                 vec![Change::Permissions]
             }
             "permission.replied" => {
                 let id = event.str("requestID").or_else(|| event.str("id")).unwrap_or_default().to_owned();
                 self.permissions.retain(|known| known.id != id);
+                self.heard.insert(id.into());
                 vec![Change::Permissions]
             }
             "form.created" => {
@@ -347,12 +372,14 @@ impl Store {
                     return vec![Change::Forms];
                 };
                 self.forms.retain(|known| known.id != form.id);
+                self.heard.insert(form.id.as_str().into());
                 self.forms.push(form);
                 vec![Change::Forms]
             }
             "form.replied" | "form.cancelled" => {
                 let id = event.str("id").unwrap_or_default().to_owned();
                 self.forms.retain(|known| known.id != id);
+                self.heard.insert(id.into());
                 vec![Change::Forms]
             }
             kind if kind.starts_with("filesystem.") || kind.starts_with("vcs.") || kind.starts_with("worktree.") => {
@@ -406,6 +433,8 @@ impl Store {
                 self.transcripts.remove(&id);
                 self.inbox.remove(&id);
                 self.recent.remove(&id);
+                self.running.remove(&id);
+                self.deleted.insert(id.clone());
                 vec![Change::Sessions]
             }
             "archived" | "unarchived" => {
@@ -497,6 +526,8 @@ impl Store {
                 vec![Change::Inbox(id.clone()), transcript()]
             }
             "execution.started" => {
+                self.running.insert(id.clone());
+                self.heard.insert(id.clone());
                 self.update(&id, |known| {
                     known.run = RunState::Thinking;
                     known.info.outcome = None;
@@ -512,6 +543,8 @@ impl Store {
                 };
                 // The next start resumes a session that a shutdown cut off, so the server records no end.
                 let shutdown = event.str("reason") == Some("shutdown");
+                self.running.remove(&id);
+                self.heard.insert(id.clone());
                 self.update(&id, |known| {
                     known.run = run;
                     if !shutdown {
@@ -804,6 +837,14 @@ impl Store {
         let ix = items.iter().position(|item| *item.id == *inbox)?;
         Some(items.remove(ix))
     }
+}
+
+/// Whether `known` holds an event that `listed` was read before.
+fn is_newer(known: &SessionTime, listed: &SessionTime) -> bool {
+    known.updated > listed.updated
+        || known.busy > listed.busy
+        || known.idle > listed.idle
+        || known.viewed > listed.viewed
 }
 
 /// The last moment the server's copy of a message mentions.
