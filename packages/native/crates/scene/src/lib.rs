@@ -7,6 +7,7 @@
 pub mod anim;
 pub mod camera;
 pub mod graph;
+pub mod icon;
 pub mod math;
 pub mod timeline;
 pub mod tree;

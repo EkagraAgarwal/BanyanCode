@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::polish::icons;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -260,8 +261,8 @@ impl Shell {
                 .text_color(if active { p.text } else { p.muted })
                 .when(active, |tab| tab.bg(p.bg))
                 .hover(|tab| tab.text_color(p.text))
-                .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
+                .map(|tab| icons::tab(tab, stage, label, active, cx))
         });
         let view = match current {
             Stage::Grove => panel(&self.grove).into_any_element(),
@@ -275,7 +276,7 @@ impl Shell {
             .min_w_0()
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
             .child(
-                h_flex().h(px(48.)).px_3().flex_none().child(
+                h_flex().h(px(48.)).px_3().flex_none().children(icons::tab_room(cx)).child(
                     h_flex()
                         .p(px(3.))
                         .gap(px(2.))
