@@ -46,6 +46,8 @@ const YAW: f32 = 0.62;
 const PITCH: f32 = 0.78;
 const TILT: (f32, f32) = (0.35, 1.45);
 const ZOOM: (f32, f32) = (0.5, 2000.0);
+/// Room for an agent's coloured dot and the space around it, beside its name.
+const DOT: f32 = 24.0;
 /// Side of a block, for a file of radius 1.
 const SIDE: f32 = 1.16;
 
@@ -71,6 +73,8 @@ pub struct CodeMap {
     /// The project folder whose files the map shows; they are named from here.
     root: String,
     fitted: bool,
+    /// The view the whole map was last fitted to, until the user moves the camera.
+    fitted_to: Option<V2>,
     was_map: bool,
     /// The transcripts changed since the last frame.
     stale: bool,
@@ -223,6 +227,7 @@ impl CodeMap {
             outdated: false,
             root: String::new(),
             fitted: false,
+            fitted_to: None,
             was_map: false,
             stale: true,
             detail: Detail::default(),
@@ -374,11 +379,12 @@ impl CodeMap {
             turn_to(&mut self.camera, YAW, PITCH);
         }
         let first = self.graph.is_some() && !self.fitted && size.width > px(10.0);
-        if first {
+        let resized = self.fitted && self.fitted_to.is_some_and(|size| size != self.camera.viewport);
+        if first || resized {
             self.fit_all();
             self.fitted = true;
         }
-        let dt = if first || !effects.motion { 10.0 } else { dt };
+        let dt = if first || resized || !effects.motion { 10.0 } else { dt };
         let mut moving = self.camera.step(dt);
         let keep = (-dt * 5.0).exp();
         for agent in &mut self.agents {
@@ -428,6 +434,7 @@ impl CodeMap {
             v3(node.at.x, height, node.at.y)
         });
         self.camera.fit(corners.chain(roofs), 36.0);
+        self.fitted_to = Some(self.camera.viewport);
     }
 
     /// Asks the graph what to draw, only when the camera moved.
@@ -553,9 +560,14 @@ impl CodeMap {
             let at = v2(agent.at.x, agent.at.z);
             city.tower(at, size, agent.at.y + size * 2.0, &[agent_color(p, agent.slot)]);
             let mut label = city.at(at, agent.at.y + size * 5.0) - v2(0.0, 12.0);
+            let view = self.camera.viewport;
+            if label.x > 0.0 && label.x < view.x {
+                let side = (width(&agent.name) + DOT) * 0.5 + 4.0;
+                label.x = label.x.min(view.x - side).max(side);
+            }
             let covers = |label: V2, other: &Label| {
                 (other.at.y - label.y).abs() < 17.0
-                    && (other.at.x - label.x).abs() < (width(&other.text) + width(&agent.name)) * 0.5 + 24.0
+                    && (other.at.x - label.x).abs() < (width(&other.text) + width(&agent.name)) * 0.5 + DOT
             };
             while labels.iter().any(|other| covers(label, other)) {
                 label.y -= 17.0;
@@ -723,6 +735,7 @@ impl CodeMap {
     fn fly_to_hit(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.hits.get(self.hit_ix).copied() else { return };
         self.select(Some(ix), cx);
+        self.fitted_to = None;
         let Some(node) = self.graph.as_ref().map(|graph| &graph.nodes[ix as usize]) else { return };
         self.camera.look_at(v3(node.at.x, 0.0, node.at.y));
         self.camera.zoom.target =
@@ -755,7 +768,7 @@ impl CodeMap {
             } else {
                 self.camera.pan(by)
             }
-            self.hover = None;
+            (self.hover, self.fitted_to) = (None, None);
             return cx.notify();
         }
         let hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
@@ -890,7 +903,7 @@ impl CodeMap {
 
     fn names(&self, p: Palette) -> impl Iterator<Item = impl IntoElement + use<>> {
         self.labels.iter().map(move |label| {
-            let wide = width(&label.text) + 24.0;
+            let wide = width(&label.text) + DOT;
             let place = div().absolute().left(px(label.at.x - wide * 0.5)).top(px(label.at.y - 9.0)).w(px(wide));
             let row = h_flex().justify_center().gap_1().text_xs().whitespace_nowrap().text_color(p.muted);
             let row = match label.kind {
@@ -901,7 +914,7 @@ impl CodeMap {
                     .text_color(p.text)
                     .child(div().size(px(7.)).flex_none().rounded(px(2.)).bg(agent_color(p, slot))),
             };
-            place.child(row.child(label.text.clone()))
+            place.child(row.child(div().min_w_0().truncate().child(label.text.clone())))
         })
     }
 
@@ -1228,6 +1241,7 @@ impl Render for CodeMap {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let by = f32::from(event.delta.pixel_delta(px(20.)).y);
                 this.camera.zoom_at(this.local(event.position), (by * 0.004).exp(), ZOOM);
+                this.fitted_to = None;
                 cx.notify();
             }))
             .child(scene)
@@ -1524,9 +1538,9 @@ fn step_color(p: &Palette, steps: u8) -> Hsla {
     }
 }
 
-/// About how wide a name is on screen, in pixels.
+/// About how wide a name is on screen, in pixels. A longer one is cut short.
 fn width(text: &str) -> f32 {
-    text.chars().count() as f32 * 6.6
+    (text.chars().count() as f32 * 6.6).min(200.0)
 }
 
 #[cfg(test)]
