@@ -19,7 +19,7 @@ use gpui_kit::{
     SharedString, Subscription, Window, canvas, div, px,
 };
 
-use crate::paint::Shapes;
+use crate::paint::{Shapes, turn_to};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
@@ -217,8 +217,7 @@ impl Grove {
         let size = self.bounds.get().size;
         self.camera.viewport = v2(f32::from(size.width).max(1.0), f32::from(size.height).max(1.0));
         if !effects.three_d {
-            self.camera.yaw.target = 0.0;
-            self.camera.pitch.target = 0.0;
+            turn_to(&mut self.camera, 0.0, 0.0);
         }
         self.voxels.sync(&self.tree);
         if !self.free {
@@ -325,8 +324,7 @@ impl Grove {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.free = false;
-        self.camera.yaw.target = 0.0;
-        self.camera.pitch.target = 0.0;
+        turn_to(&mut self.camera, 0.0, 0.0);
         cx.notify();
     }
 

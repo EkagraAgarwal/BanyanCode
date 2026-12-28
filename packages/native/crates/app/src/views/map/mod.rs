@@ -30,7 +30,7 @@ use gpui_kit::{
 };
 
 use self::city::{City, Shape};
-use crate::paint::{Shapes, mix};
+use crate::paint::{Shapes, mix, turn_to};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, Stage};
 use crate::theme::Palette;
@@ -371,8 +371,7 @@ impl CodeMap {
         let size = self.bounds.get().size;
         self.camera.viewport = v2(f32::from(size.width).max(1.0), f32::from(size.height).max(1.0));
         if !effects.three_d {
-            self.camera.yaw.target = YAW;
-            self.camera.pitch.target = PITCH;
+            turn_to(&mut self.camera, YAW, PITCH);
         }
         let first = self.graph.is_some() && !self.fitted && size.width > px(10.0);
         if first {

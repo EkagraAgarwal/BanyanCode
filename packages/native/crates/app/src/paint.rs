@@ -1,5 +1,8 @@
 //! Turns scene geometry into flat-coloured shapes on a canvas.
 
+use std::f32::consts::TAU;
+
+use banyan_scene::Camera;
 use banyan_scene::math::V2;
 use banyan_scene::tree::{Facet, Role, Tone};
 use gpui_kit::{FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Rgba, Window, point, px};
@@ -33,6 +36,14 @@ impl Palette {
         };
         Rgba { r: part(color.r, fog.r), g: part(color.g, fog.g), b: part(color.b, fog.b), a: 1.0 }.into()
     }
+}
+
+/// Eases a camera to an angle the short way round, however often it has been turned.
+pub fn turn_to(camera: &mut Camera, yaw: f32, pitch: f32) {
+    let whole = ((camera.yaw.value - yaw) / TAU).round() * TAU;
+    camera.yaw.value -= whole;
+    camera.yaw.target = yaw;
+    camera.pitch.target = pitch;
 }
 
 /// `share` of the second colour in the first.
@@ -112,5 +123,22 @@ impl Shapes {
                 window.paint_path(path, color);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use banyan_scene::math::v3;
+
+    use super::*;
+
+    #[test]
+    fn a_camera_turned_many_times_goes_home_the_short_way() {
+        let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 40.0);
+        camera.yaw.snap(TAU * 5.0 + 0.4);
+        let before = camera.project(v3(1.0, 0.0, 2.0));
+        turn_to(&mut camera, 0.0, 0.0);
+        assert!(camera.project(v3(1.0, 0.0, 2.0)).distance(before) < 0.01);
+        assert!((camera.yaw.value - camera.yaw.target).abs() < 0.5);
     }
 }
