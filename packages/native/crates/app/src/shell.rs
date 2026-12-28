@@ -243,8 +243,8 @@ impl Shell {
         )
     }
 
-    fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.state.read(cx).stage;
+    fn stage(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = own::split::main_stage(self.state.read(cx).stage, cx);
         let tabs = Stage::ALL.map(|(stage, label)| {
             let active = stage == current;
             div()
@@ -265,30 +265,29 @@ impl Shell {
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
-        let view = match current {
+        let view = |stage| match stage {
             Stage::Grove => panel(&self.grove).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
             Stage::Review => panel(&self.review).into_any_element(),
             Stage::Terminal => panel(&self.terminal).into_any_element(),
         };
+        let row = h_flex().h(px(48.)).px_3().flex_none().child(
+            h_flex()
+                .p(px(3.))
+                .gap(px(2.))
+                .rounded(px(10.))
+                .bg(Palette::sheer(p.lifted, cx))
+                .border_1()
+                .border_color(p.line_strong)
+                .children(tabs),
+        );
+        let body = own::split::around(&self.state, current, row.into_any_element(), view, window, cx);
         v_flex()
             .size_full()
             .min_w_0()
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
-            .child(
-                h_flex().h(px(48.)).px_3().flex_none().child(
-                    h_flex()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .rounded(px(10.))
-                        .bg(Palette::sheer(p.lifted, cx))
-                        .border_1()
-                        .border_color(p.line_strong)
-                        .children(tabs),
-                ),
-            )
-            .child(div().flex_1().min_h_0().child(view))
+            .child(div().flex_1().min_h_0().child(body))
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
                     div()
@@ -313,7 +312,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
-        let stage = self.stage(p, cx).into_any_element();
+        let stage = self.stage(p, window, cx).into_any_element();
         let (footers, overlays) = (own::footers(&self.state, window, cx), own::overlays(&self.state, window, cx));
         v_flex()
             .id("shell")

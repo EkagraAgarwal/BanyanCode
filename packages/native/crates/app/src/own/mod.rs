@@ -2,6 +2,7 @@
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
 pub mod hub;
+pub mod split;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -56,6 +57,7 @@ pub const FEATURES: &[Feature] = &[
     // Shortcut hints
     // Layouts
     // Split view
+    split::FEATURE,
     // Focus mode
     // Status bar
     // Top bar
