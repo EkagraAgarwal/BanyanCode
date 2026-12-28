@@ -761,3 +761,16 @@ fn a_path_written_from_here_is_not_mistaken_for_a_deeper_one() {
     assert_eq!(graph.index_of("SRC/a.rs"), Some(1));
     assert_eq!(graph.index_of("/repo/x/src/a.rs"), Some(0));
 }
+
+#[test]
+fn a_short_list_of_hits_is_the_start_of_the_long_one() {
+    let mut rng = Rng::new(8);
+    let (files, edges) = random_repo(&mut rng, 600);
+    let graph = Graph::layout(files, edges, 2);
+    for query in ["f", "f1", "src", "ui9", "CORE", "zz", "é"] {
+        let all = graph.search(query, usize::MAX);
+        for limit in [1, 2, 50, all.len(), all.len() + 1] {
+            assert_eq!(graph.search(query, limit), all[..limit.min(all.len())], "{query} {limit}");
+        }
+    }
+}

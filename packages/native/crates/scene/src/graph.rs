@@ -1555,8 +1555,12 @@ impl Graph {
                 matches.push(((tier, span, start, lower.len(), u32::MAX - degree, ix as u32), ix as u32));
             }
         }
-        matches.sort_by_key(|entry| entry.0);
-        matches.truncate(limit);
+        // Only the best are shown, so the rest need no order.
+        if matches.len() > limit {
+            matches.select_nth_unstable(limit);
+            matches.truncate(limit);
+        }
+        matches.sort_unstable();
         matches.into_iter().map(|entry| entry.1).collect()
     }
 
@@ -1729,6 +1733,20 @@ impl Graph {
 
 /// Greedy subsequence match: returns (first matched char index, span).
 fn subsequence(pattern: &[char], text: &str) -> Option<(usize, usize)> {
+    // Most paths are plain ASCII, where a byte is a character and nothing has to be decoded.
+    if text.is_ascii() {
+        let (mut next, mut first) = (0usize, None);
+        for wanted in pattern {
+            let wanted = u8::try_from(*wanted).ok()?;
+            next += text.as_bytes()[next..].iter().position(|byte| *byte == wanted)? + 1;
+            first = first.or(Some(next - 1));
+        }
+        return first.map(|first| (first, next - 1 - first));
+    }
+    subsequence_of_chars(pattern, text)
+}
+
+fn subsequence_of_chars(pattern: &[char], text: &str) -> Option<(usize, usize)> {
     let mut need = 0usize;
     let mut first = 0usize;
     let mut last = 0usize;
@@ -1796,6 +1814,24 @@ fn place_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_text_matches_like_any_other_text() {
+        let mut rng = Rng::new(2);
+        let letters: Vec<char> = "ab/.é ".chars().collect();
+        let mut found = 0;
+        for _ in 0..20_000 {
+            let mut word = |most: u64, letters: &[char]| -> String {
+                (0..rng.next_u64() % most).map(|_| letters[rng.next_u64() as usize % letters.len()]).collect()
+            };
+            let (text, pattern) = (word(12, &letters[..4]), word(4, &letters));
+            let pattern: Vec<char> = format!("{pattern}a").chars().collect();
+            let known = subsequence(&pattern, &text);
+            assert_eq!(known, subsequence_of_chars(&pattern, &text), "{pattern:?} in {text}");
+            found += usize::from(known.is_some());
+        }
+        assert!(found > 1000);
+    }
 
     /// One sweep of the separation as it reads on paper: every disc in every cell and layer it touches.
     fn plain_sweep(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f32) {
