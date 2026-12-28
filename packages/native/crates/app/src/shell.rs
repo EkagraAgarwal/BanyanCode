@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::polish;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -241,7 +242,7 @@ impl Shell {
         )
     }
 
-    fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn stage(&self, p: Palette, timeline: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
         let tabs = Stage::ALL.map(|(stage, label)| {
             let active = stage == current;
@@ -290,7 +291,7 @@ impl Shell {
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
                     div()
-                        .h(px(116.))
+                        .h(px(timeline))
                         .flex_none()
                         .border_t_1()
                         .border_color(p.line)
@@ -308,10 +309,16 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
-        let stage = self.stage(p, cx).into_any_element();
+        let room = polish::room(window, cx);
+        let stage = self.stage(p, room.timeline, cx).into_any_element();
+        let chat = div()
+            .size_full()
+            .when(!settings.window.see_chat, |chat| chat.bg(p.bg))
+            .child(panel(&self.chat))
+            .into_any_element();
         v_flex()
             .id("shell")
             .track_focus(&self.focus)
@@ -344,10 +351,12 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .relative()
+                    .on_drag_move(polish::drag_edge)
                     .when(settings.show_sessions, |row| {
                         row.child(
                             div()
-                                .w(px(250.))
+                                .w(px(room.sessions))
                                 .flex_none()
                                 .border_r_1()
                                 .border_color(p.line)
@@ -357,20 +366,26 @@ impl Render for Shell {
                     })
                     // Without a zero minimum the split keeps its own width and runs off a small window.
                     .child(div().flex_1().min_w_0().child(if settings.show_chat {
-                        h_resizable("main")
-                            .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
-                            .child(
-                                resizable_panel().size(px(settings.chat_width)).size_range(px(320.)..px(900.)).child(
-                                    div()
-                                        .size_full()
-                                        .when(!settings.window.see_chat, |chat| chat.bg(p.bg))
-                                        .child(panel(&self.chat)),
-                                ),
-                            )
-                            .into_any_element()
+                        polish::split(stage, chat, room, p, cx).unwrap_or_else(|[stage, chat]| {
+                            h_resizable("main")
+                                .on_resize(|split, _, cx| {
+                                    if let Some(width) = split.read(cx).sizes().get(1).copied() {
+                                        Settings::change(cx, |s| s.chat_width = f32::from(width).round());
+                                    }
+                                })
+                                .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
+                                .child(
+                                    resizable_panel()
+                                        .size(px(settings.chat_width))
+                                        .size_range(px(320.)..px(900.))
+                                        .child(chat),
+                                )
+                                .into_any_element()
+                        })
                     } else {
                         stage
-                    })),
+                    }))
+                    .children(polish::edge_handles(room, p, cx)),
             )
     }
 }

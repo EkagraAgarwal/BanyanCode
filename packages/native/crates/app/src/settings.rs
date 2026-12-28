@@ -145,6 +145,8 @@ pub struct Settings {
     pub show_chat: bool,
     pub show_timeline: bool,
     pub chat_width: f32,
+    pub sessions_width: f32,
+    pub timeline_height: f32,
     /// Reasoning is folded unless the user wants to read along.
     pub expand_reasoning: bool,
     /// Tell me through the system when an agent finishes or needs me and the window is not in front.
@@ -179,6 +181,8 @@ impl Default for Settings {
             show_chat: true,
             show_timeline: true,
             chat_width: 440.0,
+            sessions_width: 250.0,
+            timeline_height: 116.0,
             expand_reasoning: false,
             notifications: true,
             recent: Vec::new(),

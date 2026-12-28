@@ -9,6 +9,8 @@ mod panels;
 mod screens;
 mod states;
 
+pub use panels::*;
+
 use gpui_kit::component::switch::Switch as Toggle;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
