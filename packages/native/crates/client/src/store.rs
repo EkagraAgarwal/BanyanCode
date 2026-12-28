@@ -81,6 +81,8 @@ pub struct Transcript {
     /// Cursor for older messages, when the server has more.
     pub older: Option<String>,
     pub loaded: bool,
+    /// Delivered messages whose text only the server knows.
+    missing: Vec<Id>,
     /// Every event before this moment is in the loaded copy.
     seen: Millis,
 }
@@ -508,7 +510,15 @@ impl Store {
             }
             "inbox.delivered" => {
                 let Some(item) = self.take_inbox(&id, event) else {
-                    return vec![Change::Inbox(id.clone()), transcript()];
+                    // Queued before this app connected, so only the server knows what it says: load again.
+                    let inbox = event.str("inboxID").unwrap_or_default();
+                    if let Some(known) = self.transcripts.get_mut(&id)
+                        && known.get(inbox).is_none()
+                    {
+                        known.missing.push(inbox.into());
+                        known.loaded = false;
+                    }
+                    return vec![Change::Inbox(id.clone()), transcript(), Change::Sessions];
                 };
                 let text = item.text().to_owned();
                 let body = match item.kind.as_str() {

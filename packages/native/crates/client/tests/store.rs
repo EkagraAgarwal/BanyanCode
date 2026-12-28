@@ -432,6 +432,17 @@ fn user(id: &str, created: f64) -> Message {
 }
 
 #[test]
+fn a_message_queued_before_the_app_connected_is_fetched_when_delivered() {
+    let mut feed = Feed::new();
+    let changes = feed.session("inbox.delivered", json!({ "inboxID": "msg_1" }));
+    assert!(!feed.transcript().loaded);
+    assert!(changes.contains(&Change::Sessions));
+    feed.store.set_messages(&"ses_1".into(), vec![user("msg_1", 1.0)], None);
+    assert!(feed.transcript().loaded);
+    assert_eq!(feed.ids(), ["msg_1"]);
+}
+
+#[test]
 fn a_step_that_ran_while_its_session_loaded_is_whole() {
     let mut feed = Feed::new();
     feed.store.keep_transcripts(&[]);
