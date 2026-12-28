@@ -295,6 +295,27 @@ fn an_interrupted_retry_is_cleared() {
 }
 
 #[test]
+fn a_start_the_fetched_transcript_already_shows_adds_no_part() {
+    let mut feed = Feed::new();
+    let page = json!([{ "id": "msg_a", "type": "assistant", "content": [
+        { "type": "reasoning", "text": "", "time": { "created": 2 } },
+        { "type": "text", "text": "" },
+        { "type": "tool", "id": "call_1", "name": "read", "time": { "created": 4 }, "state": { "status": "streaming" } },
+    ] }]);
+    feed.store.set_messages(&"ses_1".into(), serde_json::from_value(page).unwrap(), None);
+    feed.step("reasoning.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    assert_eq!(feed.content("msg_a").len(), 3);
+
+    feed.step("text.started", "msg_a", json!({ "ordinal": 1 }));
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 1, "delta": "next" }));
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    assert_eq!(feed.content("msg_a")[3], Part::Text { text: "next".into() });
+    assert_eq!(feed.content("msg_a").len(), 5);
+}
+
+#[test]
 fn compaction_takes_its_input_id() {
     let mut feed = Feed::new();
     feed.session("compaction.started", json!({ "reason": "manual", "inputID": "msg_c" }));

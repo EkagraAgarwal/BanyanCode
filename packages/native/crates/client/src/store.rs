@@ -783,7 +783,11 @@ fn resting(outcome: Option<Outcome>) -> RunState {
 
 fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Event) {
     let tool = event.str("id").unwrap_or_default();
+    // A transcript fetched after the server published this start already holds its part.
+    let started =
+        kind.ends_with(".started") && transcript.assistant(message).is_some_and(|known| holds(known, kind, event));
     match kind {
+        _ if started => {}
         "text.started" => push_part(transcript, message, Part::Text { text: String::new() }),
         "reasoning.started" => push_part(
             transcript,
@@ -797,16 +801,7 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             let reasoning = kind.starts_with("reasoning");
             let ordinal = event.f64("ordinal").unwrap_or_default() as usize;
             let Some(assistant) = transcript.assistant(message) else { return };
-            let Some(part) = assistant
-                .content
-                .iter_mut()
-                .filter(|part| match part {
-                    Part::Text { .. } => !reasoning,
-                    Part::Reasoning { .. } => reasoning,
-                    _ => false,
-                })
-                .nth(ordinal)
-            else {
+            let Some(part) = assistant.content.iter_mut().filter(|part| writes(part, reasoning)).nth(ordinal) else {
                 return;
             };
             match part {
@@ -906,6 +901,27 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
         }
         _ => {}
     }
+}
+
+fn writes(part: &Part, reasoning: bool) -> bool {
+    match part {
+        Part::Text { .. } => !reasoning,
+        Part::Reasoning { .. } => reasoning,
+        _ => false,
+    }
+}
+
+/// Whether the part this event starts is there already.
+fn holds(assistant: &Assistant, kind: &str, event: &Event) -> bool {
+    if kind == "tool.input.started" {
+        // Some models repeat a call id in a later attempt, so the time has to match as well.
+        return assistant.content.iter().any(|part| match part {
+            Part::Tool(tool) => event.str("id") == Some(&tool.id) && tool.time.created == event.created,
+            _ => false,
+        });
+    }
+    let parts = assistant.content.iter().filter(|part| writes(part, kind == "reasoning.started")).count();
+    event.f64("ordinal").is_some_and(|ordinal| (ordinal as usize) < parts)
 }
 
 fn push_part(transcript: &mut Transcript, message: &str, part: Part) {
