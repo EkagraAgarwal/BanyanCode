@@ -1,6 +1,8 @@
 //! Optional ways to make the app your own. Each one is a [`Feature`] with a switch under
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
+mod editor_formats;
+pub mod editor_themes;
 pub mod gallery;
 mod gallery_data;
 pub mod hub;
@@ -60,6 +62,7 @@ pub const FEATURES: &[Feature] = &[
     gallery::FEATURE,
     // Schemes by time of day
     // Editor themes
+    editor_themes::FEATURE,
     // Shortcuts
     // Shortcut hints
     // Layouts
