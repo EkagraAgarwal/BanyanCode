@@ -546,7 +546,6 @@ impl Store {
                 self.heard.insert(id.clone());
                 self.update(&id, |known| {
                     known.run = RunState::Thinking;
-                    known.info.outcome = None;
                     known.info.time.busy = Some(event.created);
                 });
                 vec![session()]

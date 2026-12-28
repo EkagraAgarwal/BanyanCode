@@ -475,6 +475,15 @@ fn a_tool_result_after_the_tool_settled_is_ignored() {
 }
 
 #[test]
+fn a_shutdown_after_a_start_keeps_the_last_outcome() {
+    let mut feed = Feed::new();
+    feed.session("execution.failed", json!({ "error": provider_error() }));
+    feed.session("execution.started", json!({}));
+    feed.session("execution.interrupted", json!({ "reason": "shutdown" }));
+    assert_eq!(feed.store.session("ses_1").unwrap().info.outcome, Some(Outcome::Failed));
+}
+
+#[test]
 fn committing_a_revert_drops_what_was_queued_after_its_boundary() {
     let mut feed = Feed::new();
     feed.enqueue("msg_1", "one", "steer");
