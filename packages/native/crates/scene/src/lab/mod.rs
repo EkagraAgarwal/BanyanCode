@@ -1,0 +1,1 @@
+//! Geometry for the lab views. Same rules as the rest of the crate: plain data, no clocks.

@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::lab::Lab;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -31,6 +32,7 @@ actions!(
         ShowFleet,
         ShowReview,
         ShowTerminal,
+        ShowLab,
         StopAgent,
         GoLive
     ]
@@ -57,6 +59,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("3"), ShowFleet, None),
         KeyBinding::new(main_key!("4"), ShowReview, None),
         KeyBinding::new(main_key!("5"), ShowTerminal, None),
+        KeyBinding::new(main_key!("6"), ShowLab, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
     ]);
@@ -73,6 +76,8 @@ pub struct Shell {
     terminal: Entity<terminal::Terminal>,
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
+    lab: Entity<Lab>,
+    lab_open: bool,
     alerts: Alerts,
     _subscriptions: Vec<Subscription>,
 }
@@ -82,6 +87,7 @@ impl Shell {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
+                Signal::Stage => shell.lab_open = false,
                 Signal::Notice(text) => window.push_notification(Notification::warning(text.clone()), cx),
                 Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms) => {
                     shell.alert(window, cx);
@@ -109,6 +115,8 @@ impl Shell {
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
+            lab: cx.new(|cx| Lab::new(state.clone(), window, cx)),
+            lab_open: false,
             state,
             alerts: Alerts::default(),
             _subscriptions: subscriptions,
@@ -135,6 +143,11 @@ impl Shell {
 
     fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| state.show(stage, cx));
+    }
+
+    fn show_lab(&mut self, cx: &mut Context<Self>) {
+        self.lab_open = true;
+        cx.notify();
     }
 
     fn title_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -243,27 +256,36 @@ impl Shell {
 
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
-        let tabs = Stage::ALL.map(|(stage, label)| {
-            let active = stage == current;
-            div()
-                .id(label)
-                .role(Role::Tab)
-                .aria_label(label)
-                .aria_selected(active)
-                .px_3()
-                .h(px(30.))
-                .flex()
-                .items_center()
-                .rounded(px(7.))
-                .text_sm()
-                .cursor_pointer()
-                .text_color(if active { p.text } else { p.muted })
-                .when(active, |tab| tab.bg(p.bg))
-                .hover(|tab| tab.text_color(p.text))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
-        });
+        let lab = self.lab_open || !Settings::get(cx).lab.is_empty();
+        let stages = Stage::ALL.into_iter().map(|(stage, label)| (Some(stage), label));
+        let tabs: Vec<_> = stages
+            .chain(lab.then_some((None, "Lab")))
+            .map(|(stage, label)| {
+                let active = if self.lab_open { stage.is_none() } else { stage == Some(current) };
+                div()
+                    .id(label)
+                    .role(Role::Tab)
+                    .aria_label(label)
+                    .aria_selected(active)
+                    .px_3()
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.))
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(if active { p.text } else { p.muted })
+                    .when(active, |tab| tab.bg(p.bg))
+                    .hover(|tab| tab.text_color(p.text))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| match stage {
+                        Some(stage) => this.show(stage, cx),
+                        None => this.show_lab(cx),
+                    }))
+            })
+            .collect();
         let view = match current {
+            _ if self.lab_open => panel(&self.lab).into_any_element(),
             Stage::Grove => panel(&self.grove).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
@@ -329,6 +351,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
+            .on_action(cx.listener(|this, _: &ShowLab, _, cx| this.show_lab(cx)))
             .on_action(cx.listener(|this, _: &GoLive, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))))
             .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
                 this.state.update(cx, |state, cx| {

@@ -3,7 +3,7 @@
 //! The scene crate lays the files out and answers what to draw at a zoom; this view loads them, keeps the
 //! camera, and lights up what agents touch. A block grows with the number of files that use it.
 
-mod city;
+pub mod city;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
