@@ -147,11 +147,14 @@ const stage = path.join(outdir, "staging")
 console.log(`banyancode-native package: target=${target.triple} jobs=${jobs} skipBuild=${skipBuild}`)
 
 if (!skipBuild) {
-  const build = Bun.spawn(["cargo", "build", "--release", "-p", "banyan-app", "--target", target.triple, "-j", jobs], {
-    cwd: native,
-    stdio: ["inherit", "inherit", "inherit"],
-    env: process.env,
-  })
+  const build = Bun.spawn(
+    ["cargo", "build", "--release", "--locked", "-p", "banyan-app", "--target", target.triple, "-j", jobs],
+    {
+      cwd: native,
+      stdio: ["inherit", "inherit", "inherit"],
+      env: process.env,
+    },
+  )
   const code = await build.exited
   if (code !== 0) {
     console.error(`cargo build exited ${code}`)
