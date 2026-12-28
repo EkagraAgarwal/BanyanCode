@@ -6,6 +6,7 @@ pub mod cutaway;
 pub mod history;
 pub mod timelapse;
 pub mod layers;
+pub mod story;
 pub mod touches;
 pub mod tunnels;
 pub mod metro;

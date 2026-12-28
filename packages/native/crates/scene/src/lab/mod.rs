@@ -8,3 +8,7 @@ pub mod metro;
 pub mod forest;
 pub mod cutaway;
 pub mod walk;
+
+pub mod flipbook;
+pub mod poster;
+pub mod sheet;

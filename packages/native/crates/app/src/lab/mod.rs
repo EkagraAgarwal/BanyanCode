@@ -12,6 +12,11 @@ pub mod timelapse;
 pub mod tunnels;
 pub mod tour;
 pub mod walk;
+pub mod flipbook;
+pub mod library;
+pub mod parts;
+pub mod poster;
+pub mod sheets;
 
 use std::collections::HashMap;
 
@@ -42,6 +47,8 @@ views! {
     forest;
     walk;
     cutaway;
+    poster;
+    flipbook;
 }
 
 /// What a lab view gets to work with.
