@@ -241,16 +241,35 @@ impl AppState {
         T: 'static,
         F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
     {
+        self.call_or(what, cx, request, then, |_, _| {});
+    }
+
+    /// Like [`Self::call_then`], and undoes something when the call fails.
+    pub fn call_or<T, F>(
+        &mut self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&Api) -> F,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        failed: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) where
+        T: 'static,
+        F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
+    {
         let Some(api) = &self.api else {
             let reason = if self.demo.is_some() { "not available in the demo" } else { "the service is not connected" };
-            return self.notice(format!("Could not {what}: {reason}."), cx);
+            self.notice(format!("Could not {what}: {reason}."), cx);
+            return failed(self, cx);
         };
         let request = request(api);
         cx.spawn(async move |this, cx| {
             let answer = request.await;
             this.update(cx, |state, cx| match answer {
                 Ok(value) => then(state, value, cx),
-                Err(error) => state.notice(format!("Could not {what}: {error}"), cx),
+                Err(error) => {
+                    state.notice(format!("Could not {what}: {error}"), cx);
+                    failed(state, cx);
+                }
             })
             .ok();
         })
@@ -342,8 +361,8 @@ impl AppState {
         if self.api.is_none() || !self.loading.insert(id.clone()) {
             return;
         }
-        let session = id.clone();
-        self.call_then(
+        let (session, stuck) = (id.clone(), id.clone());
+        self.call_or(
             "load the session",
             cx,
             |api| api.messages(&id, PAGE, None),
@@ -351,6 +370,10 @@ impl AppState {
                 state.loading.remove(&session);
                 let change = state.store.set_messages(&session, page.items, page.older);
                 cx.emit(Signal::Store(change));
+                cx.notify();
+            },
+            move |state, cx| {
+                state.loading.remove(&stuck);
                 cx.notify();
             },
         );
