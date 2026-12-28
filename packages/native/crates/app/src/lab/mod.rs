@@ -18,6 +18,7 @@ mod fuel;
 mod lessons;
 mod registry;
 mod scores;
+mod tripwires;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;

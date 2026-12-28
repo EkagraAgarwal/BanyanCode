@@ -10,3 +10,4 @@ pub mod away;
 pub mod scores;
 pub mod fuel;
 pub mod lessons;
+pub mod tripwires;

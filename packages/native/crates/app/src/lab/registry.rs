@@ -15,3 +15,4 @@ pub const FEATURES: &[Feature] = &[super::scores::FEATURE];
 pub const FEATURES: &[Feature] = &[super::fuel::FEATURE];
     super::lessons::FEATURE,
 ];
+pub const FEATURES: &[Feature] = &[super::tripwires::FEATURE];
