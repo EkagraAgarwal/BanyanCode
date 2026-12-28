@@ -1,5 +1,7 @@
 //! What the agents are waiting on the user for: permissions and questions.
 
+use std::time::{Duration, Instant};
+
 use banyan_client::{Change, FormField, FormInfo, PermissionReply, PermissionRequest};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
@@ -18,6 +20,8 @@ use crate::theme::Palette;
 /// A form field's place: the form and the field's key.
 type Slot = (String, String);
 
+const SETTLE: Duration = Duration::from_millis(400);
+
 pub struct Asks {
     state: Entity<AppState>,
     reason: Entity<InputState>,
@@ -25,6 +29,7 @@ pub struct Asks {
     denying: Option<String>,
     chosen: FxHashMap<Slot, Vec<String>>,
     typed: FxHashMap<Slot, Entity<InputState>>,
+    pressed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,11 +51,22 @@ impl Asks {
             denying: None,
             chosen: FxHashMap::default(),
             typed: FxHashMap::default(),
+            pressed: None,
             _subscriptions: subscriptions,
         }
     }
 
+    fn again(&mut self) -> bool {
+        let now = Instant::now();
+        let again = self.pressed.is_some_and(|last| now.duration_since(last) < SETTLE);
+        self.pressed = Some(now);
+        again
+    }
+
     fn answer(&mut self, request: &PermissionRequest, reply: PermissionReply, cx: &mut Context<Self>) {
+        if self.again() {
+            return;
+        }
         let reason = (reply == PermissionReply::Reject && self.denying.as_ref() == Some(&request.id))
             .then(|| self.reason.read(cx).value().trim().to_owned())
             .filter(|reason| !reason.is_empty());
@@ -258,6 +274,9 @@ impl Asks {
                             .small()
                             .label("Submit")
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.again() {
+                                    return;
+                                }
                                 let answers = this.collect(&submit, cx);
                                 let (session, id) = (submit.session.clone(), submit.id.clone());
                                 this.state.update(cx, |state, cx| match answers {
@@ -271,6 +290,9 @@ impl Asks {
                     .child(
                         Button::new(SharedString::from(format!("{id}:skip"))).ghost().small().label("Skip").on_click(
                             cx.listener(move |this, _, _, cx| {
+                                if this.again() {
+                                    return;
+                                }
                                 let (session, id) = (session.clone(), id.clone());
                                 this.state.update(cx, |state, cx| {
                                     state.call("skip the question", cx, |api| api.cancel_form(&session, &id))
