@@ -8,6 +8,7 @@ pub mod library;
 pub mod parts;
 pub mod timelapse;
 pub mod tunnels;
+pub mod tour;
 
 use std::collections::HashMap;
 
@@ -34,6 +35,7 @@ views! {
     timelapse;
     tunnels;
     layers;
+    tour;
 }
 
 /// What a lab view gets to work with.

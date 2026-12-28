@@ -6,3 +6,6 @@ pub mod timelapse;
 pub mod layers;
 pub mod touches;
 pub mod tunnels;
+pub mod metro;
+pub mod touches;
+pub mod tour;

@@ -2,3 +2,5 @@
 pub mod timelapse;
 pub mod tunnels;
 pub mod layers;
+
+pub mod metro;
