@@ -170,7 +170,11 @@ impl Grove {
             let name = session.info.title.clone().or_else(|| session.info.agent.clone());
             let status = match (work.growth, last) {
                 (Growth::Waiting, _) => "Needs your answer".into(),
-                (Growth::Done, _) => format!("Done, {calls} steps"),
+                (Growth::Done, _) => match calls {
+                    0 => "Done".into(),
+                    1 => "Done, 1 step".into(),
+                    _ => format!("Done, {calls} steps"),
+                },
                 (Growth::Failed, _) => "Failed".into(),
                 (_, Some(tool)) => words::action(tool),
                 (_, None) => "Starting".into(),
