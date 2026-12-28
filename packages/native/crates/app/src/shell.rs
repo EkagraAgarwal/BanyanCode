@@ -2,9 +2,8 @@
 
 use banyan_client::{Change, Id, RunState};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, FocusHandle, KeyBinding, Role, SharedString, StyleRefinement, Subscription,
@@ -12,6 +11,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::polish::notices;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -73,6 +73,7 @@ pub struct Shell {
     terminal: Entity<terminal::Terminal>,
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
+    notices: Entity<notices::Desk>,
     alerts: Alerts,
     _subscriptions: Vec<Subscription>,
 }
@@ -82,7 +83,7 @@ impl Shell {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
-                Signal::Notice(text) => window.push_notification(Notification::warning(text.clone()), cx),
+                Signal::Notice(text) => shell.notices.update(cx, |desk, cx| desk.notice(text, window, cx)),
                 Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms) => {
                     shell.alert(window, cx);
                 }
@@ -100,7 +101,6 @@ impl Shell {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
-            focus,
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
             map: cx.new(|cx| map::CodeMap::new(state.clone(), window, cx)),
@@ -109,8 +109,10 @@ impl Shell {
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
+            notices: cx.new(|cx| notices::Desk::new(focus.clone(), window, cx)),
             state,
             alerts: Alerts::default(),
+            focus,
             _subscriptions: subscriptions,
         }
     }
@@ -286,7 +288,7 @@ impl Shell {
                         .children(tabs),
                 ),
             )
-            .child(div().flex_1().min_h_0().child(view))
+            .child(div().flex_1().min_h_0().child(view).child(self.notices.clone()))
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
                     div()

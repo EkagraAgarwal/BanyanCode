@@ -14,6 +14,26 @@ const SESSIONS: u32 = 200;
 /// Subagents whose steps load with their lead, newest first.
 const SUBAGENTS: usize = 24;
 const OLDER_AGAIN_AFTER: Duration = Duration::from_secs(10);
+/// The words of the calls that only read, so they can fail together and run again without harm.
+const READS: [&str; 12] = [
+    "load the session",
+    "load its agents",
+    "list sessions",
+    "see what is running",
+    "list projects",
+    "list agents",
+    "list models",
+    "list providers",
+    "list commands",
+    "read permissions",
+    "read questions",
+    "read usage limits",
+];
+
+/// Whether "Could not {what}" is about a call that only reads.
+pub fn is_read(what: &str) -> bool {
+    READS.contains(&what)
+}
 
 pub enum Source {
     Demo,
@@ -618,6 +638,19 @@ async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
         });
         if alive.is_err() {
             return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::READS;
+
+    #[test]
+    fn every_read_is_named_as_its_call_says_it() {
+        let calls = include_str!("state.rs").split("pub fn is_read").nth(1).unwrap_or_default();
+        for what in READS {
+            assert!(calls.contains(&format!("\"{what}\",")), "{what}");
         }
     }
 }
