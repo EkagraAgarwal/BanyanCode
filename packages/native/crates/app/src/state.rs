@@ -80,7 +80,8 @@ pub struct AppState {
     pub directory: String,
     pub demo: Option<Arc<demo::Seed>>,
     loading: HashSet<Id>,
-    _tasks: Vec<Task<()>>,
+    /// The connection to the service; dropping it disconnects.
+    _link: Option<Task<()>>,
 }
 
 impl EventEmitter<Signal> for AppState {}
@@ -102,7 +103,7 @@ impl AppState {
             directory: std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default(),
             demo: None,
             loading: HashSet::new(),
-            _tasks: Vec::new(),
+            _link: None,
         };
         match source {
             Source::Demo => state.start_demo(cx),
@@ -110,10 +111,18 @@ impl AppState {
                 if let Some(directory) = directory {
                     state.directory = directory;
                 }
-                state._tasks.push(cx.spawn(async move |this, cx| connect(this, cx).await));
+                state.connect(cx);
             }
         }
         state
+    }
+
+    /// Finds or starts the service and follows its events. Called again to retry.
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.connection = Connection::Starting("Looking for the BanyanCode service".into());
+        self._link = Some(cx.spawn(async move |this, cx| connect(this, cx).await));
+        cx.emit(Signal::Connection);
+        cx.notify();
     }
 
     /// The moment views should draw: the playhead, or now.

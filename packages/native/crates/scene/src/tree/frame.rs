@@ -298,7 +298,7 @@ impl Painter<'_> {
                 limb: ix,
                 anchor: tip.at,
                 side: if tip.at.x >= holder.at.x { 1.0 } else { -1.0 },
-                alpha: ease_in_out((grown - 0.6) / 0.4) * (1.0 - self.haze(tip.depth) * 0.6),
+                alpha: ease_in_out((grown - 0.6) / 0.4),
             });
         }
     }
@@ -370,9 +370,10 @@ impl Painter<'_> {
             return;
         }
         frame.moving |= self.look.wind > 0.0;
+        let pace = if self.look.wind > 0.0 { self.now * 0.36 } else { 0.0 };
         let runs = if limb.parent.is_none() { 3 } else { 2 };
         for run in 0..runs {
-            let at = (self.now * self.look.wind * 0.36 + limb.seed + run as f32 / runs as f32).fract();
+            let at = (pace + limb.seed + run as f32 / runs as f32).fract();
             self.run_of_sap(limb, at, grown, Role::Sap, frame);
         }
     }
@@ -495,17 +496,27 @@ impl Painter<'_> {
                 _ => Role::Foliage,
             };
             let haze = lerp(0.56, 0.68, (rank / 5.0).min(1.0));
-            frame.ground.push(Stroke {
-                points: vec![(foot.at, 0.045 * foot.scale), (foot.at.lerp(head.at, 0.7), 0.022 * foot.scale)],
-                tone: Tone { role: Role::Wood, light: 0.9, alpha: 1.0, haze },
-            });
+            let wood = Tone { role: Role::Wood, light: 0.9, alpha: 1.0, haze };
             let crown = tall * 0.52;
-            for _ in 0..(18 + neighbour.limbs.min(8) * 4) {
+            let point = |across: f32, up: f32| foot.at.lerp(head.at, up) + v2(across * crown * foot.scale, 0.0);
+            let thick = |half: f32| half * foot.scale;
+            frame
+                .ground
+                .push(Stroke { points: vec![(foot.at, thick(0.05)), (point(0.0, 0.95), thick(0.02))], tone: wood });
+            for (across, from) in [(-0.8, 0.55), (0.75, 0.62)] {
+                let points = vec![
+                    (point(0.0, from), thick(0.026)),
+                    (point(across * 0.35, from + 0.24), thick(0.02)),
+                    (point(across, 0.98), thick(0.008)),
+                ];
+                frame.ground.push(Stroke { points, tone: wood });
+            }
+            for _ in 0..(26 + neighbour.limbs.min(8) * 5) {
                 let direction = v2(rng.range(-1.0, 1.0), rng.range(-0.45, 0.75));
-                let at = head.at + v2(direction.x * crown * 1.25, -direction.y * crown * 0.7) * foot.scale;
+                let at = head.at + v2(direction.x * crown * 1.1, -direction.y * crown * 0.62) * foot.scale;
                 frame.horizon.push(Sprite {
                     at,
-                    half: rng.range(0.05, 0.10) * foot.scale,
+                    half: rng.range(0.06, 0.11) * foot.scale,
                     tone: Tone { role, light: rng.range(0.6, 1.0), alpha: 1.0, haze },
                     mirrored: rng.unit() > 0.5,
                     leaf: None,

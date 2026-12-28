@@ -9,9 +9,11 @@
 
 mod frame;
 mod shape;
+mod voxel;
 
 pub use frame::{Frame, Look, Neighbour, Sprite, Stroke, Tag, Tone};
 pub use shape::Tree;
+pub use voxel::{Facet, VoxelFrame, Voxels};
 
 /// What a limb's agent is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

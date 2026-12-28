@@ -114,7 +114,7 @@ impl Tree {
         // A bare limb looks dead, so each carries some foliage from the start and more with work.
         let share = MAX_LEAVES / 2 / self.limbs.len();
         for (ix, limb) in self.limbs.iter().enumerate() {
-            let count = (if limb.parent.is_none() { 150 } else { 64 } + calls[ix] * 5).min(share);
+            let count = (if limb.parent.is_none() { 210 } else { 96 } + calls[ix] * 5).min(share);
             let mut rng = Rng::from_text(&limb.id);
             self.leaves.extend((0..count).map(|nth| {
                 let mut leaf = place(limb, ix, &mut rng);

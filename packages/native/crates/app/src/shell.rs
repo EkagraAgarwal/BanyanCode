@@ -6,7 +6,10 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, FocusHandle, KeyBinding, SharedString, Subscription, Window, actions, div, px};
+use gpui_kit::{
+    App, Context, Entity, FocusHandle, KeyBinding, SharedString, StyleRefinement, Subscription, Window, actions, div,
+    px,
+};
 
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
@@ -175,6 +178,39 @@ impl Shell {
         )
     }
 
+    /// Tells the user in words when the service is away, with a way back.
+    fn connection(&self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (tone, text, retry) = match &self.state.read(cx).connection {
+            Connection::Live | Connection::Demo => return None,
+            Connection::Starting(step) => (p.muted, step.clone(), false),
+            Connection::Lost(_) => {
+                (p.amber, "The connection to BanyanCode dropped. Trying again on its own.".into(), true)
+            }
+            Connection::Failed(reason) => (p.coral, format!("BanyanCode did not start: {reason}").into(), true),
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .min_h(px(36.))
+                .px_4()
+                .py_1()
+                .gap_3()
+                .border_b_1()
+                .border_color(p.line)
+                .bg(p.lifted)
+                .text_sm()
+                .child(div().size(px(7.)).flex_none().rounded_full().bg(tone))
+                .child(div().flex_1().min_w_0().child(text))
+                .when(retry, |bar| {
+                    bar.child(
+                        Button::new("retry-connection").small().label("Try again").on_click(
+                            cx.listener(|this, _, _, cx| this.state.update(cx, |state, cx| state.connect(cx))),
+                        ),
+                    )
+                }),
+        )
+    }
+
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
         let tabs = Stage::ALL.map(|(stage, label)| {
@@ -195,11 +231,11 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
         let view = match current {
-            Stage::Grove => self.grove.clone().into_any_element(),
-            Stage::Map => self.map.clone().into_any_element(),
-            Stage::Fleet => self.fleet.clone().into_any_element(),
-            Stage::Review => self.review.clone().into_any_element(),
-            Stage::Terminal => self.terminal.clone().into_any_element(),
+            Stage::Grove => panel(&self.grove).into_any_element(),
+            Stage::Map => panel(&self.map).into_any_element(),
+            Stage::Fleet => panel(&self.fleet).into_any_element(),
+            Stage::Review => panel(&self.review).into_any_element(),
+            Stage::Terminal => panel(&self.terminal).into_any_element(),
         };
         v_flex()
             .size_full()
@@ -225,10 +261,16 @@ impl Shell {
                         .border_t_1()
                         .border_color(p.line)
                         .bg(Palette::sheer(p.raised, cx))
-                        .child(self.timeline.clone()),
+                        .child(panel(&self.timeline)),
                 )
             })
     }
+}
+
+/// A panel that keeps its last picture until something it shows changes, so the
+/// moving tree does not redraw the chat.
+fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
+    view.clone().cached(StyleRefinement::default().size_full())
 }
 
 impl Render for Shell {
@@ -262,6 +304,7 @@ impl Render for Shell {
                 })
             }))
             .child(self.title_bar(p, cx))
+            .children(self.connection(p, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -275,7 +318,7 @@ impl Render for Shell {
                                 .border_r_1()
                                 .border_color(p.line)
                                 .bg(Palette::sheer(p.raised, cx))
-                                .child(self.sessions.clone()),
+                                .child(panel(&self.sessions)),
                         )
                     })
                     .child(if settings.show_chat {
@@ -285,7 +328,7 @@ impl Render for Shell {
                                 resizable_panel()
                                     .size(px(settings.chat_width))
                                     .size_range(px(320.)..px(900.))
-                                    .child(self.chat.clone()),
+                                    .child(panel(&self.chat)),
                             )
                             .into_any_element()
                     } else {

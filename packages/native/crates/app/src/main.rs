@@ -1,11 +1,13 @@
 //! BanyanCode as a native desktop app: a client of the background service.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod paint;
 mod settings;
 mod shell;
 mod state;
 mod theme;
 mod views;
+mod words;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
@@ -30,7 +32,7 @@ fn main() {
         .find(|argument| !argument.starts_with("--"))
         .map(|argument| std::path::absolute(argument).unwrap_or_else(|_| argument.into()).display().to_string());
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         Settings::load(cx);
         shell::bind_keys(cx);
