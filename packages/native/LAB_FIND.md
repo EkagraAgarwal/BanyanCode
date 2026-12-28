@@ -34,7 +34,7 @@ What to know before merging:
 
 ## Half done (on the wip branch)
 
-All of these run and have pictures. Their own agents had not finished checking them.
+The agents were cut off mid-check. What each was doing is read from its last files and pictures.
 
 | # | Feature | Commit | Keys | State when it stopped | Left |
 | --- | --- | --- | --- | --- | --- |
@@ -55,5 +55,5 @@ All of these run and have pictures. Their own agents had not finished checking t
 On Linux, on both branches as they stand, with the `driver` feature:
 
 - `cargo test --workspace`: finished branch 187 pass, 2 fail. Wip branch 257 pass, 3 fail. The same two fail in both and on the untouched base: `hex_round_trips_and_rejects_junk` and `only_sides_that_face_the_camera_are_drawn`. The third is the trail test above.
-- Each finished feature was tried in the running demo and looked at in dark and light. The five together were compiled and tested, not tried on together.
+- Each finished feature was run in the demo and pictured, in dark and light. The five together were compiled and tested, not tried on together.
 - Not tried on Windows or macOS, or with a live service.
