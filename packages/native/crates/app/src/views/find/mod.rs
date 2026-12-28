@@ -24,7 +24,7 @@ use crate::views::{chat::Chat, map::CodeMap};
 //
 mod search;
 //
-// saved
+mod saved;
 //
 mod trail;
 //
@@ -67,7 +67,7 @@ pub struct Feature {
 pub const FEATURES: &[Feature] = &[
     search::FEATURE,
     //
-    // saved
+    saved::FEATURE,
     //
     trail::FEATURE,
     //

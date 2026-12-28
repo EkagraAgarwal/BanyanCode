@@ -33,6 +33,7 @@ pub struct Library {
     filed: FxHashMap<Id, FxHashMap<Id, (u64, Millis)>>,
     /// Sessions read in full through the API. Their messages are in the index only.
     read: FxHashSet<Id>,
+    latest: Millis,
     todo: Todo,
     pump: Option<Task<()>>,
     reading: Option<Reading>,
@@ -105,6 +106,7 @@ impl Library {
             extra: FxHashSet::default(),
             filed: FxHashMap::default(),
             read: FxHashSet::default(),
+            latest: 0.0,
             todo: Todo { sessions: true, transcripts, ..Todo::default() },
             pump: None,
             reading: None,
@@ -116,6 +118,11 @@ impl Library {
 
     pub fn index(&self) -> Arc<RwLock<Index>> {
         self.index.clone()
+    }
+
+    /// The newest moment in the store by the server's clock, which need not agree with this computer's.
+    pub fn latest(&self) -> Millis {
+        if self.latest > 0.0 { self.latest } else { now() }
     }
 
     fn note(&mut self, change: &Change, cx: &mut Context<Self>) {
@@ -196,16 +203,18 @@ impl Library {
             }
         }
         let mut copied = 0;
-        let put = |steps: &mut Vec<Step>, filed: &mut FxHashMap<Id, (u64, Millis)>, session: &Id, message: &Message| {
-            let (stamp, created) = (index::stamp(message), message.time.created);
-            if filed.insert(message.id.clone(), (stamp, created)).is_some_and(|known| known.0 == stamp) {
-                return 0;
-            }
-            let texts = index::read(message);
-            let size = 64 + texts.iter().map(|text| text.label.len() + text.body.len()).sum::<usize>();
-            steps.push(Step::Put { session: session.clone(), message: message.id.clone(), created, texts });
-            size
-        };
+        let mut put =
+            |steps: &mut Vec<Step>, filed: &mut FxHashMap<Id, (u64, Millis)>, session: &Id, message: &Message| {
+                let (stamp, created) = (index::stamp(message), message.time.created);
+                if filed.insert(message.id.clone(), (stamp, created)).is_some_and(|known| known.0 == stamp) {
+                    return 0;
+                }
+                let texts = index::read(message);
+                self.latest = texts.iter().map(Text::at).fold(self.latest, Millis::max);
+                let size = 64 + texts.iter().map(|text| text.label.len() + text.body.len()).sum::<usize>();
+                steps.push(Step::Put { session: session.clone(), message: message.id.clone(), created, texts });
+                size
+            };
         for (session, message) in self.todo.messages.drain() {
             let Some(found) = store.transcript(&session).and_then(|known| known.get(&message)) else { continue };
             put(&mut steps, self.filed.entry(session.clone()).or_default(), &session, found);
@@ -280,7 +289,8 @@ impl Library {
                 let trouble = match ended {
                     Err(error) => Some(format!("Stopped reading the other sessions: {error}")),
                     Ok(()) if missed > 0 => {
-                        Some(format!("{missed} sessions could not be read. Read the rest to retry."))
+                        let what = if missed == 1 { "session" } else { "sessions" };
+                        Some(format!("{missed} {what} could not be read. Press Read the rest to try again."))
                     }
                     Ok(()) => None,
                 };

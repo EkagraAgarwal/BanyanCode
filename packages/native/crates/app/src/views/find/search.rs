@@ -225,11 +225,20 @@ impl Finder {
         };
         let rest = coverage.full < coverage.total;
         let button = |id: &'static str, label: &'static str| Button::new(id).ghost().xsmall().label(label);
+        let raw = self.answer.raw.trim().to_owned();
+        let can_save = super::is_on(super::saved::FEATURE.id, cx) && !raw.is_empty();
         h_flex()
             .px_2()
             .gap_3()
             .text_xs()
             .child(count.flex_1().min_w_0().truncate())
+            .when(can_save, |line| {
+                line.child(
+                    button("find-save", "Save")
+                        .tooltip("Keep this search by name")
+                        .on_click(move |_, window, cx| super::saved::keep(raw.clone(), window, cx)),
+                )
+            })
             .child(div().flex_none().text_color(p.faint).child(reaches(coverage)))
             .when(rest && !coverage.reading, |line| {
                 line.child(
