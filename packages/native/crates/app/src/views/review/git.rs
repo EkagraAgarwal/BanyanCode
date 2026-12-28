@@ -352,6 +352,49 @@ mod tests {
         assert_eq!(git(&dir, &["status", "--porcelain"]), "");
     }
 
+    fn asked(dir: &str, against: &[&str], name: &str, status: &str) -> patch::FilePatch {
+        let mut command = Command::new("git");
+        command.current_dir(dir).args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false"]);
+        command.args(["diff", "--no-ext-diff", "--no-renames", "--unified=100000"]).args(against).args(["--", name]);
+        let output = command.output().unwrap();
+        patch::parse(name, status, &String::from_utf8_lossy(&output.stdout))
+    }
+
+    fn turn(dir: &str, file: &patch::FilePatch, ix: usize, reverse: bool) -> Result<(), String> {
+        apply(dir, &file.path, &patch::hunk_patch(file, &file.hunks[ix]), reverse)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn brings_back_a_deleted_file_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("modes");
+        write(&dir, "run.sh", "echo\n");
+        let script = Path::new(&dir).join("run.sh");
+        std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("run.sh", Path::new(&dir).join("link")).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        for name in ["run.sh", "link"] {
+            std::fs::remove_file(Path::new(&dir).join(name)).unwrap();
+            turn(&dir, &asked(&dir, &["HEAD"], name, "deleted"), 0, true).unwrap();
+        }
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn takes_out_and_puts_back_a_new_link() {
+        let dir = scratch("link");
+        let link = Path::new(&dir).join("link");
+        std::os::unix::fs::symlink("nowhere", &link).unwrap();
+        let file = asked(&dir, &["--no-index", "/dev/null"], "link", "added");
+        turn(&dir, &file, 0, true).unwrap();
+        assert!(link.symlink_metadata().is_err());
+        turn(&dir, &file, 0, false).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("nowhere"));
+    }
+
     #[test]
     fn works_on_crlf_files() {
         undo_one_piece("crlf", "\r\n", false);

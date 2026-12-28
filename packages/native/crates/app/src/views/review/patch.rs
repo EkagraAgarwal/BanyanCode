@@ -72,6 +72,7 @@ pub struct FilePatch {
     /// Relative to the repository, with forward slashes.
     pub path: String,
     pub status: Status,
+    mode: String,
     pub additions: u32,
     pub deletions: u32,
     pub hunks: Vec<Hunk>,
@@ -135,33 +136,38 @@ pub fn parse(file: &str, status: &str, patch: &str) -> FilePatch {
         "deleted" => Status::Deleted,
         _ => Status::Modified,
     };
+    let mode = patch
+        .lines()
+        .take_while(|line| header(line).is_none())
+        .find_map(|line| line.strip_prefix("new file mode ").or_else(|| line.strip_prefix("deleted file mode ")))
+        .unwrap_or("100644")
+        .to_owned();
     let count = |kind| blocks.iter().flat_map(|block| &block.2).filter(|line| line.kind == kind).count() as u32;
     let (additions, deletions) = (count(Kind::Add), count(Kind::Delete));
-    let head = file_header(&path, status);
-    let mut text = head.clone();
+    let mut text = file_header(&path, status, &mode);
     for (old_start, new_start, lines) in &blocks {
         write_block(&mut text, *old_start, *new_start, lines);
     }
     let hunks = blocks.iter().flat_map(|(_, _, lines)| split(&path, lines)).collect();
-    FilePatch { path, status, additions, deletions, hunks, text }
+    FilePatch { path, status, mode, additions, deletions, hunks, text }
 }
 
 /// The patch for one piece, ready for `git apply`.
 pub fn hunk_patch(file: &FilePatch, hunk: &Hunk) -> String {
-    let mut text = file_header(&file.path, file.status);
+    let mut text = file_header(&file.path, file.status, &file.mode);
     // A side with no lines at all belongs to an added or deleted file.
     let start = |pick: fn(&Line) -> Option<u32>| hunk.lines.iter().find_map(pick).unwrap_or(1);
     write_block(&mut text, start(|line| line.old), start(|line| line.new), &hunk.lines);
     text
 }
 
-fn file_header(path: &str, status: Status) -> String {
+fn file_header(path: &str, status: Status, mode: &str) -> String {
     // git marks the end of a name that holds spaces with a tab.
     let end = if path.contains(' ') { "\t" } else { "" };
     let (mode, old, new) = match status {
-        Status::Added => ("new file mode 100644\n", "/dev/null".to_owned(), format!("b/{path}{end}")),
-        Status::Deleted => ("deleted file mode 100644\n", format!("a/{path}{end}"), "/dev/null".to_owned()),
-        Status::Modified => ("", format!("a/{path}{end}"), format!("b/{path}{end}")),
+        Status::Added => (format!("new file mode {mode}\n"), "/dev/null".to_owned(), format!("b/{path}{end}")),
+        Status::Deleted => (format!("deleted file mode {mode}\n"), format!("a/{path}{end}"), "/dev/null".to_owned()),
+        Status::Modified => (String::new(), format!("a/{path}{end}"), format!("b/{path}{end}")),
     };
     format!("diff --git a/{path} b/{path}\n{mode}--- {old}\n+++ {new}\n")
 }
