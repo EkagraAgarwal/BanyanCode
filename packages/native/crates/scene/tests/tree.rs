@@ -41,7 +41,7 @@ fn draw(limb_count: usize, leaf_count: usize, state: Growth, now: f32) -> (Tree,
 }
 
 fn finite(frame: &Frame) -> bool {
-    let strokes = frame.wood.iter().chain(&frame.ground).flat_map(|stroke| &stroke.points);
+    let strokes = frame.wood.iter().chain(&frame.grain).chain(&frame.ground).flat_map(|stroke| &stroke.points);
     let sprites = frame.front.iter().chain(&frame.back).chain(&frame.horizon);
     strokes.into_iter().all(|(at, half)| at.x.is_finite() && at.y.is_finite() && half.is_finite())
         && sprites.into_iter().all(|sprite| sprite.at.x.is_finite() && sprite.half.is_finite())
@@ -64,10 +64,13 @@ fn a_finished_tree_holds_still() {
 }
 
 #[test]
-fn a_working_tree_keeps_moving_and_glows() {
+fn sap_runs_in_a_working_tree() {
     let (_, frame) = draw(3, 10, Growth::Growing, 60.0);
     assert!(frame.moving);
-    assert!(!frame.glows.is_empty());
+    let sap = |frame: &Frame| frame.grain.iter().filter(|stroke| stroke.tone.role == Role::Sap).count();
+    assert!(sap(&frame) > 0);
+    let (_, done) = draw(3, 10, Growth::Done, 60.0);
+    assert_eq!(sap(&done), 0);
 }
 
 #[test]

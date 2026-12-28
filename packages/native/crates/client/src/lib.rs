@@ -21,4 +21,4 @@ pub use api::{Api, ApiError};
 pub use discovery::Endpoint;
 pub use events::{Event, StreamItem};
 pub use model::*;
-pub use store::{Change, Store};
+pub use store::{Change, RunState, Store};

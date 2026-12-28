@@ -1,16 +1,17 @@
 //! One moment of the tree as flat drawing instructions, back to front.
 
-use super::shape::{Leaf, Limb, TRUNK_TOP, Tree};
+use super::shape::{Leaf, Limb, TIP, TRUNK_TOP, Tree};
 use super::{Growth, Role};
 use crate::anim::{bell, ease_in_out, ease_out, progress, sprout};
 use crate::camera::Camera;
 use crate::math::{Rng, V2, V3, bezier, lerp, noise, v2, v3};
+use std::f32::consts::PI;
 
 const GROW_SECONDS: f32 = 1.7;
 const PROP_SECONDS: f32 = 1.5;
 const OPEN_SECONDS: f32 = 1.5;
 /// Segments along a limb. Enough to look curved at full zoom.
-const STEPS: usize = 18;
+const STEPS: usize = 25;
 
 /// A palette role with light and opacity applied on top.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,14 +43,6 @@ pub struct Sprite {
     pub leaf: Option<u32>,
 }
 
-/// A soft round light.
-#[derive(Clone, Copy, Debug)]
-pub struct Glow {
-    pub at: V2,
-    pub radius: f32,
-    pub tone: Tone,
-}
-
 /// Where the app should put a limb's name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tag {
@@ -75,16 +68,17 @@ pub struct Neighbour {
 pub struct Look {
     /// 0 stands still.
     pub wind: f32,
-    pub glow: bool,
-    pub fireflies: bool,
-    pub strands: bool,
+    /// Leaves drift down from limbs that are working.
+    pub falling: bool,
+    /// Hanging roots and the neighbouring trees.
+    pub scenery: bool,
     /// Share of the foliage to draw, 0 to 1.
     pub density: f32,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { wind: 1.0, glow: true, fireflies: true, strands: true, density: 1.0 }
+        Self { wind: 1.0, falling: true, scenery: true, density: 1.0 }
     }
 }
 
@@ -93,8 +87,10 @@ pub struct Frame {
     pub ground: Vec<Stroke>,
     pub horizon: Vec<Sprite>,
     pub back: Vec<Sprite>,
+    /// Everything wooden in one flat colour, so overlapping pieces join without a seam.
     pub wood: Vec<Stroke>,
-    pub glows: Vec<Glow>,
+    /// Lit and shaded faces of the wood, and the sap running through it.
+    pub grain: Vec<Stroke>,
     pub front: Vec<Sprite>,
     pub tags: Vec<Tag>,
     /// Something is still growing, falling or pulsing, apart from wind.
@@ -127,10 +123,7 @@ impl Frame {
 
     /// Session tree on the horizon under the pointer.
     pub fn neighbour_at(&self, at: V2) -> Option<&str> {
-        self.neighbours
-            .iter()
-            .find(|(_, centre, reach)| centre.distance(at) <= *reach)
-            .map(|(id, _, _)| id.as_str())
+        self.neighbours.iter().find(|(_, centre, reach)| centre.distance(at) <= *reach).map(|(id, _, _)| id.as_str())
     }
 }
 
@@ -152,18 +145,21 @@ impl Tree {
     pub fn frame(&self, now: f32, camera: &Camera, look: Look, neighbours: &[Neighbour]) -> Frame {
         let mut frame = Frame::default();
         let painter = Painter { tree: self, camera, look, now, open: progress(now, self.opened, OPEN_SECONDS) };
-        painter.horizon(neighbours, &mut frame);
+        if look.scenery {
+            painter.horizon(neighbours, &mut frame);
+        }
         if self.limbs.is_empty() {
             return frame;
         }
         frame.moving = painter.open < 1.0;
-        painter.roots(&mut frame);
+        painter.ground(&mut frame);
         for ix in (0..self.limbs.len()).rev() {
             painter.limb(ix, &mut frame);
         }
+        painter.roots(&mut frame);
         painter.leaves(&mut frame);
-        if look.fireflies {
-            painter.fireflies(&mut frame);
+        if look.falling && look.wind > 0.0 {
+            painter.falling(&mut frame);
         }
         spread_tags(&mut frame.tags);
         frame
@@ -211,35 +207,35 @@ impl Painter<'_> {
         Stroke { points: projected, tone: Tone { role, light, alpha, haze } }
     }
 
-    fn roots(&self, frame: &mut Frame) {
-        let open = ease_out(self.open * 1.6);
-        let lead = &self.tree.limbs[0];
-        let width = (2.4 + self.tree.limbs.len() as f32 * 0.35).min(6.0) * open;
+    fn ground(&self, frame: &mut Frame) {
+        let width = (2.4 + self.tree.limbs.len() as f32 * 0.35).min(6.0) * ease_out(self.open * 1.6);
+        let line = [(-1.9, 0.0), (-0.8, 0.012), (0.0, 0.016), (0.8, 0.012), (1.9, 0.0)];
         frame.ground.push(self.stroke(
-            &[
-                (v3(-width * 1.9, 0.0, 0.0), 0.0),
-                (v3(-width * 0.8, 0.0, 0.0), 0.012),
-                (v3(0.0, 0.0, 0.0), 0.016),
-                (v3(width * 0.8, 0.0, 0.0), 0.012),
-                (v3(width * 1.9, 0.0, 0.0), 0.0),
-            ],
+            &line.map(|(along, half)| (v3(width * along, 0.0, 0.0), half)),
             Role::Ground,
             1.0,
-            0.9,
+            1.0,
         ));
-        let mut rng = Rng::from_text(&lead.id);
-        for ix in 0..9 {
-            let turn = ix as f32 / 9.0 * std::f32::consts::TAU + rng.range(-0.2, 0.2);
-            let reach = rng.range(0.65, 1.5) * open;
-            let away = v3(turn.cos(), 0.0, turn.sin() * 0.7);
-            let points: Vec<_> = (0..=8)
-                .map(|step| {
-                    let t = step as f32 / 8.0;
-                    let height = 0.42 * (1.0 - t).powi(3) - 0.05 * t;
-                    (away * (0.12 + reach * t) + v3(0.0, height, 0.0), 0.075 * (1.0 - t).powf(0.7) * open)
-                })
-                .collect();
-            frame.wood.push(self.stroke(&points, Role::Wood, 0.72 + 0.3 * away.x.max(0.0), 1.0));
+    }
+
+    fn roots(&self, frame: &mut Frame) {
+        let open = ease_out(self.open * 1.6);
+        for root in &self.tree.roots {
+            let at = |t: f32| bezier(root.curve[0], root.curve[1], root.curve[2], root.curve[3], t);
+            let half = |t: f32| root.width * (1.0 - t).powf(0.75);
+            let points = path(20, |t| (at(t * open), half(t)));
+            frame.wood.push(self.stroke(&points, Role::Wood, 1.0, 1.0));
+            // Only the outermost roots catch light, or the foot of the trunk turns into stripes.
+            let lit = root.toward.x > 0.45;
+            if !lit && root.toward.x > -0.7 {
+                continue;
+            }
+            let points = path(14, |x| {
+                let t = 0.18 + x * 0.7;
+                (at(t * open) + v3(0.0, half(t) * 0.4, 0.0), half(t) * 0.3 * (x * PI).sin())
+            });
+            let (role, light) = if lit { (Role::WoodLight, 0.9) } else { (Role::Wood, 0.86) };
+            frame.grain.push(self.stroke(&points, role, light, 1.0));
         }
     }
 
@@ -247,67 +243,55 @@ impl Painter<'_> {
         let limb = &self.tree.limbs[ix];
         let grown = self.grown(limb);
         if grown <= 0.0 {
-            frame.moving = true;
+            frame.moving |= self.now >= limb.born;
             return;
         }
         frame.moving |= grown < 1.0;
+        let trunk = limb.parent.is_none();
         let faded = if limb.state == Growth::Failed { 0.75 } else { 1.0 };
+        let size = grown.sqrt();
 
+        if self.look.scenery {
+            self.strands(limb, grown, frame);
+        }
+        self.prop(limb, frame);
         for twig in &limb.twigs {
             let start = ((grown - twig.from * 0.8) / 0.3).clamp(0.0, 1.0);
             if start <= 0.0 {
                 continue;
             }
-            let points: Vec<_> = (0..=7)
-                .map(|step| {
-                    let t = step as f32 / 7.0;
-                    let at = bezier(twig.curve[0], twig.curve[1], twig.curve[2], twig.curve[3], t * start);
-                    (self.sway(at, limb.seed), twig.radius * (1.0 - t * 0.85) * start)
-                })
-                .collect();
-            frame.wood.push(self.stroke(&points, Role::Wood, 0.8 * faded, 1.0));
-        }
-        if self.look.strands {
-            self.strands(limb, grown, frame);
+            let points = path(12, |t| {
+                let at = bezier(twig.curve[0], twig.curve[1], twig.curve[2], twig.curve[3], t * start);
+                (self.sway(at, limb.seed), twig.radius * (1.15 - t) * start)
+            });
+            frame.wood.push(self.stroke(&points, Role::Wood, faded, 1.0));
         }
 
         let curve = |t: f32| self.sway(limb.at(t * grown), limb.seed);
-        // Several strands grown together, lit from the upper right.
-        let bundle: &[(f32, f32, Role, f32)] = if limb.parent.is_none() {
-            &[
-                (0.0, 1.0, Role::Wood, 0.62),
-                (-0.42, 0.52, Role::Wood, 0.84),
-                (0.30, 0.50, Role::Wood, 1.05),
-                (0.02, 0.24, Role::WoodLight, 0.80),
-                (0.56, 0.15, Role::WoodLight, 1.0),
-            ]
-        } else {
-            &[(0.0, 1.0, Role::Wood, 0.70), (0.18, 0.56, Role::Wood, 1.0), (0.42, 0.20, Role::WoodLight, 0.95)]
-        };
-        for (offset, share, role, light) in bundle {
-            let points: Vec<_> = (0..=STEPS)
-                .map(|step| {
-                    let t = step as f32 / STEPS as f32;
-                    let half = limb.half_width(t) * grown.sqrt();
-                    let wander = (t * 7.0 + offset * 9.0 + limb.seed).sin() * 0.16;
-                    let sideways = if limb.parent.is_none() {
-                        v3(half * (offset + wander * offset.abs().min(0.5)), 0.0, half * 0.4)
-                    } else {
-                        v3(0.0, half * offset, half * 0.4)
-                    };
-                    (curve(t) + sideways, half * share)
-                })
-                .collect();
-            frame.wood.push(self.stroke(&points, *role, light * faded, 1.0));
+        let half = |t: f32| limb.half_width(t) * size;
+        // A limb ends inside its leaves, tapering to nothing.
+        let points = path(STEPS, |t| {
+            if trunk { (curve(t), half(t)) } else { (curve(t * 0.94), half(t) * ((1.0 - t) * 9.0 + 0.15).min(1.0)) }
+        });
+        frame.wood.push(self.stroke(&points, Role::Wood, faded, 1.0));
+
+        // One shaded and one lit face, both fading out before the ends so no cut edge shows.
+        for (offset, share, role, light) in [(-0.46, 0.40, Role::Wood, 0.84), (0.40, 0.36, Role::WoodLight, 0.93)] {
+            let points = path(STEPS, |u| {
+                let t = if trunk { 0.05 + u * 0.93 } else { 0.2 + u * 0.72 };
+                let shift = half(t) * offset;
+                let beside = if trunk { v3(shift, 0.0, 0.0) } else { v3(0.0, shift, 0.0) };
+                (curve(t) + beside, half(t) * share * ease_out(u * 4.0) * ease_out((1.0 - u) * 2.2))
+            });
+            frame.grain.push(self.stroke(&points, role, light * faded, 1.0));
         }
 
         for step in 0..=12 {
             frame.limb_points.push((ix, self.camera.project(curve(step as f32 / 12.0)).at));
         }
-        self.prop(limb, frame);
         self.sap(limb, grown, frame);
 
-        if limb.parent.is_some() {
+        if !trunk {
             let tip = self.camera.project(curve(1.0));
             let holder = self.camera.project(limb.curve[0]);
             frame.tags.push(Tag {
@@ -328,20 +312,16 @@ impl Painter<'_> {
             let top = self.sway(limb.at(strand.from), limb.seed);
             let length = (strand.length * start).min((top.y - 0.15).max(0.0));
             let swing = noise(self.now * 0.6 + strand.seed, 1.9) * 0.06 * self.look.wind;
-            let points: Vec<_> = (0..=6)
-                .map(|step| {
-                    let t = step as f32 / 6.0;
-                    (top + v3((strand.drift + swing) * t * t, -length * t, 0.0), 0.011 * (1.0 - t * 0.7))
-                })
-                .collect();
-            frame.wood.push(self.stroke(&points, Role::Wood, 0.75, 0.75));
+            let points =
+                path(9, |t| (top + v3((strand.drift + swing) * t * t, -length * t, 0.0), 0.012 * (1.0 - t * 0.75)));
+            frame.wood.push(self.stroke(&points, Role::Wood, 0.78, 1.0));
         }
     }
 
-    /// The aerial root a finished agent drops, and the light it sends home.
+    /// The aerial roots a finished agent drops, which end in a point until they reach the ground.
     fn prop(&self, limb: &Limb, frame: &mut Frame) {
         let (Some(ended), Growth::Done) = (limb.ended, limb.state) else { return };
-        if limb.parent.is_none() || limb.depth > 1 {
+        if limb.depth != 1 {
             return;
         }
         let fall = ease_in_out(progress(self.now, ended, PROP_SECONDS)).min(ease_out(self.open * 1.4 - 0.4));
@@ -349,67 +329,66 @@ impl Painter<'_> {
         if fall <= 0.0 {
             return;
         }
-        let top = self.sway(limb.at(0.62), limb.seed);
-        for (shift, width, light) in [(0.0, 0.050, 0.72), (0.035, 0.022, 1.05), (-0.06, 0.020, 0.85)] {
-            let points: Vec<_> = (0..=10)
-                .map(|step| {
-                    let t = step as f32 / 10.0;
-                    let along = t * fall;
-                    let line = top.lerp(limb.prop + v3(shift * 2.2, 0.0, 0.0), along);
-                    let bow = (along * std::f32::consts::PI).sin() * shift;
-                    let foot = if fall >= 1.0 { (t - 0.8).max(0.0).powi(2) * 9.0 } else { 0.0 };
-                    (line + v3(bow, 0.0, 0.0), width * (1.0 - t * 0.35 + foot))
-                })
-                .collect();
+        let landed = (fall * 8.0 - 7.0).clamp(0.0, 1.0);
+        for (shift, width, light) in [(0.0, 0.046, 1.0), (0.05, 0.026, 1.0), (-0.055, 0.030, 0.86)] {
+            let curve = [
+                limb.at(0.58),
+                limb.at(0.63) + v3(shift * 0.6, -0.1, 0.0),
+                limb.prop + v3(shift * 1.6, 0.7, 0.0),
+                limb.prop + v3(shift * 2.4, 0.0, 0.0),
+            ];
+            let points = path(17, |t| {
+                let at = bezier(curve[0], curve[1], curve[2], curve[3], t * fall);
+                // The top moves with its limb and the foot stands still.
+                let loose = (1.0 - t * fall).powi(2);
+                let foot = (t - 0.78).max(0.0).powi(2) * 13.0 * landed;
+                let point = lerp(((1.0 - t) * 5.0).min(1.0), 1.0, landed);
+                (at.lerp(self.sway(at, limb.seed), loose), width * (1.25 - t * 0.5 + foot) * point)
+            });
             frame.wood.push(self.stroke(&points, Role::Wood, light, 1.0));
         }
-
-        // Two pulses home, then quiet.
+        // Two runs of sap carry the result home, then the limb is quiet.
         let since = self.now - ended;
-        if (0.0..PROP_SECONDS + 3.2).contains(&since) && self.look.glow {
+        if self.look.wind > 0.0 && (0.0..PROP_SECONDS + 3.2).contains(&since) {
             frame.moving = true;
             for delay in [0.3, 1.3] {
                 let run = progress(since, delay, 1.7);
                 if run > 0.0 && run < 1.0 {
-                    let seen = self.camera.project(self.sway(limb.at(1.0 - ease_in_out(run)), limb.seed));
-                    let strength = (run * std::f32::consts::PI).sin();
-                    self.light(frame, seen.at, seen.scale * 0.34, Role::Sap, strength);
+                    self.run_of_sap(limb, 1.0 - ease_in_out(run), 1.0, Role::Sap, frame);
                 }
             }
         }
     }
 
-    /// Light moving through a limb whose agent is working, or a steady one that wants an answer.
+    /// Colour moving along the grain of a limb whose agent works, or a steady line when it needs an answer.
     fn sap(&self, limb: &Limb, grown: f32, frame: &mut Frame) {
-        if !self.look.glow {
-            return;
-        }
-        let breath = 0.5 + 0.5 * (self.now * 2.2 + limb.seed).sin();
         if limb.state == Growth::Waiting {
-            frame.moving = true;
-            let seen = self.camera.project(self.sway(limb.at(grown), limb.seed));
-            self.light(frame, seen.at, seen.scale * 0.55, Role::Attention, 0.45 + breath * 0.45);
+            self.run_of_sap(limb, 0.78, grown, Role::Attention, frame);
             return;
         }
         if limb.state != Growth::Growing {
             return;
         }
-        frame.moving = true;
-        let pulses = if limb.parent.is_none() { 3 } else { 2 };
-        for pulse in 0..pulses {
-            let run = (self.now * 0.42 + limb.seed + pulse as f32 / pulses as f32).fract();
-            let seen = self.camera.project(self.sway(limb.at(run * grown), limb.seed));
-            let edge = (run * std::f32::consts::PI).sin().max(0.0);
-            self.light(frame, seen.at, seen.scale * lerp(0.16, 0.26, breath), Role::Sap, edge * 0.85);
+        frame.moving |= self.look.wind > 0.0;
+        let runs = if limb.parent.is_none() { 3 } else { 2 };
+        for run in 0..runs {
+            let at = (self.now * self.look.wind * 0.36 + limb.seed + run as f32 / runs as f32).fract();
+            self.run_of_sap(limb, at, grown, Role::Sap, frame);
         }
-        let tip = self.camera.project(self.sway(limb.at(grown), limb.seed));
-        self.light(frame, tip.at, tip.scale * 0.62, Role::Sap, 0.24 + breath * 0.16);
     }
 
-    fn light(&self, frame: &mut Frame, at: V2, radius: f32, role: Role, alpha: f32) {
-        if alpha > 0.01 {
-            frame.glows.push(Glow { at, radius, tone: Tone { role, light: 1.0, alpha, haze: 0.0 } });
+    fn run_of_sap(&self, limb: &Limb, middle: f32, grown: f32, role: Role, frame: &mut Frame) {
+        let from = (middle - 0.15).max(if limb.parent.is_none() { 0.02 } else { 0.14 });
+        let to = (middle + 0.15).min(0.92);
+        if to - from < 0.02 {
+            return;
         }
+        let points = path(16, |x| {
+            let t = lerp(from, to, x);
+            let half = (limb.half_width(t) * 0.13).max(0.013) * grown.sqrt() * (x * PI).sin().max(0.0).powf(0.6);
+            (self.sway(limb.at(t * grown), limb.seed), half)
+        });
+        frame.grain.push(self.stroke(&points, role, 1.0, 1.0));
     }
 
     fn leaves(&self, frame: &mut Frame) {
@@ -420,15 +399,17 @@ impl Painter<'_> {
                 continue;
             }
             let limb = &self.tree.limbs[leaf.limb];
-            let twig = &limb.twigs[leaf.twig];
-            let ready = ((grown[leaf.limb] - 0.35 - twig.from * 0.3) / 0.35).clamp(0.0, 1.0);
+            let tip = ([limb.curve[3]; 4], 0.95);
+            let (twig, from) =
+                limb.twigs.get(leaf.twig).filter(|_| leaf.twig != TIP).map_or(tip, |t| (t.curve, t.from));
+            let ready = ((grown[leaf.limb] - 0.35 - from * 0.3) / 0.35).clamp(0.0, 1.0);
             let age = progress(self.now, leaf.born, 0.7);
             frame.moving |= age < 1.0;
             let size = sprout(age.min(ready));
             if size <= 0.01 {
                 continue;
             }
-            self.leaf(ix, leaf, limb, twig.curve, size, frame);
+            self.leaf(ix, leaf, limb, twig, size, frame);
         }
     }
 
@@ -440,33 +421,26 @@ impl Painter<'_> {
         // Light falls from above, so the underside of each canopy is darker.
         tone.light *= lerp(0.72, 1.12, ((leaf.offset.y + 0.3) / 0.75).clamp(0.0, 1.0));
         if leaf.key.is_none() {
-            tone.alpha = 0.92;
             if limb.state == Growth::Failed {
                 tone.light *= 0.6;
             }
-            if limb.state == Growth::Growing && self.look.glow {
-                // A soft wave of light crosses a working canopy.
+            if limb.state == Growth::Growing && self.look.wind > 0.0 {
+                // A brighter wave crosses a working canopy.
                 let wave = (self.now * 0.5 + leaf.seed * 0.004).fract() * 1.6 - 0.3;
                 tone.light *= 1.0 + 0.45 * bell(leaf.along - wave, 0.18);
             }
         }
         let mut half = leaf.size * size * seen.scale;
-        if leaf.live {
+        if leaf.live && self.look.wind > 0.0 {
             frame.moving = true;
-            let breath = 0.5 + 0.5 * (self.now * 4.0 + leaf.seed).sin();
-            half *= 1.05 + breath * 0.25;
-            if self.look.glow {
-                self.light(frame, seen.at, half * 2.6, leaf.role, 0.35 + breath * 0.3);
-            }
+            half *= 1.1 + 0.16 * (self.now * 4.0 + leaf.seed).sin();
         }
-        // A new leaf flashes as it opens.
+        // A new leaf opens large and bright, then settles.
         let fresh = 1.0 - progress(self.now, leaf.born, 1.8);
         if leaf.key.is_some() && fresh > 0.0 && self.now >= leaf.born {
             frame.moving = true;
-            tone.light += fresh * 0.5;
-            if self.look.glow {
-                self.light(frame, seen.at, half * 3.0, leaf.role, fresh * 0.55);
-            }
+            tone.light += fresh * 0.35;
+            half *= 1.0 + fresh * 0.35;
         }
         let sprite =
             Sprite { at: seen.at, half, tone, mirrored: leaf.mirrored, leaf: leaf.key.is_some().then_some(ix as u32) };
@@ -477,23 +451,29 @@ impl Painter<'_> {
         frame.front.push(sprite);
     }
 
-    fn fireflies(&self, frame: &mut Frame) {
-        let working = self.tree.limbs.iter().filter(|limb| limb.state == Growth::Growing).count();
-        if working == 0 || !self.look.glow {
-            return;
-        }
-        let mut rng = Rng::from_text(&self.tree.limbs[0].id);
-        for _ in 0..(10 + working * 4).min(40) {
-            let (base, height, depth) = (rng.range(-4.6, 4.6), rng.range(0.25, 4.8), rng.range(-1.6, 1.6));
-            let (pace, seed) = (rng.range(0.05, 0.16), rng.unit() * 100.0);
-            let at = v3(
-                base + noise(self.now * pace, seed) * 1.1,
-                height + noise(self.now * pace * 1.3, seed + 9.0) * 0.7,
-                depth,
-            );
-            let blink = noise(self.now * 0.8 + seed, seed).max(0.0);
-            let seen = self.camera.project(at);
-            self.light(frame, seen.at, seen.scale * 0.05, Role::Firefly, blink * 0.9 * self.open);
+    /// A few leaves drift to the ground under every limb that is working.
+    fn falling(&self, frame: &mut Frame) {
+        for limb in self.tree.limbs.iter().filter(|limb| limb.state == Growth::Growing && self.now > limb.born + 1.5) {
+            for nth in 0..2 {
+                let turn = self.now * 0.13 + nth as f32 * 0.5 + limb.seed;
+                let fall = turn.fract();
+                let mut rng = Rng::from_text(&format!("{}{nth}{}", limb.id, turn as u32));
+                let start = limb.at(rng.range(0.5, 1.0));
+                let height = start.y * (1.0 - fall * (0.6 + fall * 0.4));
+                if height < 0.05 {
+                    continue;
+                }
+                let drift = (fall * 9.0 + nth as f32).sin() * 0.22 + rng.range(-0.45, 0.45);
+                let seen = self.camera.project(v3(start.x + drift, height, start.z));
+                frame.moving = true;
+                frame.front.push(Sprite {
+                    at: seen.at,
+                    half: 0.07 * seen.scale * (fall * 8.0).min((1.0 - fall) * 6.0).clamp(0.0, 1.0),
+                    tone: Tone { role: Role::Foliage, light: 1.1, alpha: 1.0, haze: self.haze(seen.depth) },
+                    mirrored: (fall * 14.0).sin() < 0.0,
+                    leaf: None,
+                });
+            }
         }
     }
 
@@ -526,7 +506,7 @@ impl Painter<'_> {
                 frame.horizon.push(Sprite {
                     at,
                     half: rng.range(0.05, 0.10) * foot.scale,
-                    tone: Tone { role, light: rng.range(0.6, 1.0), alpha: 0.9, haze },
+                    tone: Tone { role, light: rng.range(0.6, 1.0), alpha: 1.0, haze },
                     mirrored: rng.unit() > 0.5,
                     leaf: None,
                 });
@@ -548,4 +528,9 @@ fn spread_tags(tags: &mut [Tag]) {
             tag.anchor.y = above.anchor.y + ROW;
         }
     }
+}
+
+/// Samples a tapered line at `count` even steps from 0 to 1.
+fn path(count: usize, at: impl Fn(f32) -> (V3, f32)) -> Vec<(V3, f32)> {
+    (0..count).map(|step| at(step as f32 / (count - 1) as f32)).collect()
 }

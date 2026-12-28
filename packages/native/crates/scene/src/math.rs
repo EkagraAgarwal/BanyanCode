@@ -115,9 +115,10 @@ impl Rng {
     /// Seeded from text, so an id always looks the same.
     pub fn from_text(text: &str) -> Self {
         // FNV-1a, because the standard hasher is not stable between runs.
-        Self(text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        }))
+        Self(
+            text.bytes()
+                .fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)),
+        )
     }
 
     pub fn next_u64(&mut self) -> u64 {

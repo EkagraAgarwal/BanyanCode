@@ -1,0 +1,296 @@
+//! The window: title bar, session list, stage, chat and time machine.
+
+use banyan_client::RunState;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Entity, FocusHandle, KeyBinding, SharedString, Subscription, Window, actions, div, px};
+
+use crate::settings::Settings;
+use crate::state::{AppState, Connection, Signal, Stage};
+use crate::theme::{self, Palette};
+use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+
+actions!(
+    banyan,
+    [
+        OpenPalette,
+        OpenSettings,
+        NewSession,
+        ToggleSessions,
+        ToggleChat,
+        ToggleTimeline,
+        ShowGrove,
+        ShowMap,
+        ShowFleet,
+        ShowReview,
+        ShowTerminal,
+        StopAgent,
+        GoLive
+    ]
+);
+
+/// A shortcut with the platform's main key: cmd on a Mac, ctrl elsewhere.
+macro_rules! main_key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(main_key!("k"), OpenPalette, None),
+        KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
+        KeyBinding::new(main_key!(","), OpenSettings, None),
+        KeyBinding::new(main_key!("n"), NewSession, None),
+        KeyBinding::new(main_key!("b"), ToggleSessions, None),
+        KeyBinding::new(main_key!("j"), ToggleChat, None),
+        KeyBinding::new(main_key!("shift-t"), ToggleTimeline, None),
+        KeyBinding::new(main_key!("1"), ShowGrove, None),
+        KeyBinding::new(main_key!("2"), ShowMap, None),
+        KeyBinding::new(main_key!("3"), ShowFleet, None),
+        KeyBinding::new(main_key!("4"), ShowReview, None),
+        KeyBinding::new(main_key!("5"), ShowTerminal, None),
+        KeyBinding::new(main_key!("."), StopAgent, None),
+        KeyBinding::new(main_key!("l"), GoLive, None),
+    ]);
+}
+
+pub struct Shell {
+    state: Entity<AppState>,
+    focus: FocusHandle,
+    sessions: Entity<sessions::Sessions>,
+    grove: Entity<grove::Grove>,
+    map: Entity<map::CodeMap>,
+    fleet: Entity<fleet::Fleet>,
+    review: Entity<review::Review>,
+    terminal: Entity<terminal::Terminal>,
+    chat: Entity<chat::Chat>,
+    timeline: Entity<timeline::TimelineBar>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Shell {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&state, window, |_, _, signal, window, cx| {
+                if let Signal::Notice(text) = signal {
+                    window.push_notification(Notification::warning(text.clone()), cx);
+                }
+            }),
+            cx.observe_global_in::<Settings>(window, |_, window, cx| theme::install(window, cx)),
+        ];
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            focus,
+            sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
+            grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
+            map: cx.new(|cx| map::CodeMap::new(state.clone(), window, cx)),
+            fleet: cx.new(|cx| fleet::Fleet::new(state.clone(), window, cx)),
+            review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
+            terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
+            chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
+            timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
+            state,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.show(stage, cx));
+    }
+
+    fn title_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = Settings::get(cx).clone();
+        let state = self.state.read(cx);
+        let session = state.active.as_ref().and_then(|id| state.store.session(id));
+        let title: SharedString = session
+            .and_then(|session| session.info.title.clone())
+            .unwrap_or_else(|| if session.is_some() { "Untitled session" } else { "New session" }.to_owned())
+            .into();
+        let family = state.family();
+        let sessions = || family.iter().filter_map(|id| state.store.session(id));
+        let working = sessions().filter(|session| session.run.is_live()).count();
+        let cost: f64 = sessions().map(|session| session.info.cost).sum();
+        let run = session.map_or(RunState::Idle, |session| session.run);
+        let (note, tone) = match &state.connection {
+            Connection::Live | Connection::Demo if working > 0 => (format!("{working} working"), p.lime),
+            Connection::Live => ("Ready".to_owned(), p.moss),
+            Connection::Demo => ("Demo".to_owned(), p.moss),
+            Connection::Starting(step) => (step.to_string(), p.amber),
+            Connection::Lost(_) => ("Reconnecting".to_owned(), p.amber),
+            Connection::Failed(_) => ("Not connected".to_owned(), p.coral),
+        };
+        let context = state.shown().and_then(|id| state.store.context_used(id));
+        TitleBar::new().h(px(44.)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
+            h_flex()
+                .w_full()
+                .pr_2()
+                .gap_3()
+                .child(
+                    Button::new("toggle-sessions")
+                        .ghost()
+                        .small()
+                        .icon(IconName::PanelLeft)
+                        .selected(settings.show_sessions)
+                        .tooltip("Sessions")
+                        .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
+                )
+                .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
+                .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
+                .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
+                .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
+                .when_some(context, |bar, used| {
+                    bar.child(div().text_sm().text_color(p.muted).child(format!("{:.0}% of context", used * 100.0)))
+                })
+                .child(
+                    Button::new("open-palette")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Search)
+                        .tooltip("Search commands, sessions and files")
+                        .on_click(cx.listener(|this, _, window, cx| palette::open(this.state.clone(), window, cx))),
+                )
+                .child(
+                    Button::new("open-settings")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Settings)
+                        .tooltip("Settings")
+                        .on_click(cx.listener(|this, _, window, cx| settings::open(this.state.clone(), window, cx))),
+                )
+                .child(
+                    Button::new("toggle-chat")
+                        .ghost()
+                        .small()
+                        .icon(IconName::PanelRight)
+                        .selected(settings.show_chat)
+                        .tooltip("Chat")
+                        .on_click(|_, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat)),
+                ),
+        )
+    }
+
+    fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.state.read(cx).stage;
+        let tabs = Stage::ALL.map(|(stage, label)| {
+            let active = stage == current;
+            div()
+                .id(label)
+                .px_3()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .text_sm()
+                .cursor_pointer()
+                .text_color(if active { p.text } else { p.muted })
+                .when(active, |tab| tab.bg(p.bg))
+                .hover(|tab| tab.text_color(p.text))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
+        });
+        let view = match current {
+            Stage::Grove => self.grove.clone().into_any_element(),
+            Stage::Map => self.map.clone().into_any_element(),
+            Stage::Fleet => self.fleet.clone().into_any_element(),
+            Stage::Review => self.review.clone().into_any_element(),
+            Stage::Terminal => self.terminal.clone().into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(
+                h_flex().h(px(48.)).px_3().flex_none().child(
+                    h_flex()
+                        .p(px(3.))
+                        .gap(px(2.))
+                        .rounded(px(10.))
+                        .bg(Palette::sheer(p.lifted, cx))
+                        .border_1()
+                        .border_color(p.line_strong)
+                        .children(tabs),
+                ),
+            )
+            .child(div().flex_1().min_h_0().child(view))
+            .when(Settings::get(cx).show_timeline, |stage| {
+                stage.child(
+                    div()
+                        .h(px(116.))
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(p.line)
+                        .bg(Palette::sheer(p.raised, cx))
+                        .child(self.timeline.clone()),
+                )
+            })
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::of(cx);
+        let settings = Settings::get(cx).clone();
+        let stage = self.stage(p, cx).into_any_element();
+        v_flex()
+            .id("shell")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(Palette::sheer(p.bg, cx))
+            .text_color(p.text)
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| palette::open(this.state.clone(), window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| settings::open(this.state.clone(), window, cx)))
+            .on_action(cx.listener(|this, _: &NewSession, _, cx| this.state.update(cx, |state, cx| state.close(cx))))
+            .on_action(|_: &ToggleSessions, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions))
+            .on_action(|_: &ToggleChat, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat))
+            .on_action(|_: &ToggleTimeline, _, cx| Settings::change(cx, |s| s.show_timeline = !s.show_timeline))
+            .on_action(cx.listener(|this, _: &ShowGrove, _, cx| this.show(Stage::Grove, cx)))
+            .on_action(cx.listener(|this, _: &ShowMap, _, cx| this.show(Stage::Map, cx)))
+            .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
+            .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
+            .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
+            .on_action(cx.listener(|this, _: &GoLive, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))))
+            .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
+                this.state.update(cx, |state, cx| {
+                    if let Some(id) = state.shown().cloned() {
+                        state.interrupt(&id, cx);
+                    }
+                })
+            }))
+            .child(self.title_bar(p, cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .when(settings.show_sessions, |row| {
+                        row.child(
+                            div()
+                                .w(px(250.))
+                                .flex_none()
+                                .border_r_1()
+                                .border_color(p.line)
+                                .bg(Palette::sheer(p.raised, cx))
+                                .child(self.sessions.clone()),
+                        )
+                    })
+                    .child(if settings.show_chat {
+                        h_resizable("main")
+                            .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
+                            .child(
+                                resizable_panel()
+                                    .size(px(settings.chat_width))
+                                    .size_range(px(320.)..px(900.))
+                                    .child(self.chat.clone()),
+                            )
+                            .into_any_element()
+                    } else {
+                        stage
+                    }),
+            )
+    }
+}

@@ -1,8 +1,8 @@
 //! The living banyan: one session as a tree.
 //!
 //! The lead agent is the trunk. Every subagent is a limb, every tool call a
-//! leaf. When a subagent finishes, its limb drops an aerial root and a pulse of
-//! light runs back into the trunk, the way a real banyan props up its canopy.
+//! leaf. When a subagent finishes, its limb drops an aerial root and a run of
+//! sap carries the result back into the trunk, the way a real banyan props up its canopy.
 //!
 //! [`Tree`] holds the shape and only changes when the session does. [`Tree::frame`]
 //! turns it into flat drawing instructions for one moment and one camera.
@@ -10,13 +10,13 @@
 mod frame;
 mod shape;
 
-pub use frame::{Frame, Glow, Look, Neighbour, Sprite, Stroke, Tag, Tone};
+pub use frame::{Frame, Look, Neighbour, Sprite, Stroke, Tag, Tone};
 pub use shape::Tree;
 
 /// What a limb's agent is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Growth {
-    /// Working now: sap runs and the limb glows.
+    /// Working now: sap runs and leaves fall.
     Growing,
     /// Needs an answer from the user.
     Waiting,
@@ -44,7 +44,10 @@ pub enum Role {
     Sap,
     Attention,
     Error,
-    Firefly,
+    /// Top of the voxel island.
+    Grass,
+    /// Sides of the voxel island.
+    Soil,
 }
 
 /// One agent. `parent` is an index into the same slice; the first entry is the lead.

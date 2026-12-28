@@ -1,3 +1,59 @@
+//! BanyanCode as a native desktop app: a client of the background service.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod settings;
+mod shell;
+mod state;
+mod theme;
+mod views;
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::prelude::*;
+use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
+
+use crate::settings::Settings;
+use crate::shell::Shell;
+use crate::state::{AppState, Source};
+
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
-    let _ = gpui::px(1.0);
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .with_writer(std::io::stderr)
+        .init();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let demo = arguments.iter().any(|argument| argument == "--demo");
+    let directory = arguments
+        .iter()
+        .find(|argument| !argument.starts_with("--"))
+        .map(|argument| std::path::absolute(argument).unwrap_or_else(|_| argument.into()).display().to_string());
+
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        Settings::load(cx);
+        shell::bind_keys(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
+            window_min_size: Some(size(px(760.), px(520.))),
+            app_id: Some("banyancode-desktop".into()),
+            ..TitleBar::window_options()
+        };
+        let source = if demo { Source::Demo } else { Source::Service { directory } };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            window.set_window_title("BanyanCode");
+            theme::install(window, cx);
+            window.observe_window_appearance(theme::install).detach();
+            let state = cx.new(|cx| AppState::new(source, cx));
+            cx.new(|cx| Shell::new(state, window, cx))
+        })
+        .detach_and_log_err(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+    });
 }

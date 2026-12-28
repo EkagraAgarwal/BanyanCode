@@ -36,3 +36,23 @@ cargo test -p banyan-client -p banyan-scene
 cargo clippy --workspace -- -D warnings
 cargo run -p banyan-app -- --demo       # scripted session: no server, no model
 ```
+
+## Working on a view
+
+- `AppState` (`state.rs`) is the only shared state. Read it with `state.read(cx)`, change it through its methods, subscribe to `Signal` and ignore what you do not show.
+- `state.call(...)` runs an API request and tells the user when it fails. The answer to an action arrives as an event, so do not patch the store.
+- Draw the moment `state.moment()`: when `state.playhead` is set, the user looks at the past, and nothing newer than it may show.
+- `Palette::of(cx)` gives colours; `Palette::sheer(color, cx)` is for large surfaces, so the window backdrop can show through. Text, inputs and menus stay solid.
+- Components come from `gpui_kit::component` (`button`, `input`, `menu`, `select`, `text::TextView`, `resizable`, `dialog` and so on). Their source is in the cargo registry (`gpui-component-1.2.0`, `gpui-base-1.2.0`, `gpui-0.3.0`): read it before guessing a signature. Dialogs, sheets and notifications are drawn by the window root.
+- `use gpui_kit::prelude::*;` brings in the traits.
+
+## Seeing it
+
+Build with `--features driver`, then drive the real window over stdin. It needs no focus and does not take the mouse:
+
+```sh
+export GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1440x900 BANYANCODE_DESKTOP_SETTINGS=<a scratch file>
+printf 'wait 1500\nclick label:Agents\nscreenshot D:/some/where.png\nquit\n' | <target dir>/debug/banyancode-desktop --demo
+```
+
+Commands: `find`, `click label:X | id:X | role:X`, `move`, `drag`, `scroll`, `key ctrl-k`, `type text`, `wait <ms>`, `screenshot <path>`, `resize`, `appearance light|dark`, `quit`. Look at the picture before saying a view is done, in light and dark, at 1440x900 and 900x600.

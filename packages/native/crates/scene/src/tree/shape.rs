@@ -6,6 +6,8 @@ use crate::math::{Rng, V3, bezier, v3};
 
 /// Leaves drawn per tree at most. Past this, new leaves replace the oldest.
 const MAX_LEAVES: usize = 1400;
+/// Twig index for leaves that sit around the very end of their limb.
+pub(super) const TIP: usize = usize::MAX;
 pub(super) const TRUNK_TOP: f32 = 3.5;
 
 #[derive(Clone, Debug)]
@@ -64,6 +66,7 @@ pub(super) struct Leaf {
 pub struct Tree {
     pub(super) limbs: Vec<Limb>,
     pub(super) leaves: Vec<Leaf>,
+    pub(super) roots: Vec<Root>,
     /// The whole tree grows in from this moment when a session opens.
     pub(super) opened: f32,
 }
@@ -89,6 +92,7 @@ impl Tree {
                 let limb = grow(input, parent, slot, &self.limbs);
                 self.limbs.push(limb);
             }
+            self.roots = limbs.first().map(|lead| roots(&lead.id)).unwrap_or_default();
         }
         for (known, input) in self.limbs.iter_mut().zip(limbs) {
             known.state = input.state;
@@ -112,8 +116,12 @@ impl Tree {
         for (ix, limb) in self.limbs.iter().enumerate() {
             let count = (if limb.parent.is_none() { 150 } else { 64 } + calls[ix] * 5).min(share);
             let mut rng = Rng::from_text(&limb.id);
-            self.leaves.extend((0..count).map(|_| {
+            self.leaves.extend((0..count).map(|nth| {
                 let mut leaf = place(limb, ix, &mut rng);
+                // Every fifth leaf gathers at the end of the limb, or its bare tip would stick out.
+                if limb.parent.is_some() && nth % 5 == 0 {
+                    leaf.twig = TIP;
+                }
                 leaf.born = limb.born + 0.5 + rng.unit() * 1.6;
                 leaf
             }));
@@ -174,7 +182,8 @@ impl Limb {
     pub fn half_width(&self, t: f32) -> f32 {
         let taper = 1.0 - t * 0.78;
         // Banyan trunks and limbs flare where they meet what holds them up.
-        let flare = if self.parent.is_none() { (1.0 - t * 4.0).max(0.0).powi(2) * 0.9 } else { (1.0 - t * 7.0).max(0.0) * 0.5 };
+        let flare =
+            if self.parent.is_none() { (1.0 - t * 4.0).max(0.0).powi(2) * 0.9 } else { (1.0 - t * 7.0).max(0.0) * 0.5 };
         self.radius * (taper + flare)
     }
 }
@@ -220,16 +229,18 @@ fn grow(input: &LimbInput, parent: Option<usize>, slot: usize, limbs: &[Limb]) -
             let nested = holder.parent.is_some();
             // A limb's own subagents keep growing outward, on the side the limb already leans to.
             let side = if nested { (holder.curve[3].x - holder.curve[0].x).signum() } else { side };
-            let from = holder.at(if nested { 0.45 + 0.12 * (slot % 4) as f32 } else { (attach - round * 0.07).max(0.3) });
+            let attach = if nested { 0.45 + 0.12 * (slot % 4) as f32 } else { (attach - round * 0.07).max(0.3) };
+            let from = holder.at(attach);
             let reach = reach * if nested { 1.35 } else { 2.95 } * (1.0 - round * 0.12) * rng.range(0.94, 1.08);
             let turn = (slot as f32 * 2.4 + rng.range(-0.3, 0.3)).sin();
             let rise = if nested { rng.range(0.25, 0.7) } else { rng.range(0.55, 0.95) };
             let tip = from + v3(side * reach, rise, turn * reach * 0.55);
             Limb {
+                // Leaving along the holder's own direction makes the join a smooth fork.
                 curve: [
-                    from,
-                    from + v3(side * reach * 0.28, rise * 0.75, turn * reach * 0.1),
-                    from + v3(side * reach * 0.66, rise * 1.2, turn * reach * 0.4),
+                    holder.at(attach - 0.17),
+                    from + v3(side * reach * 0.1, rise * 0.12, turn * reach * 0.04),
+                    from + v3(side * reach * 0.52, rise * 1.12, turn * reach * 0.3),
                     tip,
                 ],
                 radius: if nested { 0.062 } else { 0.115 },
@@ -267,20 +278,25 @@ fn dress(mut limb: Limb, rng: &mut Rng) -> Limb {
         let spread = ix as f32 / (count - 1) as f32;
         let side = if ix % 2 == 0 { 1.0 } else { -1.0 };
         let from = if trunk { 0.74 + spread * 0.26 } else { 0.34 + spread * 0.66 };
-        let base = limb.at(from);
+        let base = limb.at((from - 0.07).max(0.0));
+        let leaving = limb.at((from + 0.03).min(1.0));
         let length = if trunk { rng.range(1.0, 1.6) } else { rng.range(0.5, 0.85) } * (1.1 - spread * 0.25);
         let turn = rng.range(-1.0, 1.0);
         let outward = if trunk {
             v3(side * length * rng.range(0.55, 1.0), length * rng.range(0.35, 0.85), turn * length * 0.75)
         } else {
             let lean = (limb.curve[3].x - limb.curve[0].x).signum();
-            v3(lean * length * rng.range(0.25, 0.75), side.max(-0.35) * length * rng.range(0.4, 0.8), turn * length * 0.7)
+            v3(
+                lean * length * rng.range(0.25, 0.75),
+                side.max(-0.35) * length * rng.range(0.4, 0.8),
+                turn * length * 0.7,
+            )
         };
         limb.twigs.push(Twig {
             from,
             curve: [
                 base,
-                base + v3(outward.x * 0.25, outward.y * 0.6, outward.z * 0.2),
+                leaving + v3(outward.x * 0.16, outward.y * 0.3, outward.z * 0.12),
                 base + v3(outward.x * 0.7, outward.y * 1.05, outward.z * 0.7),
                 base + outward,
             ],
@@ -321,4 +337,34 @@ fn place(limb: &Limb, ix: usize, rng: &mut Rng) -> Leaf {
         mirrored: rng.unit() > 0.5,
         seed: rng.unit() * 100.0,
     }
+}
+
+/// A buttress root at the foot of the trunk: its curve, how thick it starts, which way it runs.
+#[derive(Clone, Debug)]
+pub(super) struct Root {
+    pub curve: [V3; 4],
+    pub width: f32,
+    pub toward: V3,
+}
+
+fn roots(id: &str) -> Vec<Root> {
+    const COUNT: usize = 11;
+    let mut rng = Rng::from_text(id);
+    (0..COUNT)
+        .map(|ix| {
+            let turn = ix as f32 / COUNT as f32 * std::f32::consts::TAU + rng.range(0.0, 0.35);
+            let (reach, top) = (rng.range(0.75, 1.5), rng.range(0.75, 1.25));
+            let toward = v3(turn.cos(), 0.0, turn.sin() * 0.8);
+            Root {
+                curve: [
+                    toward * 0.02 + v3(0.0, top, 0.0),
+                    toward * 0.13 + v3(0.0, top * 0.42, 0.0),
+                    toward * 0.34 + v3(0.0, 0.045, 0.0),
+                    toward * reach + v3(0.0, 0.005, 0.0),
+                ],
+                width: rng.range(0.15, 0.2),
+                toward,
+            }
+        })
+        .collect()
 }

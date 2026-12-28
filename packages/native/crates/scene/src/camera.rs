@@ -60,11 +60,7 @@ impl Camera {
     /// World point under a screen position, on the plane through the focus.
     pub fn unproject(&self, at: V2) -> V3 {
         let zoom = self.zoom.value.max(f32::EPSILON);
-        let flat = V3 {
-            x: (at.x - self.viewport.x * 0.5) / zoom,
-            y: -(at.y - self.viewport.y * 0.5) / zoom,
-            z: 0.0,
-        };
+        let flat = V3 { x: (at.x - self.viewport.x * 0.5) / zoom, y: -(at.y - self.viewport.y * 0.5) / zoom, z: 0.0 };
         let turned = flat.rotate_x(-self.pitch.value).rotate_y(-self.yaw.value);
         turned + V3 { x: self.focus[0].value, y: self.focus[1].value, z: self.focus[2].value }
     }
