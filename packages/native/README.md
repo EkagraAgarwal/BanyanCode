@@ -65,6 +65,10 @@ A `.sha256` file sits next to the archive.
 Use `--target` for a Rust triple, and `--skip-build` to pack a binary
 that is already built.
 
+## Pictures
+
+`bun script/pictures.ts` takes the pictures in `docs/pictures` from the running demo, dark and light. `--check` says which views no longer look like them.
+
 ## Layout
 
 - `crates/client`: the API, the event stream and the store that folds events into sessions. No UI.
