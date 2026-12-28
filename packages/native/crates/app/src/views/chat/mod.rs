@@ -131,7 +131,7 @@ impl Chat {
                     .and_then(|id| state.store.session(id))
                     .and_then(|session| session.info.revert.as_ref())
                     .map(|revert| revert.message.as_str());
-                self.builder.rows(&known.messages, state.playhead, revert)
+                self.builder.rows(&known.messages, known.older.is_some(), state.playhead, revert)
             }
             None => Vec::new(),
         };

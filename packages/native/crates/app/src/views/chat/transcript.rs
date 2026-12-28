@@ -116,10 +116,16 @@ impl Builder {
     }
 
     /// `until` is the moment being looked at. `revert` hides that message and everything after.
-    pub fn rows(&mut self, messages: &[Message], until: Option<Millis>, revert: Option<&str>) -> Vec<Row> {
+    pub fn rows(
+        &mut self,
+        messages: &[Message],
+        partial: bool,
+        until: Option<Millis>,
+        revert: Option<&str>,
+    ) -> Vec<Row> {
         let mut rows: Vec<Row> = Vec::with_capacity(messages.len() * 2);
         let mut group: Vec<(SharedString, Rc<Item>)> = Vec::new();
-        let mut turn = Turn::default();
+        let mut turn = Turn { partial, ..Default::default() };
         for message in messages {
             if revert.is_some_and(|id| id == &*message.id) {
                 break;
@@ -155,6 +161,7 @@ impl Builder {
 
 #[derive(Default)]
 struct Turn {
+    partial: bool,
     start: Option<Millis>,
     cost: f64,
     files: Vec<SharedString>,
@@ -185,6 +192,7 @@ impl Turn {
 
     fn end(&mut self, message: &Message, outcome: Option<Outcome>, error: Option<&str>) -> Row {
         let turn = std::mem::take(self);
+        let turn = if turn.partial { Turn::default() } else { turn };
         let seconds = turn.start.map(|start| (message.time.created - start) / 1000.0);
         let tone = match outcome {
             Some(Outcome::Failed) => Tone::Error,
@@ -606,7 +614,7 @@ mod tests {
                 ],
             ),
         ];
-        let rows = Builder::default().rows(&messages, None, None);
+        let rows = Builder::default().rows(&messages, false, None, None);
         assert_eq!(rows.len(), 2);
         let Kind::Group(items) = &rows[0].kind else { panic!("expected a group") };
         assert_eq!(group_label(items), "Read 2 files, searched once");
@@ -627,12 +635,12 @@ mod tests {
             assistant("m2", 90.0, vec![Part::Text { text: "later".into() }]),
         ];
         let mut builder = Builder::default();
-        let rows = builder.rows(&messages, Some(15.0), None);
+        let rows = builder.rows(&messages, false, Some(15.0), None);
         assert_eq!(rows.len(), 1);
         let Kind::One(item) = &rows[0].kind else { panic!("expected one") };
         let Item::Tool(call) = &**item else { panic!("expected a tool") };
         assert!(call.live, "it had not finished at that moment");
-        assert_eq!(builder.rows(&messages, None, None).len(), 3);
+        assert_eq!(builder.rows(&messages, false, None, None).len(), 3);
     }
 
     #[test]
@@ -642,9 +650,9 @@ mod tests {
             assistant("m2", 2.0, vec![Part::Text { text: "two".into() }]),
         ];
         let mut builder = Builder::default();
-        let before = builder.rows(&messages, None, None);
+        let before = builder.rows(&messages, false, None, None);
         messages[1] = assistant("m2", 2.0, vec![Part::Text { text: "two more".into() }]);
-        let after = builder.rows(&messages, None, None);
+        let after = builder.rows(&messages, false, None, None);
         assert!(before[0].same(&after[0]));
         assert!(!before[1].same(&after[1]));
     }
@@ -657,10 +665,22 @@ mod tests {
             assistant("m2", 3_000.0, Vec::new()),
             message("i", 135_000.0, MessageBody::Idle { outcome: Some(Outcome::Succeeded), error: None }),
         ];
-        let rows = Builder::default().rows(&messages, None, None);
+        let rows = Builder::default().rows(&messages, false, None, None);
         let Some(Kind::End { text, files, .. }) = rows.last().map(|row| &row.kind) else { panic!("no end") };
         assert_eq!(&**text, "Done · 2m 14s · $0.50 · 1 file changed");
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn a_turn_that_began_on_an_older_page_gives_no_totals() {
+        let idle = message("i", 9_000.0, MessageBody::Idle { outcome: Some(Outcome::Succeeded), error: None });
+        let messages = [assistant("m80", 3_000.0, Vec::new()), idle];
+        let end = |rows: Vec<Row>| match &rows.last().map(|row| &row.kind) {
+            Some(Kind::End { text, .. }) => text.to_string(),
+            _ => panic!("no end"),
+        };
+        assert_eq!(end(Builder::default().rows(&messages, true, None, None)), "Done");
+        assert_eq!(end(Builder::default().rows(&messages, false, None, None)), "Done · 6s · $0.25 · 1 file changed");
     }
 
     #[test]
@@ -678,9 +698,9 @@ mod tests {
             })
             .collect();
         let mut builder = Builder::default();
-        assert_eq!(builder.rows(&messages, None, None).len(), 10_000);
+        assert_eq!(builder.rows(&messages, false, None, None).len(), 10_000);
         let started = std::time::Instant::now();
-        assert_eq!(builder.rows(&messages, None, None).len(), 10_000);
+        assert_eq!(builder.rows(&messages, false, None, None).len(), 10_000);
         assert!(started.elapsed().as_millis() < 100, "{:?}", started.elapsed());
     }
 
@@ -711,9 +731,9 @@ mod tests {
         body.error = Some(banyan_client::StructuredError { message: "overloaded".into(), ..Default::default() });
         let messages = [failed];
         let mut builder = Builder::default();
-        assert_eq!(builder.rows(&messages, Some(20.0), None).len(), 1);
-        assert_eq!(builder.rows(&messages, Some(60.0), None).len(), 2);
-        assert_eq!(builder.rows(&messages, None, None).len(), 2);
+        assert_eq!(builder.rows(&messages, false, Some(20.0), None).len(), 1);
+        assert_eq!(builder.rows(&messages, false, Some(60.0), None).len(), 2);
+        assert_eq!(builder.rows(&messages, false, None, None).len(), 2);
     }
 
     #[test]
@@ -726,11 +746,11 @@ mod tests {
             matches!(&**item, Item::Thought { live: true, .. })
         };
         let mut builder = Builder::default();
-        assert!(live(&builder.rows(&messages, None, None)));
+        assert!(live(&builder.rows(&messages, false, None, None)));
         messages[0].time.completed = Some(40.0);
-        assert!(!live(&builder.rows(&messages, None, None)));
-        assert!(live(&builder.rows(&messages, Some(20.0), None)));
-        assert!(!live(&builder.rows(&messages, Some(45.0), None)));
+        assert!(!live(&builder.rows(&messages, false, None, None)));
+        assert!(live(&builder.rows(&messages, false, Some(20.0), None)));
+        assert!(!live(&builder.rows(&messages, false, Some(45.0), None)));
     }
 
     #[test]
@@ -754,7 +774,7 @@ mod tests {
             let Item::Tool(call) = &**item else { panic!("expected a tool") };
             (call.live, call.failed.is_some())
         };
-        assert_eq!(call(&builder.rows(&messages, None, None)), (false, true));
-        assert_eq!(call(&builder.rows(&messages, Some(20.0), None)), (true, false));
+        assert_eq!(call(&builder.rows(&messages, false, None, None)), (false, true));
+        assert_eq!(call(&builder.rows(&messages, false, Some(20.0), None)), (true, false));
     }
 }
