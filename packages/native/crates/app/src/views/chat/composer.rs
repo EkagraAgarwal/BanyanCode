@@ -708,47 +708,53 @@ impl Render for Composer {
             ))
         };
         let controls = h_flex()
+            .flex_wrap()
             .gap_1()
             .child(picker("pick-model", model_name, Menu::Models, cx).tooltip("Model"))
             .when_some(variant, |row, variant| {
                 row.child(picker("pick-variant", variant, Menu::Variants, cx).tooltip("Model variant"))
             })
             .child(picker("pick-agent", agent_name, Menu::Agents, cx).tooltip("Agent"))
-            .child(div().flex_1())
-            .when(running, |row| {
-                row.child(
-                    Button::new("queue")
-                        .ghost()
-                        .xsmall()
-                        .label("Queue for after")
-                        .selected(self.queue)
-                        .tooltip("Send after the agent finishes, instead of steering it now")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.queue = !this.queue;
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(if running && empty {
-                Button::new("stop")
-                    .small()
-                    .label("Stop")
-                    .tooltip("Stop the agent (Esc)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(id) = this.running(cx) {
-                            this.state.update(cx, |state, cx| state.interrupt(&id, cx));
-                        }
-                    }))
-                    .into_any_element()
-            } else {
-                Button::new("send")
-                    .primary()
-                    .small()
-                    .icon(IconName::ArrowUp)
-                    .tooltip("Send (Enter)")
-                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-                    .into_any_element()
-            });
+            .child(
+                h_flex()
+                    .flex_none()
+                    .ml_auto()
+                    .gap_1()
+                    .when(running, |row| {
+                        row.child(
+                            Button::new("queue")
+                                .ghost()
+                                .xsmall()
+                                .label("Queue for after")
+                                .selected(self.queue)
+                                .tooltip("Send after the agent finishes, instead of steering it now")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.queue = !this.queue;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(if running && empty {
+                        Button::new("stop")
+                            .small()
+                            .label("Stop")
+                            .tooltip("Stop the agent (Esc)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(id) = this.running(cx) {
+                                    this.state.update(cx, |state, cx| state.interrupt(&id, cx));
+                                }
+                            }))
+                            .into_any_element()
+                    } else {
+                        Button::new("send")
+                            .primary()
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .tooltip("Send (Enter)")
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                            .into_any_element()
+                    }),
+            );
         let queued = self.queued(p, cx);
         let attached = h_flex().flex_wrap().gap_1().children(self.attached.iter().enumerate().map(|(ix, attached)| {
             h_flex()
