@@ -5,13 +5,15 @@ pub mod gallery;
 mod gallery_data;
 pub mod hub;
 // Shared by the scheme features.
+pub mod arrange;
+pub mod keys;
+pub mod split;
+pub mod status;
+pub mod studio;
 #[allow(dead_code)]
 pub mod tint;
 #[allow(dead_code)]
 pub mod trial;
-pub mod studio;
-pub mod keys;
-pub mod split;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -72,6 +74,7 @@ pub const FEATURES: &[Feature] = &[
     split::FEATURE,
     // Focus mode
     // Status bar
+    status::FEATURE,
     // Top bar
     // Settings history
     // Settings search
