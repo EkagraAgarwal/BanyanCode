@@ -116,11 +116,11 @@ impl Asks {
                             .label("Allow once")
                             .on_click(cx.listener(move |this, _, _, cx| this.answer(&once, PermissionReply::Once, cx))),
                     )
-                    .child(
-                        button("always").label("Always allow").on_click(
+                    .when(request.save.as_ref().is_some_and(|save| !save.is_empty()), |row| {
+                        row.child(button("always").label("Always allow").on_click(
                             cx.listener(move |this, _, _, cx| this.answer(&always, PermissionReply::Always, cx)),
-                        ),
-                    )
+                        ))
+                    })
                     .child(div().flex_1())
                     .when(!denying, |row| {
                         row.child(button("why").ghost().label("Deny with a reason").on_click(cx.listener(
