@@ -477,11 +477,16 @@ impl Render for Sessions {
                 }
                 cx.propagate();
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
-                "up" => this.step(-1, cx),
-                "down" => this.step(1, cx),
-                "enter" => this.open_selected(cx),
-                _ => {}
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.focus.is_focused(window) {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "up" => this.step(-1, cx),
+                    "down" => this.step(1, cx),
+                    "enter" => this.open_selected(cx),
+                    _ => {}
+                }
             }))
             .child(
                 h_flex().px_2().gap_1().child(div().flex_1().min_w_0().child(self.switcher(cx))).child(
