@@ -163,8 +163,8 @@ impl Shell {
         let run = session.map_or(RunState::Idle, |session| session.run);
         let (note, tone) = match &state.connection {
             Connection::Live | Connection::Demo if working > 0 => (format!("{working} working"), p.lime),
-            Connection::Live => ("Ready".to_owned(), p.moss),
-            Connection::Demo => ("Demo".to_owned(), p.moss),
+            Connection::Live => ("Ready".to_owned(), p.leaf),
+            Connection::Demo => ("Demo".to_owned(), p.leaf),
             Connection::Starting(step) => (step.to_string(), p.amber),
             Connection::Lost(_) => ("Reconnecting".to_owned(), p.amber),
             Connection::Failed(_) => ("Not connected".to_owned(), p.coral),

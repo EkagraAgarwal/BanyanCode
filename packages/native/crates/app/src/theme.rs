@@ -263,6 +263,9 @@ pub fn contrast(a: Hsla, b: Hsla) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// How much red a red button takes on under the mouse, with its red label still readable.
+const DANGER_HOVER: f32 = 0.14;
+
 /// A scheme being tried out. It is shown but never saved.
 #[derive(Default)]
 struct Preview(Option<String>);
@@ -345,6 +348,11 @@ pub fn install(window: &mut Window, cx: &mut App) {
         c.button_secondary_active = p.line_strong;
         c.button_secondary_foreground = p.text;
         c.danger = p.coral;
+        c.danger_foreground = p.bg;
+        c.button_danger = p.coral.opacity(0.1);
+        c.button_danger_hover = p.coral.opacity(DANGER_HOVER);
+        c.button_danger_active = p.coral.opacity(0.2);
+        c.button_danger_foreground = p.coral;
         c.success = p.leaf;
         c.warning = p.amber;
         c.info = p.sky;
@@ -401,6 +409,9 @@ mod tests {
             for dark in [true, false] {
                 let palette = scheme.palette(dark);
                 assert!(contrast(palette.text, palette.bg) >= 4.5, "{}", scheme.id);
+                let button = mix(palette.bg, palette.coral, DANGER_HOVER);
+                assert!(contrast(palette.coral, button) >= 4.5, "{}", scheme.id);
+                assert!(contrast(palette.leaf, palette.raised) >= 4.5, "{}", scheme.id);
             }
         }
     }
