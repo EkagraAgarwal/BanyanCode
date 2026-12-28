@@ -94,16 +94,18 @@ impl Chat {
                     .items_end()
                     .gap_1()
                     .pt_2()
-                    .child(
-                        div()
-                            .max_w(relative(0.88))
-                            .px_3()
-                            .py_2()
-                            .rounded(px(12.))
-                            .bg(p.lifted)
-                            .line_height(relative(1.55))
-                            .child(TextView::markdown(ElementId::from(key.clone()), text.clone())),
-                    )
+                    .when(!text.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .max_w(relative(0.88))
+                                .px_3()
+                                .py_2()
+                                .rounded(px(12.))
+                                .bg(p.lifted)
+                                .line_height(relative(1.55))
+                                .child(text.clone()),
+                        )
+                    })
                     .when(!files.is_empty(), |card| {
                         card.child(
                             h_flex().flex_wrap().gap_1().children(files.iter().map(|file| chip(file.clone(), p))),
