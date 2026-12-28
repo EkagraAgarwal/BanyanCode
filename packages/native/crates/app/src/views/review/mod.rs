@@ -515,14 +515,40 @@ impl Review {
         let list: String = self
             .marks
             .notes
-            .drain(..)
+            .iter()
             .map(|note| {
                 let old = if note.side == DiffSide::Original { " (removed line)" } else { "" };
                 format!("\n- {}:{}{old}: {}", note.path, note.line, note.text)
             })
             .collect();
         let prompt = Prompt { text: format!("Please make these changes:{list}"), ..Default::default() };
-        self.state.update(cx, |state, cx| state.send(prompt, cx));
+        cx.notify();
+        let state = self.state.read(cx);
+        let (api, demo) = (state.api.as_ref(), state.demo.is_some());
+        let request = match (api, state.shown()) {
+            (None, _) if !demo => return self.keep_notes("the service is not connected", cx),
+            (Some(api), Some(id)) if !demo => api.prompt(id, prompt),
+            _ => {
+                self.marks.notes.clear();
+                return self.state.update(cx, |state, cx| state.send(prompt, cx));
+            }
+        };
+        let (session, notes) = (self.session.clone(), std::mem::take(&mut self.marks.notes));
+        self.state.update(cx, |state, cx| state.seek(None, cx));
+        cx.spawn(async move |this, cx| {
+            let Err(error) = request.await else { return };
+            this.update(cx, |this, cx| {
+                this.marks_of(&session).notes.splice(0..0, notes);
+                this.keep_notes(&error.to_string(), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn keep_notes(&mut self, why: &str, cx: &mut Context<Self>) {
+        let text = format!("Could not send the comments, so they are still here: {why}.");
+        self.state.update(cx, |state, cx| state.notice(text, cx));
         cx.notify();
     }
 
