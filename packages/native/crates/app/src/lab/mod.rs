@@ -5,6 +5,8 @@
 pub mod eye;
 pub mod library;
 pub mod parts;
+pub mod timelapse;
+pub mod tunnels;
 
 use std::collections::HashMap;
 
@@ -27,7 +29,10 @@ macro_rules! views {
     };
 }
 
-views! {}
+views! {
+    timelapse;
+    tunnels;
+}
 
 /// What a lab view gets to work with.
 #[derive(Clone)]
