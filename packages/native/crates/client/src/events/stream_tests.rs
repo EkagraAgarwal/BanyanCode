@@ -221,6 +221,32 @@ fn repeated_failures_are_reported_once_and_retried_with_growing_pauses() {
 }
 
 #[test]
+fn connections_that_drop_at_once_are_retried_with_growing_pauses() {
+    let limits = Limits { last_retry: Duration::from_millis(300), ..QUICK };
+    run(async move {
+        let server = FakeServer::start(move |number, mut peer| async move {
+            peer.open().await;
+            peer.chunk(HELLO).await;
+            if number == 5 {
+                tokio::time::sleep(limits.last_retry * 11 / 10).await;
+            }
+        })
+        .await;
+        let stream = subscribe_within(server.api.clone(), limits);
+        let mut connects = Vec::new();
+        while connects.len() < 7 {
+            assert_eq!(word(&stream).await, "connected");
+            connects.push(Instant::now());
+            assert!(matches!(next(&stream).await, StreamItem::Disconnected { .. }));
+        }
+        // 5, 10, 20, 40 and 80 ms at least.
+        assert!(connects[5] - connects[0] >= Duration::from_millis(155), "{connects:?}");
+        // The sixth held for 330 ms, so the seventh follows after 5 ms and not 160.
+        assert!(connects[6] - connects[5] < Duration::from_millis(480), "{connects:?}");
+    });
+}
+
+#[test]
 fn the_task_ends_when_the_receiver_is_dropped() {
     run(async {
         let (left, gone) = async_channel::bounded::<()>(1);

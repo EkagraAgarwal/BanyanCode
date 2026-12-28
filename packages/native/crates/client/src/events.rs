@@ -101,10 +101,14 @@ async fn follow(api: Api, sender: Sender<StreamItem>, limits: Limits) {
     let mut reported = false;
     loop {
         let mut connected = false;
+        let opened = Instant::now();
         let reason = read(&api, &sender, &mut connected, limits).await;
         if connected {
-            delay = limits.first_retry;
             reported = false;
+            // Every connection makes the app fetch everything again, so one that drops at once must not retry at once.
+            if opened.elapsed() >= limits.last_retry {
+                delay = limits.first_retry;
+            }
         }
         if !reported {
             reported = true;
