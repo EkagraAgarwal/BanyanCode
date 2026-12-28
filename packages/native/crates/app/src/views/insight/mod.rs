@@ -3,6 +3,7 @@
 
 mod bands;
 mod catchup;
+mod context;
 mod decisions;
 mod desk;
 mod gantt;
@@ -74,5 +75,11 @@ pub const LENSES: &[Lens] = &[
         name: "Money",
         about: "What a session cost, what the tokens were for, and when a budget runs out.",
         build: ledger::build,
+    },
+    Lens {
+        id: "context",
+        name: "Context X-ray",
+        about: "What fills an agent's context window at every step, and what is carried for nothing.",
+        build: context::build,
     },
 ];

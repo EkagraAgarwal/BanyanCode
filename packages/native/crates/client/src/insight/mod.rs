@@ -5,6 +5,7 @@
 
 pub mod case;
 pub mod catchup;
+pub mod context;
 pub mod decisions;
 pub mod gantt;
 pub mod ledger;
