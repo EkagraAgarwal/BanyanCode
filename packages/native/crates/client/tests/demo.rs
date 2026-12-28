@@ -364,7 +364,7 @@ fn reply_ends_idle() {
         .collect();
     assert!(user_texts.contains(&prompt));
 
-    let mut reply_tools = 0_usize;
+    let (mut replies, mut reply_tools) = (0, 0);
     for message in &transcript.messages {
         let MessageBody::Assistant(assistant) = &message.body else { continue };
         let joined: String = assistant
@@ -378,15 +378,117 @@ fn reply_ends_idle() {
             .join("");
         if joined.contains("This reply is scripted") {
             assert!(joined.contains("no model wrote it"));
-            for part in &assistant.content {
-                if let Part::Tool(tool) = part {
-                    reply_tools += 1;
-                    assert_eq!(tool.name, "read");
-                    assert!(matches!(tool.state, ToolState::Completed { .. }));
-                }
+            replies += 1;
+        }
+        for part in &assistant.content {
+            if let Part::Tool(tool) = part
+                && tool.id.starts_with("call_demo_reply_")
+            {
+                reply_tools += 1;
+                assert_eq!(tool.name, "read");
+                assert!(matches!(tool.state, ToolState::Completed { .. }));
             }
         }
     }
-    assert_eq!(reply_tools, 1);
+    assert_eq!((replies, reply_tools), (1, 1));
     assert_message_ids_unique(store.transcripts.values().map(|transcript| transcript.messages.as_slice()));
+}
+
+#[derive(Default)]
+struct Run {
+    live: bool,
+    step: Option<String>,
+    parts: HashSet<&'static str>,
+    tools: Vec<(String, bool)>,
+    finish: Option<String>,
+}
+
+/// Checks what a real run always holds to, and lists every event that breaks it.
+fn impossible(seed: &Seed, beats: &[Beat]) -> Vec<String> {
+    let mut runs: std::collections::HashMap<String, Run> = Default::default();
+    for (session, messages) in &seed.messages {
+        let info = seed.sessions.iter().find(|info| info.id == *session).unwrap();
+        let mut run = Run { live: info.time.busy > info.time.idle, ..Default::default() };
+        for message in messages {
+            let MessageBody::Assistant(assistant) = &message.body else { continue };
+            run.finish = assistant.finish.clone();
+            if message.time.completed.is_some() {
+                continue;
+            }
+            run.step = Some(message.id.to_string());
+            for part in &assistant.content {
+                if let Part::Tool(tool) = part {
+                    run.tools.push((tool.id.clone(), !tool.state.is_live()));
+                }
+            }
+        }
+        runs.insert(session.to_string(), run);
+    }
+    let mut wrong = Vec::new();
+    for beat in beats {
+        let event = &beat.event;
+        let Some(session) = event.str("sessionID") else { continue };
+        let run = runs.entry(session.to_owned()).or_default();
+        let kind = event.kind.as_str();
+        let mut check = |ok: bool, why: &str| {
+            if !ok {
+                wrong.push(format!(
+                    "{} {kind} {session} {:?}: {why}",
+                    event.created - NOW,
+                    event.str("assistantMessageID")
+                ));
+            }
+        };
+        if let Some(message) = event.str("assistantMessageID") {
+            check(run.live, "no run");
+            if kind == "session.step.started" {
+                check(run.step.is_none(), "another step is open");
+                check(run.finish.as_deref() != Some("stop"), "the run was over");
+                *run = Run { live: run.live, step: Some(message.to_owned()), ..Default::default() };
+                continue;
+            }
+            check(run.step.as_deref() == Some(message), "the step is not open");
+        }
+        let tool = event.str("id").unwrap_or_default();
+        match kind {
+            "session.execution.started" => {
+                check(!run.live, "already runs");
+                *run = Run { live: true, ..Default::default() };
+            }
+            "session.execution.succeeded" => {
+                check(run.live && run.step.is_none(), "nothing to end");
+                check(run.finish.as_deref() == Some("stop"), "the model wanted to go on");
+                run.live = false;
+            }
+            "session.text.started" => check(run.parts.insert("text"), "text is open"),
+            "session.reasoning.started" => check(run.parts.insert("reasoning"), "reasoning is open"),
+            "session.text.ended" => check(run.parts.remove("text"), "no text is open"),
+            "session.reasoning.ended" => check(run.parts.remove("reasoning"), "no reasoning is open"),
+            "session.tool.input.started" => run.tools.push((tool.to_owned(), false)),
+            "session.tool.success" | "session.tool.failed" => {
+                let known = run.tools.iter_mut().find(|known| known.0 == tool);
+                check(known.is_some_and(|known| !std::mem::replace(&mut known.1, true)), "no such tool runs");
+            }
+            "permission.asked" => check(run.tools.iter().any(|known| !known.1), "no tool runs"),
+            "session.step.ended" => {
+                check(run.parts.is_empty(), "a part is open");
+                check(run.tools.iter().all(|known| known.1), "a tool runs");
+                let finish = event.str("finish").unwrap();
+                check((finish == "tool-calls") == !run.tools.is_empty(), "the finish does not match the tools");
+                run.finish = Some(finish.to_owned());
+                run.step = None;
+            }
+            _ => {}
+        }
+    }
+    wrong
+}
+
+#[test]
+fn the_script_sends_only_what_a_server_sends() {
+    let seed = demo::seed(NOW);
+    let mut beats = demo::script(NOW);
+    beats.extend(demo::reply(&seed.active, "Go on", NOW + 90_000.0));
+    let wrong = impossible(&seed, &beats);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

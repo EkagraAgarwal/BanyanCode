@@ -4,6 +4,7 @@
 //! changed, so a view repaints only for changes it shows. Nothing here blocks,
 //! allocates per frame or knows about the UI.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -80,6 +81,10 @@ pub struct Transcript {
     /// Cursor for older messages, when the server has more.
     pub older: Option<String>,
     pub loaded: bool,
+    /// Delivered messages whose text only the server knows.
+    missing: Vec<Id>,
+    /// Every event before this moment is in the loaded copy.
+    seen: Millis,
 }
 
 impl Transcript {
@@ -116,17 +121,10 @@ impl Transcript {
         }
     }
 
-    fn last_assistant(&mut self) -> Option<&mut Assistant> {
+    fn last_assistant(&mut self) -> Option<(&mut MessageTime, &mut Assistant)> {
         self.messages.iter_mut().rev().find_map(|message| match &mut message.body {
-            MessageBody::Assistant(assistant) => Some(assistant),
+            MessageBody::Assistant(assistant) => Some((&mut message.time, assistant)),
             _ => None,
-        })
-    }
-
-    fn open_assistant(&mut self) -> Option<&mut MessageTime> {
-        self.messages.iter_mut().rev().find_map(|message| {
-            let open = matches!(message.body, MessageBody::Assistant(_)) && message.time.completed.is_none();
-            open.then_some(&mut message.time)
         })
     }
 
@@ -151,7 +149,18 @@ pub struct Store {
     pub providers: Vec<ProviderInfo>,
     pub commands: Vec<CommandInfo>,
     pub limits: Option<UsageLimits>,
+    /// Late transcript events with the inbox item each one delivered, for loads that were asked for before them.
+    recent: FxHashMap<Id, VecDeque<(Event, Option<InboxItem>)>>,
+    /// Sessions that run now, listed or not.
+    running: FxHashSet<Id>,
+    /// Permissions, forms and sessions whose state events told since the last connection. A list
+    /// asked for before those events is out of date.
+    heard: FxHashSet<Id>,
+    deleted: FxHashSet<Id>,
 }
+
+/// Longer than a request may take, so a slow load still finds every event it missed.
+const REPLAY: Millis = 90_000.0;
 
 impl Store {
     pub fn session(&self, id: &str) -> Option<&Session> {
@@ -219,10 +228,15 @@ impl Store {
 
     pub fn put_session(&mut self, info: SessionInfo) -> Change {
         let id = info.id.clone();
+        if self.deleted.contains(&id) {
+            return Change::Sessions;
+        }
         match self.sessions.get_mut(&id) {
+            // A list can answer after the events that changed what it holds.
+            Some(session) if !session.info.project.is_empty() && is_newer(&session.info.time, &info.time) => {}
             Some(session) => session.info = info,
             None => {
-                let run = resting(info.outcome);
+                let run = if self.running.contains(&id) { RunState::Thinking } else { resting(info.outcome) };
                 self.sessions.insert(id.clone(), Session { last_activity: info.time.updated, info, run });
                 return Change::Sessions;
             }
@@ -232,8 +246,11 @@ impl Store {
 
     /// Marks exactly the listed sessions as running, after a (re)connect.
     pub fn set_active(&mut self, active: &[String]) {
+        let heard = &self.heard;
+        self.running.retain(|id| heard.contains(id));
+        self.running.extend(active.iter().map(|id| Id::from(id.as_str())).filter(|id| !heard.contains(id)));
         for session in self.sessions.values_mut() {
-            let running = active.iter().any(|id| **id == *session.info.id);
+            let running = self.running.contains(&session.info.id);
             if running && !session.run.is_live() {
                 session.run = RunState::Thinking;
             }
@@ -243,16 +260,24 @@ impl Store {
         }
     }
 
-    pub fn set_permissions(&mut self, dir: &str, listed: Vec<PermissionRequest>) {
+    pub fn set_permissions(&mut self, dir: &str, mut listed: Vec<PermissionRequest>) {
         let mut known = std::mem::take(&mut self.permissions);
-        known.retain(|ask| self.elsewhere(&ask.session, dir) && listed.iter().all(|other| other.id != ask.id));
+        listed.retain(|ask| !self.heard.contains(ask.id.as_str()));
+        known.retain(|ask| {
+            (self.heard.contains(ask.id.as_str()) || self.elsewhere(&ask.session, dir))
+                && listed.iter().all(|other| other.id != ask.id)
+        });
         known.extend(listed);
         self.permissions = known;
     }
 
-    pub fn set_forms(&mut self, dir: &str, listed: Vec<FormInfo>) {
+    pub fn set_forms(&mut self, dir: &str, mut listed: Vec<FormInfo>) {
         let mut known = std::mem::take(&mut self.forms);
-        known.retain(|form| self.elsewhere(&form.session, dir) && listed.iter().all(|other| other.id != form.id));
+        listed.retain(|form| !self.heard.contains(form.id.as_str()));
+        known.retain(|form| {
+            (self.heard.contains(form.id.as_str()) || self.elsewhere(&form.session, dir))
+                && listed.iter().all(|other| other.id != form.id)
+        });
         known.extend(listed);
         self.forms = known;
     }
@@ -261,17 +286,31 @@ impl Store {
         self.sessions.get(session).is_some_and(|session| session.info.location.directory != dir)
     }
 
-    /// Replaces a transcript with the server's copy. `messages` is oldest first.
+    /// Replaces a transcript with the server's copy and applies the events that arrived while it was
+    /// on its way. `messages` is oldest first.
     pub fn set_messages(&mut self, session: &Id, messages: Vec<Message>, older: Option<String>) -> Change {
-        let transcript = self.transcripts.entry(session.clone()).or_default();
-        transcript.messages = messages;
-        transcript.older = older;
-        transcript.loaded = true;
+        // Everything before the last moment the copy mentions is in it. Applying the rest twice changes nothing.
+        let seen = messages.iter().map(last_moment).fold(0.0, f64::max);
+        let mut transcript = Transcript { messages, older, loaded: true, seen, ..Default::default() };
         transcript.reindex();
+        if let Some(items) = self.inbox.get_mut(session) {
+            items.retain(|item| transcript.get(&item.id).is_none());
+        }
+        let mut copy = Store::default();
+        copy.transcripts.insert(session.clone(), transcript);
+        for (event, item) in self.recent.get(session).into_iter().flatten().filter(|(event, _)| event.created >= seen) {
+            copy.inbox.insert(session.clone(), item.iter().cloned().collect());
+            copy.apply(event);
+        }
+        self.transcripts.extend(copy.transcripts);
         Change::Transcript(session.clone())
     }
 
+    /// Drops every other transcript when the event stream starts over. What it said before is no
+    /// longer the last word: events were missed.
     pub fn keep_transcripts(&mut self, keep: &[Id]) {
+        self.recent.clear();
+        self.heard.clear();
         self.transcripts.retain(|id, _| keep.contains(id));
     }
 
@@ -303,7 +342,17 @@ impl Store {
                 session.info.time.updated = event.created;
             }
         }
-        self.apply_session(kind, id, event)
+        let item = (kind == "inbox.delivered").then(|| self.inbox_item(&id, event).cloned()).flatten();
+        let changes = self.apply_session(kind, id.clone(), event);
+        let written = |change: &Change| matches!(change, Change::Transcript(_));
+        if kind != "deleted" && (event.str("assistantMessageID").is_some() || changes.iter().any(written)) {
+            let recent = self.recent.entry(id).or_default();
+            while recent.front().is_some_and(|(old, _)| old.created < event.created - REPLAY) {
+                recent.pop_front();
+            }
+            recent.push_back((event.clone(), item));
+        }
+        changes
     }
 
     fn apply_global(&mut self, event: &Event) -> Vec<Change> {
@@ -313,12 +362,14 @@ impl Store {
                     return vec![Change::Permissions];
                 };
                 self.permissions.retain(|known| known.id != request.id);
+                self.heard.insert(request.id.as_str().into());
                 self.permissions.push(request);
                 vec![Change::Permissions]
             }
             "permission.replied" => {
                 let id = event.str("requestID").or_else(|| event.str("id")).unwrap_or_default().to_owned();
                 self.permissions.retain(|known| known.id != id);
+                self.heard.insert(id.into());
                 vec![Change::Permissions]
             }
             "form.created" => {
@@ -326,13 +377,23 @@ impl Store {
                     return vec![Change::Forms];
                 };
                 self.forms.retain(|known| known.id != form.id);
+                self.heard.insert(form.id.as_str().into());
                 self.forms.push(form);
                 vec![Change::Forms]
             }
             "form.replied" | "form.cancelled" => {
                 let id = event.str("id").unwrap_or_default().to_owned();
                 self.forms.retain(|known| known.id != id);
+                self.heard.insert(id.into());
                 vec![Change::Forms]
+            }
+            "project.updated" => {
+                let Some(project) = decode::<Project>((*event.data).clone()) else { return Vec::new() };
+                match self.projects.iter_mut().find(|known| known.id == project.id) {
+                    Some(known) => *known = project,
+                    None => self.projects.push(project),
+                }
+                vec![Change::Catalog]
             }
             kind if kind.starts_with("filesystem.") || kind.starts_with("vcs.") || kind.starts_with("worktree.") => {
                 vec![Change::Files]
@@ -384,7 +445,12 @@ impl Store {
                 self.sessions.shift_remove(&id);
                 self.transcripts.remove(&id);
                 self.inbox.remove(&id);
-                vec![Change::Sessions]
+                self.recent.remove(&id);
+                self.running.remove(&id);
+                self.deleted.insert(id.clone());
+                self.forms.retain(|form| form.session != id);
+                self.drop_permissions(&id);
+                vec![Change::Sessions, Change::Permissions, Change::Forms]
             }
             "archived" | "unarchived" => {
                 self.update(&id, |known| {
@@ -435,6 +501,7 @@ impl Store {
                 if let Value::Object(map) = &mut item {
                     map.insert("id".into(), event.payload("inboxID"));
                     map.insert("sessionID".into(), Value::from(&*id));
+                    map.insert("time".into(), serde_json::json!({ "created": event.created }));
                 }
                 if let Some(item) = decode::<InboxItem>(item) {
                     self.inbox.entry(id.clone()).or_default().push(item);
@@ -457,7 +524,15 @@ impl Store {
             }
             "inbox.delivered" => {
                 let Some(item) = self.take_inbox(&id, event) else {
-                    return vec![Change::Inbox(id.clone()), transcript()];
+                    // Queued before this app connected, so only the server knows what it says: load again.
+                    let inbox = event.str("inboxID").unwrap_or_default();
+                    if let Some(known) = self.transcripts.get_mut(&id)
+                        && known.get(inbox).is_none()
+                    {
+                        known.missing.push(inbox.into());
+                        known.loaded = false;
+                    }
+                    return vec![Change::Inbox(id.clone()), transcript(), Change::Sessions];
                 };
                 let text = item.text().to_owned();
                 let body = match item.kind.as_str() {
@@ -471,13 +546,14 @@ impl Store {
                     },
                     _ => return vec![Change::Inbox(id)],
                 };
-                self.put_message(&id, Message { id: item.id, time: created(event), body });
+                self.put_message(&id, event, Message { id: item.id, time: created(event), body });
                 vec![Change::Inbox(id.clone()), transcript()]
             }
             "execution.started" => {
+                self.running.insert(id.clone());
+                self.heard.insert(id.clone());
                 self.update(&id, |known| {
                     known.run = RunState::Thinking;
-                    known.info.outcome = None;
                     known.info.time.busy = Some(event.created);
                 });
                 vec![session()]
@@ -490,6 +566,10 @@ impl Store {
                 };
                 // The next start resumes a session that a shutdown cut off, so the server records no end.
                 let shutdown = event.str("reason") == Some("shutdown");
+                self.running.remove(&id);
+                self.heard.insert(id.clone());
+                // An interrupted tool takes its question back without an event of its own.
+                let withdrawn = kind == "execution.interrupted" && self.drop_permissions(&id);
                 self.update(&id, |known| {
                     known.run = run;
                     if !shutdown {
@@ -497,18 +577,21 @@ impl Store {
                         known.info.time.idle = Some(event.created);
                     }
                 });
-                if let Some(assistant) = self.transcripts.get_mut(&id).and_then(Transcript::last_assistant) {
+                let known = self.transcripts.get_mut(&id).filter(|known| event.created >= known.seen);
+                if let Some((_, assistant)) = known.and_then(Transcript::last_assistant) {
                     assistant.retry = None;
                 }
+                let mut changes = vec![session(), transcript()];
+                changes.extend(withdrawn.then_some(Change::Permissions));
                 if shutdown {
-                    return vec![session(), transcript()];
+                    return changes;
                 }
                 self.append(
                     &id,
                     event,
                     MessageBody::Idle { outcome: Some(outcome), error: decode(event.payload("error")) },
                 );
-                vec![session(), transcript()]
+                changes
             }
             "synthetic" => {
                 self.append(
@@ -546,7 +629,7 @@ impl Store {
                 vec![transcript()]
             }
             "shell.started" | "shell.ended" => {
-                self.apply_shell(&id, event);
+                self.apply_shell(kind, &id, event);
                 vec![transcript()]
             }
             "compaction.started" | "compaction.delta" | "compaction.ended" | "compaction.failed" => {
@@ -565,13 +648,26 @@ impl Store {
             "revert.committed" => {
                 self.update(&id, |known| known.info.revert = None);
                 let to = event.str("to").unwrap_or_default();
-                if let Some(known) = self.transcripts.get_mut(&id)
-                    && let Some(ix) = known.position(to)
-                {
-                    known.messages.truncate(ix);
-                    known.reindex();
+                let from =
+                    self.transcripts.get(&id).and_then(|known| known.get(to)).map(|message| message.time.created);
+                if let Some(items) = self.inbox.get_mut(&id) {
+                    items.retain(|item| match from {
+                        Some(from) => item.time.created < from,
+                        None => order(&item.id) < order(to),
+                    });
                 }
-                vec![session(), transcript()]
+                let mut changes = vec![Change::Inbox(id.clone()), session(), transcript()];
+                if let Some(known) = self.transcripts.get_mut(&id).filter(|known| event.created >= known.seen) {
+                    // A boundary further back than the loaded page still ends everything after it.
+                    let after = |message: &Message| order(&message.id) >= order(to);
+                    let end = known.position(to).or_else(|| known.messages.iter().position(after));
+                    known.messages.truncate(end.unwrap_or(known.messages.len()));
+                    known.reindex();
+                    known.missing.retain(|id| order(id) < order(to));
+                    known.loaded = known.missing.is_empty() && (!known.messages.is_empty() || known.older.is_none());
+                    changes.extend((!known.loaded).then_some(Change::Sessions));
+                }
+                changes
             }
             _ => self.apply_step(kind, id, event),
         }
@@ -597,6 +693,10 @@ impl Store {
             changes.push(Change::Session(id.clone()));
         }
 
+        // The loaded copy can be ahead of the events.
+        if self.transcripts.get(&id).is_some_and(|known| event.created < known.seen) {
+            return changes;
+        }
         if kind == "step.started" {
             changes.push(self.start_step(id, message, event));
             return changes;
@@ -614,6 +714,7 @@ impl Store {
         let info = &source.info;
         map.insert("projectID".into(), Value::from(info.project.clone()));
         map.insert("location".into(), serde_json::json!(info.location));
+        map.insert("title".into(), serde_json::json!(info.title.as_deref().map(fork_title)));
         map.insert("agent".into(), serde_json::json!(info.agent));
         map.insert("model".into(), serde_json::json!(info.model));
         map.insert("metadata".into(), serde_json::json!(info.metadata));
@@ -629,6 +730,10 @@ impl Store {
         if let Some(known) = self.transcripts.get_mut(&id).and_then(|known| known.get_mut(&message))
             && let MessageBody::Assistant(assistant) = &mut known.body
         {
+            // The loaded copy already holds this attempt.
+            if known.time.created == started {
+                return Change::Message { session: id, message };
+            }
             assistant.agent = agent;
             assistant.model = model;
             assistant.retry = None;
@@ -640,22 +745,33 @@ impl Store {
             known.time = MessageTime { created: started, ..Default::default() };
             return Change::Message { session: id, message };
         }
-        // A step a crash cut off never ended: the next one closes it.
-        if let Some(open) = self.transcripts.get_mut(&id).and_then(Transcript::open_assistant) {
-            open.completed = Some(event.created);
+        // A failed step shows its retry until the next one starts, and a step a crash cut off never ended.
+        if let Some((time, assistant)) = self.transcripts.get_mut(&id).and_then(Transcript::last_assistant) {
+            assistant.retry = None;
+            time.completed.get_or_insert(event.created);
         }
         let snapshot = start.map(|start| Snapshots { start: Some(start), ..Default::default() });
         let body = MessageBody::Assistant(Assistant { agent, model, snapshot, ..Default::default() });
         let time = MessageTime { created: started, ..Default::default() };
-        self.put_message(&id, Message { id: message, time, body });
+        self.put_message(&id, event, Message { id: message, time, body });
         Change::Transcript(id)
     }
 
-    fn apply_shell(&mut self, id: &Id, event: &Event) {
+    fn apply_shell(&mut self, kind: &str, id: &Id, event: &Event) {
         let shell = event.payload("shell");
         let text = |key: &str| shell.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let shell_id = text("id");
         let output = decode::<ShellOutput>(event.payload("output"));
+        if kind == "shell.started" {
+            let body = MessageBody::Shell {
+                command: text("command"),
+                status: text("status"),
+                exit: None,
+                output,
+                shell: shell_id,
+            };
+            return self.append(id, event, body);
+        }
         let Some(transcript) = self.transcripts.get_mut(id) else { return };
         let known = transcript.messages.iter_mut().rev().find_map(|message| match &mut message.body {
             MessageBody::Shell { shell, status, exit, output, .. } if *shell == shell_id => {
@@ -668,16 +784,7 @@ impl Store {
             *status = text("status");
             *exit = shell.get("exit").and_then(Value::as_f64);
             *slot = output;
-            return;
         }
-        let body = MessageBody::Shell {
-            command: text("command"),
-            status: text("status"),
-            exit: None,
-            output,
-            shell: shell_id,
-        };
-        self.append(id, event, body);
     }
 
     fn apply_compaction(&mut self, kind: &str, id: &Id, event: &Event) {
@@ -688,7 +795,7 @@ impl Store {
                 summary: String::new(),
             };
             match event.str("inputID") {
-                Some(input) => self.put_message(id, Message { id: input.into(), time: created(event), body }),
+                Some(input) => self.put_message(id, event, Message { id: input.into(), time: created(event), body }),
                 None => self.append(id, event, body),
             }
             return;
@@ -700,12 +807,21 @@ impl Store {
             _ => None,
         });
         let Some((status, summary)) = running else {
-            if kind != "compaction.delta" {
+            let last = transcript.messages.iter().rev().find_map(|message| match &message.body {
+                MessageBody::Compaction { status, summary, .. } => Some((status.as_str(), summary.as_str())),
+                _ => None,
+            });
+            // The loaded copy already holds this summary.
+            let done = kind == "compaction.ended" && last == Some(("completed", text));
+            if kind != "compaction.delta" && !done {
                 let body = MessageBody::Compaction {
                     status: if kind == "compaction.ended" { "completed" } else { "failed" }.into(),
                     reason: event.str("reason").unwrap_or_default().to_owned(),
                     summary: text.to_owned(),
                 };
+                if let Some(input) = event.str("inputID") {
+                    return self.put_message(id, event, Message { id: input.into(), time: created(event), body });
+                }
                 self.append(id, event, body);
             }
             return;
@@ -727,16 +843,37 @@ impl Store {
     }
 
     /// Transcripts not opened yet stay empty: opening one loads the server's copy.
-    fn put_message(&mut self, id: &Id, message: Message) {
-        if let Some(transcript) = self.transcripts.get_mut(id) {
-            transcript.upsert(message);
+    fn put_message(&mut self, id: &Id, event: &Event, message: Message) {
+        let Some(transcript) = self.transcripts.get_mut(id) else { return };
+        // The loaded copy can be ahead of the events. What it leaves out is on an older page or reverted.
+        if event.created < transcript.seen && transcript.get(&message.id).is_none() {
+            return;
         }
+        transcript.upsert(message);
     }
 
     fn append(&mut self, id: &Id, event: &Event, body: MessageBody) {
         // The server derives a projected message's id from its event's id.
         let message = event.id.replacen("evt_", "msg_", 1);
-        self.put_message(id, Message { id: message.into(), time: created(event), body });
+        self.put_message(id, event, Message { id: message.into(), time: created(event), body });
+    }
+
+    fn inbox_item(&self, id: &Id, event: &Event) -> Option<&InboxItem> {
+        let inbox = event.str("inboxID")?;
+        self.inbox.get(id)?.iter().find(|item| *item.id == *inbox)
+    }
+
+    fn drop_permissions(&mut self, session: &Id) -> bool {
+        let before = self.permissions.len();
+        let heard = &mut self.heard;
+        self.permissions.retain(|ask| {
+            let keep = ask.session != *session;
+            if !keep {
+                heard.insert(ask.id.as_str().into());
+            }
+            keep
+        });
+        self.permissions.len() != before
     }
 
     fn take_inbox(&mut self, id: &Id, event: &Event) -> Option<InboxItem> {
@@ -747,10 +884,56 @@ impl Store {
     }
 }
 
+/// Whether `known` holds an event that `listed` was read before.
+fn is_newer(known: &SessionTime, listed: &SessionTime) -> bool {
+    known.updated > listed.updated
+        || known.busy > listed.busy
+        || known.idle > listed.idle
+        || known.viewed > listed.viewed
+}
+
+/// The last moment the server's copy of a message mentions.
+fn last_moment(message: &Message) -> Millis {
+    let time = &message.time;
+    let mut last = time.created.max(time.streamed.unwrap_or_default()).max(time.completed.unwrap_or_default());
+    let MessageBody::Assistant(assistant) = &message.body else { return last };
+    for part in &assistant.content {
+        let time = match part {
+            Part::Tool(tool) => Some(tool.time),
+            Part::Reasoning { time, .. } => *time,
+            _ => None,
+        };
+        let Some(time) = time else { continue };
+        last = last.max(time.created).max(time.ran.unwrap_or_default()).max(time.completed.unwrap_or_default());
+    }
+    last
+}
+
+/// Message ids sort by age. A fork's copies share one id and count up behind it.
+fn order(id: &str) -> (&str, u32) {
+    id.rsplit_once('_')
+        .filter(|(head, _)| head.contains('_'))
+        .and_then(|(head, count)| Some((head, count.parse().ok()?)))
+        .unwrap_or((id, 0))
+}
+
+/// What the server calls a fork of a session with this title.
+fn fork_title(title: &str) -> String {
+    let count = title.strip_suffix(')').and_then(|title| title.rsplit_once(" (fork #"));
+    match count.and_then(|(name, count)| Some((name, count.parse::<u32>().ok()?))) {
+        Some((name, count)) => format!("{name} (fork #{})", count + 1),
+        None => format!("{title} (fork #1)"),
+    }
+}
+
 fn touches(kind: &str) -> bool {
     matches!(
         kind,
-        "archived"
+        "step.started"
+            | "step.ended"
+            | "step.failed"
+            | "permissions"
+            | "archived"
             | "unarchived"
             | "renamed"
             | "metadata.updated"
@@ -775,10 +958,11 @@ fn resting(outcome: Option<Outcome>) -> RunState {
 fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Event) {
     let tool = event.str("id").unwrap_or_default();
     match kind {
-        "text.started" => push_part(transcript, message, Part::Text { text: String::new() }),
-        "reasoning.started" => push_part(
+        "text.started" => start_part(transcript, message, event, Part::Text { text: String::new() }),
+        "reasoning.started" => start_part(
             transcript,
             message,
+            event,
             Part::Reasoning {
                 text: String::new(),
                 time: Some(PartTime { created: event.created, ..Default::default() }),
@@ -786,20 +970,8 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
         ),
         "text.delta" | "text.ended" | "reasoning.delta" | "reasoning.ended" => {
             let reasoning = kind.starts_with("reasoning");
-            let ordinal = event.f64("ordinal").unwrap_or_default() as usize;
             let Some(assistant) = transcript.assistant(message) else { return };
-            let Some(part) = assistant
-                .content
-                .iter_mut()
-                .filter(|part| match part {
-                    Part::Text { .. } => !reasoning,
-                    Part::Reasoning { .. } => reasoning,
-                    _ => false,
-                })
-                .nth(ordinal)
-            else {
-                return;
-            };
+            let Some(part) = nth_part(assistant, reasoning, event) else { return };
             match part {
                 Part::Text { text } | Part::Reasoning { text, .. } if kind.ends_with("delta") => {
                     text.push_str(event.str("delta").unwrap_or_default());
@@ -807,16 +979,16 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
                 Part::Text { text } => *text = event.str("text").unwrap_or_default().to_owned(),
                 Part::Reasoning { text, time } => {
                     *text = event.str("text").unwrap_or_default().to_owned();
-                    if let Some(time) = time {
-                        time.completed = Some(event.created);
-                    }
+                    let started = time.map_or(event.created, |time| time.created);
+                    *time = Some(PartTime { created: started, completed: Some(event.created), ..Default::default() });
                 }
                 _ => {}
             }
         }
-        "tool.input.started" => push_part(
+        "tool.input.started" => start_part(
             transcript,
             message,
+            event,
             Part::Tool(ToolPart {
                 id: tool.to_owned(),
                 name: event.str("name").unwrap_or_default().to_owned(),
@@ -846,6 +1018,11 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
         }
         "tool.success" | "tool.failed" => {
             let Some(part) = transcript.tool(message, tool) else { return };
+            let running = matches!(part.state, ToolState::Running { .. });
+            let failed = kind == "tool.failed" && part.state.is_live();
+            if !running && !failed {
+                return;
+            }
             // A call that failed while its input was still streaming has none.
             let input = part.state.input().cloned().unwrap_or_else(|| Value::Object(Default::default()));
             let content = decode(event.payload("content")).unwrap_or_default();
@@ -876,10 +1053,12 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
                 known.time.completed = Some(event.created);
             }
             let Some(assistant) = transcript.assistant(message) else { return };
-            assistant.retry = None;
             let failed = kind == "step.failed";
+            if failed {
+                assistant.retry = None;
+                assistant.error = decode(event.payload("error"));
+            }
             assistant.finish = event.str("finish").or(failed.then_some("error")).map(str::to_owned);
-            assistant.error = decode(event.payload("error"));
             // A failed step may not have been billed.
             let cost = event.f64("cost");
             let tokens = decode(event.payload("tokens"));
@@ -899,8 +1078,30 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
     }
 }
 
-fn push_part(transcript: &mut Transcript, message: &str, part: Part) {
-    if let Some(assistant) = transcript.assistant(message) {
+fn nth_part<'a>(assistant: &'a mut Assistant, reasoning: bool, event: &Event) -> Option<&'a mut Part> {
+    let ordinal = event.f64("ordinal").unwrap_or_default() as usize;
+    let same = |part: &&mut Part| match part {
+        Part::Text { .. } => !reasoning,
+        Part::Reasoning { .. } => reasoning,
+        _ => false,
+    };
+    assistant.content.iter_mut().filter(same).nth(ordinal)
+}
+
+/// Adds a part, or starts it over when the loaded copy already holds it.
+fn start_part(transcript: &mut Transcript, message: &str, event: &Event, part: Part) {
+    let known = match &part {
+        Part::Tool(tool) => transcript.tool(message, &tool.id).map(|known| {
+            *known = tool.clone();
+        }),
+        _ => transcript
+            .assistant(message)
+            .and_then(|assistant| nth_part(assistant, matches!(part, Part::Reasoning { .. }), event))
+            .map(|known| *known = part.clone()),
+    };
+    if known.is_none()
+        && let Some(assistant) = transcript.assistant(message)
+    {
         assistant.content.push(part);
     }
 }

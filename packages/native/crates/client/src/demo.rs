@@ -54,13 +54,17 @@ const M_LEAD_2: &str = "msg_demo_lead_2";
 const M_LEAD_3: &str = "msg_demo_lead_3";
 const M_LEAD_4: &str = "msg_demo_lead_4";
 const M_LEAD_5: &str = "msg_demo_lead_5";
+const M_LEAD_6: &str = "msg_demo_lead_6";
 const M_SERVER_1: &str = "msg_demo_server_1";
 const M_SERVER_2: &str = "msg_demo_server_2";
 const M_SERVER_3: &str = "msg_demo_server_3";
+const M_SERVER_4: &str = "msg_demo_server_4";
 const M_CLIENT_1: &str = "msg_demo_client_1";
 const M_CLIENT_2: &str = "msg_demo_client_2";
+const M_CLIENT_3: &str = "msg_demo_client_3";
 const M_SCOUT_1: &str = "msg_demo_scout_1";
 const M_REVIEWER_1: &str = "msg_demo_reviewer_1";
+const M_REVIEWER_2: &str = "msg_demo_reviewer_2";
 const CALL_SERVER_EDIT: &str = "call_demo_server_edit_1";
 
 pub fn seed(now: Millis) -> Seed {
@@ -1892,6 +1896,21 @@ fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end:
     );
 }
 
+/// Ends the step whose tools finished at `at` and starts the one that reads their results.
+/// A run never ends on a step that called tools.
+fn next_step(
+    builder: &mut Builder,
+    at: u64,
+    session: &str,
+    steps: [&str; 2],
+    who: (&str, &ModelRef),
+    end: &StepEnd<'_>,
+) {
+    step_streamed(builder, at, session, steps[0]);
+    step_ended(builder, at + 50, session, steps[0], end);
+    step_started(builder, at + 150, session, steps[1], who.0, who.1);
+}
+
 fn usage(builder: &mut Builder, at: u64, session: &str, cost: f64, usage_tokens: Tokens) {
     builder.push(at, "session.usage.updated", json!({"sessionID": session, "cost": cost, "tokens": usage_tokens}));
 }
@@ -2002,7 +2021,7 @@ pub fn script(now: Millis) -> Vec<Beat> {
         8_400,
         LEAD,
         M_LEAD_2,
-        &end_spec("stop", 0.07, tokens(31_000.0, 1_100.0, 6_800.0, 22_000.0, 1_800.0), &[]),
+        &end_spec("tool-calls", 0.07, tokens(31_000.0, 1_100.0, 6_800.0, 22_000.0, 1_800.0), &[]),
     );
     usage(&mut b, 8_600, LEAD, 0.84, tokens(315_000.0, 10_700.0, 47_800.0, 212_000.0, 13_800.0));
 
@@ -2214,32 +2233,16 @@ pub fn script(now: Millis) -> Vec<Beat> {
         "session.tool.progress",
         json!({"sessionID": SERVER, "assistantMessageID": M_SERVER_3, "id": "call_demo_server_shell_migrate", "metadata": {"stage": "running", "output": "Applying migration 20261228_add_passkey_credentials"}}),
     );
-    reasoning_stream(
+    next_step(
         &mut b,
-        29_800,
+        29_550,
         SERVER,
-        M_SERVER_3,
-        1,
-        "The migration applied and the credential table is in sync. The password path now passes the passkey flag as false, so existing sign-in behaviour is unchanged apart from the cookie flags.",
-    );
-    text_stream(
-        &mut b,
-        30_700,
-        SERVER,
-        M_SERVER_3,
-        0,
-        "Server side is done. `src/auth/passkey-routes.ts` handles registration options and login assertions, `createSession` records the sign-in method and sets httpOnly and secure cookie flags, and the migration adds the credential table.",
-    );
-    step_streamed(&mut b, 32_100, SERVER, M_SERVER_3);
-    step_ended(
-        &mut b,
-        32_400,
-        SERVER,
-        M_SERVER_3,
+        [M_SERVER_3, M_SERVER_4],
+        ("coder", &coderm),
         &end_spec(
-            "stop",
-            0.21,
-            tokens(64_000.0, 2_300.0, 9_600.0, 41_000.0, 3_400.0),
+            "tool-calls",
+            0.15,
+            tokens(61_000.0, 1_900.0, 9_100.0, 38_000.0, 3_400.0),
             &[
                 "src/auth/passkey-routes.ts",
                 "src/auth/session.ts",
@@ -2247,6 +2250,30 @@ pub fn script(now: Millis) -> Vec<Beat> {
                 "src/db/schema.prisma",
             ],
         ),
+    );
+    reasoning_stream(
+        &mut b,
+        29_800,
+        SERVER,
+        M_SERVER_4,
+        0,
+        "The migration applied and the credential table is in sync. The password path now passes the passkey flag as false, so existing sign-in behaviour is unchanged apart from the cookie flags.",
+    );
+    text_stream(
+        &mut b,
+        30_700,
+        SERVER,
+        M_SERVER_4,
+        0,
+        "Server side is done. `src/auth/passkey-routes.ts` handles registration options and login assertions, `createSession` records the sign-in method and sets httpOnly and secure cookie flags, and the migration adds the credential table.",
+    );
+    step_streamed(&mut b, 32_100, SERVER, M_SERVER_4);
+    step_ended(
+        &mut b,
+        32_400,
+        SERVER,
+        M_SERVER_4,
+        &end_spec("stop", 0.06, tokens(64_000.0, 2_300.0, 9_600.0, 41_000.0, 3_400.0), &[]),
     );
     usage(&mut b, 32_600, SERVER, 0.83, tokens(264_000.0, 9_500.0, 38_800.0, 161_000.0, 12_800.0));
     execution(&mut b, 32_900, SERVER, "session.execution.succeeded");
@@ -2302,26 +2329,34 @@ pub fn script(now: Millis) -> Vec<Beat> {
             2_600,
         ),
     );
+    next_step(
+        &mut b,
+        24_100,
+        CLIENT,
+        [M_CLIENT_2, M_CLIENT_3],
+        ("coder", &coderm),
+        &end_spec(
+            "tool-calls",
+            0.09,
+            tokens(40_000.0, 1_400.0, 6_600.0, 25_000.0, 2_300.0),
+            &["src/components/sign-in-sheet.tsx", "src/components/passkey-client.ts"],
+        ),
+    );
     text_stream(
         &mut b,
         24_400,
         CLIENT,
-        M_CLIENT_2,
+        M_CLIENT_3,
         0,
         "Client side is done. The sign-in sheet now shows a passkey button above the email form, `src/components/passkey-client.ts` holds the WebAuthn check and error message, and the magic link form stays below for berth owners without a passkey.",
     );
-    step_streamed(&mut b, 25_800, CLIENT, M_CLIENT_2);
+    step_streamed(&mut b, 25_800, CLIENT, M_CLIENT_3);
     step_ended(
         &mut b,
         26_100,
         CLIENT,
-        M_CLIENT_2,
-        &end_spec(
-            "stop",
-            0.13,
-            tokens(42_000.0, 1_700.0, 6_900.0, 27_000.0, 2_300.0),
-            &["src/components/sign-in-sheet.tsx", "src/components/passkey-client.ts"],
-        ),
+        M_CLIENT_3,
+        &end_spec("stop", 0.04, tokens(42_000.0, 1_700.0, 6_900.0, 27_000.0, 2_300.0), &[]),
     );
     usage(&mut b, 26_300, CLIENT, 0.44, tokens(80_000.0, 3_500.0, 13_300.0, 51_000.0, 4_400.0));
     execution(&mut b, 26_600, CLIENT, "session.execution.succeeded");
@@ -2400,7 +2435,7 @@ pub fn script(now: Millis) -> Vec<Beat> {
         39_600,
         LEAD,
         M_LEAD_3,
-        &end_spec("stop", 0.09, tokens(28_000.0, 1_000.0, 7_400.0, 19_000.0, 1_500.0), &[]),
+        &end_spec("tool-calls", 0.09, tokens(28_000.0, 1_000.0, 7_400.0, 19_000.0, 1_500.0), &[]),
     );
     usage(&mut b, 39_800, LEAD, 1.05, tokens(343_000.0, 11_700.0, 55_200.0, 231_000.0, 15_300.0));
 
@@ -2502,21 +2537,29 @@ pub fn script(now: Millis) -> Vec<Beat> {
             2_800,
         ),
     );
+    next_step(
+        &mut b,
+        56_700,
+        REVIEWER,
+        [M_REVIEWER_1, M_REVIEWER_2],
+        ("reviewer", &reviewerm),
+        &end_spec("tool-calls", 0.08, tokens(37_000.0, 1_200.0, 6_000.0, 23_000.0, 2_000.0), &[]),
+    );
     text_stream(
         &mut b,
         57_000,
         REVIEWER,
-        M_REVIEWER_1,
+        M_REVIEWER_2,
         0,
         "Review findings: the assertion route verifies the credential before calling `createSession`, the cookie is set with httpOnly and secure in one place, and password sign-in still passes `{ passkey: false }`. One suggestion: add a test that asserts the signed cookie value changes when the passkey flag changes, so a future refactor cannot drop the flag silently.",
     );
-    step_streamed(&mut b, 58_600, REVIEWER, M_REVIEWER_1);
+    step_streamed(&mut b, 58_600, REVIEWER, M_REVIEWER_2);
     step_ended(
         &mut b,
         58_900,
         REVIEWER,
-        M_REVIEWER_1,
-        &end_spec("stop", 0.11, tokens(39_000.0, 1_500.0, 6_300.0, 25_000.0, 2_000.0), &[]),
+        M_REVIEWER_2,
+        &end_spec("stop", 0.03, tokens(39_000.0, 1_500.0, 6_300.0, 25_000.0, 2_000.0), &[]),
     );
     usage(&mut b, 59_100, REVIEWER, 0.31, tokens(39_000.0, 1_500.0, 6_300.0, 25_000.0, 2_000.0));
     execution(&mut b, 59_400, REVIEWER, "session.execution.succeeded");
@@ -2558,23 +2601,31 @@ pub fn script(now: Millis) -> Vec<Beat> {
             2_200,
         ),
     );
+    next_step(
+        &mut b,
+        68_400,
+        LEAD,
+        [M_LEAD_5, M_LEAD_6],
+        ("orchestrator", &leadm),
+        &end_spec("tool-calls", 0.05, tokens(22_000.0, 1_100.0, 3_500.0, 15_000.0, 1_200.0), &[]),
+    );
     let closing_end = text_stream(
         &mut b,
         70_000,
         LEAD,
-        M_LEAD_5,
+        M_LEAD_6,
         0,
         "Passkey sign-in is in place. The server coder added registration and login assertion routes, extended `createSession` with the sign-in method, set httpOnly and secure cookie flags, and applied the credential migration. The client coder added the passkey button to the sign-in sheet with an unsupported browser message, and kept the email link form for berth owners without WebAuthn. The reviewer checked the assertion flow and cookie flags, with one suggestion to add a test for the cookie flag. Final check: 21 tests pass across auth and the sign-in sheet.",
     );
-    step_streamed(&mut b, closing_end + 400, LEAD, M_LEAD_5);
+    step_streamed(&mut b, closing_end + 400, LEAD, M_LEAD_6);
     step_ended(
         &mut b,
         closing_end + 700,
         LEAD,
-        M_LEAD_5,
+        M_LEAD_6,
         &end_spec(
             "stop",
-            0.14,
+            0.09,
             tokens(24_000.0, 1_900.0, 3_800.0, 17_000.0, 1_200.0),
             &["src/auth/passkey-routes.ts", "src/auth/session.ts", "src/components/sign-in-sheet.tsx"],
         ),
@@ -2595,6 +2646,7 @@ pub fn reply(session: &Id, text: &str, now: Millis) -> Vec<Beat> {
     let stamp = format!("{:08x}", hasher.finish() & 0xff_ffff);
     let user_id = format!("msg_demo_reply_{stamp}_user");
     let message_id = format!("msg_demo_reply_{stamp}_a1");
+    let answer_id = format!("msg_demo_reply_{stamp}_a2");
     let (agent, model) = reply_agent(session);
     let quote: String =
         if text.chars().count() > 120 { text.chars().take(120).collect::<String>() + "..." } else { text.to_owned() };
@@ -2633,13 +2685,21 @@ pub fn reply(session: &Id, text: &str, now: Millis) -> Vec<Beat> {
     let answer = format!(
         "This reply is scripted, so no model wrote it and nothing left this app. You typed: \"{quote}\" The read above is not a live file either: it is the opening of demo.rs, the file that holds the seed and script you just watched. Open a real session to ask an agent to do the work."
     );
-    let end = text_stream(&mut b, 3_100, session, &message_id, 0, &answer);
-    step_streamed(&mut b, end + 100, session, &message_id);
+    next_step(
+        &mut b,
+        2_850,
+        session,
+        [&message_id, &answer_id],
+        (agent, &model),
+        &end_spec("tool-calls", 0.01, tokens(1_100.0, 90.0, 40.0, 0.0, 0.0), &[]),
+    );
+    let end = text_stream(&mut b, 3_100, session, &answer_id, 0, &answer);
+    step_streamed(&mut b, end + 100, session, &answer_id);
     step_ended(
         &mut b,
         end + 350,
         session,
-        &message_id,
+        &answer_id,
         &end_spec("stop", 0.01, tokens(1_200.0, 180.0, 40.0, 0.0, 0.0), &[]),
     );
     execution(&mut b, end + 650, session, "session.execution.succeeded");
