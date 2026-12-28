@@ -6,6 +6,18 @@ use std::process::{Command, Stdio};
 
 /// Runs a program and returns what it printed, or what it printed when it failed.
 pub fn run(dir: &str, program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    let (out, err) = output(dir, program, args, input)?;
+    Ok(joined(&out, &err))
+}
+
+fn joined(out: &str, err: &str) -> String {
+    [out.trim(), err.trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+fn output(dir: &str, program: &str, args: &[&str], input: Option<&str>) -> Result<(String, String), String> {
+    if !Path::new(dir).is_dir() {
+        return Err(format!("The folder {dir} is not there. It may have been moved or deleted."));
+    }
     let mut command = Command::new(program);
     command
         .args(args)
@@ -22,23 +34,26 @@ pub fn run(dir: &str, program: &str, args: &[&str], input: Option<&str>) -> Resu
         ErrorKind::NotFound => format!("{program} was not found. Install it, or add it to the PATH, then try again."),
         _ => format!("Could not start {program}: {error}"),
     })?;
-    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
-        pipe.write_all(input.as_bytes()).map_err(|error| format!("Could not write to {program}: {error}"))?;
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take())
+        && let Err(error) = pipe.write_all(input.as_bytes())
+        && error.kind() != ErrorKind::BrokenPipe
+    {
+        return Err(format!("Could not write to {program}: {error}"));
     }
     let output = child.wait_with_output().map_err(|error| format!("{program} did not finish: {error}"))?;
-    let text = [&output.stdout, &output.stderr]
-        .map(|bytes| String::from_utf8_lossy(bytes).trim().to_owned())
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if output.status.success() { Ok(text) } else { Err(text) }
+    let [out, err] = [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+    if output.status.success() {
+        return Ok((out, err));
+    }
+    let said = joined(&out, &err);
+    Err(if said.is_empty() { format!("{program} failed without saying why ({}).", output.status) } else { said })
 }
 
 /// Patch paths are relative to the repository root, and git silently skips paths outside the
 /// folder it runs in.
 pub fn root(dir: &str) -> Result<String, String> {
-    run(dir, "git", &["rev-parse", "--show-toplevel"], None)
+    let (out, _) = output(dir, "git", &["rev-parse", "--show-toplevel"], None)?;
+    Ok(out.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// Commits these files as they are on disk, and nothing else that happens to be staged.
@@ -223,6 +238,43 @@ mod tests {
     fn says_when_a_program_is_missing() {
         let said = run(".", "no-such-program-here", &[], None).unwrap_err();
         assert!(said.contains("was not found"), "{said}");
+    }
+
+    fn write(dir: &str, name: &str, bytes: impl AsRef<[u8]>) {
+        std::fs::write(Path::new(dir).join(name), bytes).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn hook(dir: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = Path::new(dir).join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, script).unwrap();
+        std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn finds_the_folder_when_git_also_warns() {
+        let (dir, _) = with_origin("warns");
+        git(&dir, &["config", "core.fsync", "bogus"]);
+        write(&dir, "a.txt", "two\n");
+        commit(&dir, &["a.txt".to_owned()], "fix: two").unwrap();
+    }
+
+    #[test]
+    fn says_when_the_folder_is_gone() {
+        let said = root("no-such-folder-here").unwrap_err();
+        assert!(said.contains("folder"), "{said}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn has_words_for_a_silent_failure() {
+        let (dir, _) = with_origin("silent");
+        write(&dir, "a.txt", "two\n");
+        hook(&dir, "#!/bin/sh\nexit 1\n");
+        let said = commit(&dir, &["a.txt".to_owned()], "fix: two").unwrap_err();
+        assert!(said.contains("without saying why"), "{said}");
     }
 
     #[test]
