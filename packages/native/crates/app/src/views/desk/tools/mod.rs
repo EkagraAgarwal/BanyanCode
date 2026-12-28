@@ -7,6 +7,7 @@ pub mod history;
 
 pub mod places;
 pub mod conflicts;
+pub mod test_map;
 
 use gpui_kit::{AnyView, App, Entity, Window};
 
@@ -27,4 +28,5 @@ pub const TOOLS: &[&Tool] = &[
     &history::TOOL,
     &places::TOOL,
     &conflicts::TOOL,
+    &test_map::TOOL,
 ];
