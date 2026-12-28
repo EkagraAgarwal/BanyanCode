@@ -175,7 +175,7 @@ impl Shell {
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
                 )
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
-                .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
+                .child(numbers::fitted(div().flex_1().min_w_0().font_medium(), "session-title", title, cx))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(numbers::cost(cost, family.len(), p, cx)))
                 .when_some(context, |bar, used| bar.child(numbers::context(used, state, p, cx)))

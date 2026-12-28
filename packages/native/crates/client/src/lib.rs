@@ -7,6 +7,7 @@
 //! * [`events`]: the reconnecting server event stream.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`numbers`]: counts, money and times as short text.
+//! * [`shorten`]: long names cut where they still make sense.
 //! * [`demo`]: a scripted session that needs no server and no model.
 
 pub mod api;
@@ -17,6 +18,7 @@ pub mod model;
 pub mod numbers;
 pub mod pty;
 pub mod runtime;
+pub mod shorten;
 pub mod store;
 
 pub use api::{Api, ApiError};

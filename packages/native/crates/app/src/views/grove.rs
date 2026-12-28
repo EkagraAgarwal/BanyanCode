@@ -364,12 +364,15 @@ impl Grove {
                     .opacity(tag.alpha)
                     .cursor_pointer()
                     .hover(|tag| tag.bg(p.lifted))
-                    .child(
-                        h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
-                            div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),
+                    .child(h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
+                        numbers::fitted(
+                            div().min_w_0().text_size(px(13.)).font_medium(),
+                            "name",
+                            limb.name.clone(),
+                            cx,
                         ),
-                    )
-                    .child(div().truncate().text_xs().text_color(p.muted).child(limb.status.clone()))
+                    ))
+                    .child(numbers::fitted(div().text_xs().text_color(p.muted), "status", limb.status.clone(), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let id = id.clone();
                         this.state.update(cx, |state, cx| {
@@ -520,7 +523,7 @@ impl Render for Grove {
                     .bg(p.lifted)
                     .text_xs()
                     .truncate()
-                    .child(hover.text.clone())
+                    .child(numbers::line(hover.text.clone(), cx))
             }))
             .child(self.controls(cx))
     }
