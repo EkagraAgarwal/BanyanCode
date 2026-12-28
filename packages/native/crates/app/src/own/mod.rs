@@ -9,6 +9,7 @@ pub mod hub;
 pub mod tint;
 #[allow(dead_code)]
 pub mod trial;
+pub mod studio;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -56,6 +57,7 @@ impl Feature {
 
 pub const FEATURES: &[Feature] = &[
     // Colour studio
+    studio::FEATURE,
     // Scheme gallery
     gallery::FEATURE,
     // Schemes by time of day
