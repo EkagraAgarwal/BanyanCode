@@ -706,6 +706,7 @@ impl Store {
         let info = &source.info;
         map.insert("projectID".into(), Value::from(info.project.clone()));
         map.insert("location".into(), serde_json::json!(info.location));
+        map.insert("title".into(), serde_json::json!(info.title.as_deref().map(fork_title)));
         map.insert("agent".into(), serde_json::json!(info.agent));
         map.insert("model".into(), serde_json::json!(info.model));
         map.insert("metadata".into(), serde_json::json!(info.metadata));
@@ -906,6 +907,15 @@ fn order(id: &str) -> (&str, u32) {
         .filter(|(head, _)| head.contains('_'))
         .and_then(|(head, count)| Some((head, count.parse().ok()?)))
         .unwrap_or((id, 0))
+}
+
+/// What the server calls a fork of a session with this title.
+fn fork_title(title: &str) -> String {
+    let count = title.strip_suffix(')').and_then(|title| title.rsplit_once(" (fork #"));
+    match count.and_then(|(name, count)| Some((name, count.parse::<u32>().ok()?))) {
+        Some((name, count)) => format!("{name} (fork #{})", count + 1),
+        None => format!("{title} (fork #1)"),
+    }
 }
 
 fn touches(kind: &str) -> bool {

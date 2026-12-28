@@ -641,6 +641,19 @@ fn stopping_a_session_takes_its_question_back() {
     assert!(changes.contains(&Change::Permissions));
 }
 
+#[test]
+fn a_fork_is_named_after_its_source() {
+    let mut feed = Feed::new();
+    let boundary = json!({ "type": "through", "messageID": "msg_1" });
+    let mut fork = |title: &str, id: &str| {
+        feed.session("renamed", json!({ "title": title }));
+        feed.send("session.forked", json!({ "sessionID": id, "parentID": "ses_1", "boundary": boundary }));
+        feed.store.session(id).unwrap().info.title.clone().unwrap()
+    };
+    assert_eq!(fork("Fix login", "ses_2"), "Fix login (fork #1)");
+    assert_eq!(fork("Fix login (fork #9)", "ses_3"), "Fix login (fork #10)");
+}
+
 /// One session's events in the order a server sends them. `ties` puts several in each millisecond.
 fn log(ties: bool) -> Vec<Event> {
     let model = json!({ "id": "m", "providerID": "p" });
