@@ -349,6 +349,7 @@ impl Grove {
                 let id = limb.id.clone();
                 v_flex()
                     .id(SharedString::from(format!("limb-{}", limb.id)))
+                    .occlude()
                     .absolute()
                     .left(px(beside.clamp(8.0, (width - TAG_WIDTH - 8.0).max(8.0))))
                     .top(px((tag.anchor.y - TAG_HEIGHT / 2.0).clamp(8.0, (height - TAG_HEIGHT - 8.0).max(8.0))))
@@ -386,6 +387,7 @@ impl Grove {
             Button::new(id).ghost().small().icon(Icon::empty().path(icon)).selected(on).tooltip(tip)
         };
         h_flex()
+            .occlude()
             .absolute()
             .right_3()
             .bottom_3()

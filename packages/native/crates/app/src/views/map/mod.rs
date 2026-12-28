@@ -776,6 +776,7 @@ impl CodeMap {
             })
             .collect();
         v_flex()
+            .occlude()
             .absolute()
             .top_3()
             .left_3()
@@ -823,6 +824,7 @@ impl CodeMap {
     fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let effects = Settings::get(cx).effects;
         h_flex()
+            .occlude()
             .absolute()
             .right_3()
             .bottom_3()
@@ -859,6 +861,7 @@ impl CodeMap {
         };
         let [changed, one, two, three] = self.break_counts;
         v_flex()
+            .occlude()
             .absolute()
             .left_3()
             .bottom_3()
@@ -888,6 +891,7 @@ impl CodeMap {
             |note| format!("{} {} · {}", note.who, note.what, words::duration((moment - note.at).max(0.0))),
         );
         let mut column = v_flex()
+            .occlude()
             .absolute()
             .top_3()
             .right_3()
@@ -1105,13 +1109,15 @@ impl Render for CodeMap {
             .tooltip("Mark changed files and everything that depends on them")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_break(cx)));
 
-        let top_left = h_flex().absolute().top_3().left_3().gap_1().child(search_button).child(break_button);
+        let top_left =
+            h_flex().occlude().absolute().top_3().left_3().gap_1().child(search_button).child(break_button);
 
         let path_chip = (!self.path.is_empty()).then(|| {
             let Some(graph) = self.graph.as_ref() else { return div() };
             let text = path_text(graph, &self.path);
             div().absolute().bottom_3().left_0().right_0().flex().justify_center().child(
                 div()
+                    .occlude()
                     .max_w(px(640.))
                     .px_2p5()
                     .py_1()
