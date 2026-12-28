@@ -7,6 +7,7 @@ mod context;
 mod decisions;
 mod desk;
 mod gantt;
+mod hotspots;
 pub mod kit;
 mod ledger;
 mod receipts;
@@ -88,5 +89,11 @@ pub const LENSES: &[Lens] = &[
         name: "Search everything",
         about: "Find any prompt, answer, thought, command, output or change across your sessions.",
         build: search::build,
+    },
+    Lens {
+        id: "hotspots",
+        name: "Hot files",
+        about: "Files that keep changing across sessions, what changes with them, and lines that did not last.",
+        build: hotspots::build,
     },
 ];

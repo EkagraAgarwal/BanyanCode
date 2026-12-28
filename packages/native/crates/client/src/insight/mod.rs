@@ -8,6 +8,7 @@ pub mod catchup;
 pub mod context;
 pub mod decisions;
 pub mod gantt;
+pub mod hotspots;
 pub mod ledger;
 pub mod receipts;
 pub mod sample;
