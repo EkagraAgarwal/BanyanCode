@@ -440,8 +440,7 @@ impl Review {
                     }
                     Err(error) => {
                         let what = if restore { "put back" } else { "undo" };
-                        let first = error.lines().next().unwrap_or_default().to_owned();
-                        let text = format!("Could not {what} this piece: it no longer applies to the file. {first}");
+                        let text = format!("Could not {what} this piece: {error}");
                         this.state.update(cx, |state, cx| state.notice(text.clone(), cx));
                         this.errors.insert(id, text.into());
                     }

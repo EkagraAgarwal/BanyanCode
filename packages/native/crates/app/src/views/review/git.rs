@@ -98,6 +98,16 @@ pub fn pull_request(dir: &str) -> Result<String, String> {
 /// Applies a patch to the working tree, or takes it back out with `reverse`.
 pub fn apply(dir: &str, path: &str, patch: &str, reverse: bool) -> Result<(), String> {
     let root = root(dir)?;
+    let changed = |mark: char, test: &dyn Fn(&str) -> bool| {
+        let body = patch.split_once("\n@@").map_or("", |(_, body)| body);
+        body.lines().filter_map(|line| line.strip_prefix(mark)).any(test)
+    };
+    if reverse && changed('-', &|line| line.contains(char::REPLACEMENT_CHARACTER)) {
+        return Err("the old text is not UTF-8, so it would come back damaged. Restore the file with git.".to_owned());
+    }
+    if Path::new(&root).join(path).is_dir() && changed('+', &|line| line.starts_with("Subproject commit ")) {
+        return Err("it is a submodule. Move it back with git submodule update.".to_owned());
+    }
     let mut flags = vec!["apply", "--whitespace=nowarn"];
     if reverse {
         flags.push("--reverse");
@@ -106,6 +116,7 @@ pub fn apply(dir: &str, path: &str, patch: &str, reverse: bool) -> Result<(), St
         let mut args = flags.clone();
         args.extend(["--check", "-"]);
         run(&root, "git", &args, Some(patch))
+            .map_err(|said| format!("it no longer applies to the file. {}", said.lines().next().unwrap_or_default()))
     };
     let mut patch = patch.to_owned();
     if let Err(error) = check(&patch) {
@@ -393,6 +404,42 @@ mod tests {
         assert!(link.symlink_metadata().is_err());
         turn(&dir, &file, 0, false).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("nowhere"));
+    }
+
+    #[test]
+    fn does_not_claim_to_undo_a_submodule() {
+        let (dir, _) = with_origin("submodule");
+        let inner = Path::new(&dir).join("inner").display().to_string();
+        std::fs::create_dir_all(&inner).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "one"],
+        ] {
+            git(&inner, args);
+        }
+        git(&dir, &["add", "inner"]);
+        git(&dir, &["commit", "-qm", "inner"]);
+        git(
+            &inner,
+            &["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "two"],
+        );
+        let said = turn(&dir, &asked(&dir, &["HEAD"], "inner", "modified"), 0, true).unwrap_err();
+        assert!(said.contains("submodule"), "{said}");
+    }
+
+    #[test]
+    fn never_writes_text_it_could_not_read() {
+        let dir = scratch("latin");
+        write(&dir, "a.txt", b"caf\xe9\n");
+        write(&dir, "gone.txt", b"caf\xe9\n");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        write(&dir, "a.txt", "tea\n");
+        std::fs::remove_file(Path::new(&dir).join("gone.txt")).unwrap();
+        assert!(turn(&dir, &asked(&dir, &["HEAD"], "a.txt", "modified"), 0, true).is_err());
+        assert!(turn(&dir, &asked(&dir, &["HEAD"], "gone.txt", "deleted"), 0, true).is_err());
+        assert_eq!(read(&dir, "a.txt"), b"tea\n");
+        assert!(!Path::new(&dir).join("gone.txt").exists());
     }
 
     #[test]
