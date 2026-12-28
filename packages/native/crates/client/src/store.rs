@@ -151,6 +151,15 @@ pub struct Store {
     pub providers: Vec<ProviderInfo>,
     pub commands: Vec<CommandInfo>,
     pub limits: Option<UsageLimits>,
+    awaited: FxHashMap<Id, Awaited>,
+}
+
+/// What happened in a session while its transcript was on the way.
+#[derive(Default)]
+struct Awaited {
+    requests: usize,
+    /// Each event with the waiting prompt it delivered.
+    events: Vec<(Event, Option<InboxItem>)>,
 }
 
 impl Store {
@@ -261,6 +270,26 @@ impl Store {
         self.sessions.get(session).is_some_and(|session| session.info.location.directory != dir)
     }
 
+    /// Call before asking the server for a transcript. The copy it sends may be older than events that
+    /// arrive before it, so [`Store::set_messages`] applies those again.
+    pub fn await_messages(&mut self, session: &Id) {
+        self.awaited.entry(session.clone()).or_default().requests += 1;
+    }
+
+    /// Call when a transcript asked for will not come.
+    pub fn give_up_messages(&mut self, session: &Id) {
+        drop(self.missed(session));
+    }
+
+    fn missed(&mut self, session: &Id) -> Vec<(Event, Option<InboxItem>)> {
+        let Some(awaited) = self.awaited.get_mut(session) else { return Vec::new() };
+        awaited.requests -= 1;
+        if awaited.requests > 0 {
+            return awaited.events.clone();
+        }
+        self.awaited.remove(session).unwrap_or_default().events
+    }
+
     /// Replaces a transcript with the server's copy. `messages` is oldest first.
     pub fn set_messages(&mut self, session: &Id, messages: Vec<Message>, older: Option<String>) -> Change {
         let transcript = self.transcripts.entry(session.clone()).or_default();
@@ -268,6 +297,11 @@ impl Store {
         transcript.older = older;
         transcript.loaded = true;
         transcript.reindex();
+        for (event, delivered) in self.missed(session) {
+            let inbox = self.inbox.entry(session.clone()).or_default();
+            inbox.extend(delivered.filter(|item| inbox.iter().all(|known| known.id != item.id)));
+            self.apply_event(&event);
+        }
         Change::Transcript(session.clone())
     }
 
@@ -288,6 +322,18 @@ impl Store {
 
     /// Applies one server event and says what it changed.
     pub fn apply(&mut self, event: &Event) -> Vec<Change> {
+        if let Some(session) = event.str("sessionID")
+            && let Some(awaited) = self.awaited.get_mut(session)
+            && event.kind.starts_with("session.")
+        {
+            let item = event.str("inboxID").filter(|_| event.kind == "session.inbox.delivered");
+            let item = item.and_then(|id| self.inbox.get(session)?.iter().find(|item| *item.id == *id));
+            awaited.events.push((event.clone(), item.cloned()));
+        }
+        self.apply_event(event)
+    }
+
+    fn apply_event(&mut self, event: &Event) -> Vec<Change> {
         if let Some(name) = event.kind.strip_prefix("rpc.") {
             return vec![Change::Rpc { name: name.to_owned(), data: event.data.clone() }];
         }
@@ -713,7 +759,13 @@ impl Store {
             _ => None,
         });
         let Some((status, summary)) = running else {
-            if kind != "compaction.delta" {
+            // A transcript fetched after the server published this end already has the summary.
+            let last = transcript.messages.iter().rev().find_map(|message| match &message.body {
+                MessageBody::Compaction { status, summary, .. } => Some((status.as_str(), summary.as_str())),
+                _ => None,
+            });
+            let listed = kind == "compaction.ended" && last == Some(("completed", text));
+            if kind != "compaction.delta" && !listed {
                 let body = MessageBody::Compaction {
                     status: if kind == "compaction.ended" { "completed" } else { "failed" }.into(),
                     reason: event.str("reason").unwrap_or_default().to_owned(),

@@ -323,6 +323,37 @@ fn compaction_takes_its_input_id() {
 }
 
 #[test]
+fn events_that_overtake_the_fetched_transcript_are_kept() {
+    let mut feed = Feed::new();
+    let id = "ses_1".into();
+    feed.enqueue("inb_1", "do it", "queue");
+    feed.store.keep_transcripts(&[]);
+    feed.store.await_messages(&id);
+    feed.session("inbox.delivered", json!({ "inboxID": "inb_1" }));
+    feed.start_step("msg_a");
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    feed.step("tool.called", "msg_a", json!({ "id": "call_1", "input": {} }));
+    feed.step("tool.success", "msg_a", json!({ "id": "call_1", "content": [], "metadata": {} }));
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "Hel" }));
+    assert!(feed.store.transcript("ses_1").is_none());
+
+    // The server read its copy when only the step had started.
+    let copy = json!([{ "id": "msg_a", "type": "assistant", "content": [] }]);
+    feed.store.set_messages(&id, serde_json::from_value(copy).unwrap(), None);
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "lo" }));
+    assert!(matches!(feed.content("msg_a"), [Part::Tool(tool), Part::Text { text }]
+        if text == "Hello" && matches!(tool.state, ToolState::Completed { .. })));
+    assert!(feed.transcript().get("inb_1").is_some());
+    assert!(feed.store.inbox["ses_1"].is_empty());
+
+    feed.store.await_messages(&id);
+    feed.store.give_up_messages(&id);
+    feed.store.set_messages(&id, Vec::new(), None);
+    assert!(feed.transcript().messages.is_empty());
+}
+
+#[test]
 fn a_shell_already_listed_keeps_running_until_it_ends() {
     let mut feed = Feed::new();
     let shell = |status: &str| json!({ "shell": { "id": "sh_1", "command": "ls", "status": status, "exit": 0 } });

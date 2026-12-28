@@ -407,3 +407,46 @@ fn random_json_never_breaks_decoding() {
         decode::<Event>(&value);
     });
 }
+
+#[test]
+fn a_transcript_fetched_in_the_middle_ends_up_the_same() {
+    seeds(300, |seed| {
+        let mut random = Rng(seed);
+        let id = random.pick(&SESSIONS).into();
+        // Pieces of text live only in events, so a copy cannot hold them. A compaction that fails again
+        // cannot be told from one that failed while the copy was on its way.
+        let skipped = ["session.deleted", "session.compaction.failed"];
+        let events: Vec<_> = (0..150)
+            .map(|n| event(&mut random, n))
+            .filter(|event| !event.kind.ends_with(".delta") && !skipped.contains(&event.kind.as_str()))
+            .collect();
+        let asked = random.below(events.len());
+        let read = asked + random.below((events.len() - asked).min(12));
+        let arrived = read + random.below((events.len() - read).min(12));
+        let (mut server, mut app) = (opened(), opened());
+        app.keep_transcripts(&[]);
+        let mut copy = Vec::new();
+        for (ix, event) in events.iter().enumerate() {
+            if ix == asked {
+                app.await_messages(&id);
+            }
+            if ix == read {
+                copy = server.transcript(&id).map(|known| known.messages.clone()).unwrap_or_default();
+            }
+            if ix == arrived {
+                app.set_messages(&id, std::mem::take(&mut copy), None);
+            }
+            server.apply(event);
+            app.apply(event);
+        }
+        let ids = |store: &Store| {
+            let messages = store.transcript(&id).map(|known| &known.messages[..]).unwrap_or_default();
+            messages.iter().map(|message| message.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&server), ids(&app));
+        let runs =
+            |store: &Store| store.sessions.values().map(|known| (known.info.id.clone(), known.run)).collect::<Vec<_>>();
+        assert_eq!(runs(&server), runs(&app));
+        check(&app);
+    });
+}

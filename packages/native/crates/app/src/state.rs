@@ -354,7 +354,11 @@ impl AppState {
         if !self.loading.insert(id.clone()) {
             return;
         }
+        let replaces = cursor.is_none();
         let request = api.messages(&id, PAGE, cursor);
+        if replaces {
+            self.store.await_messages(&id);
+        }
         cx.spawn(async move |this, cx| {
             let answer = request.await;
             this.update(cx, |state, cx| {
@@ -365,7 +369,12 @@ impl AppState {
                         cx.emit(Signal::Store(change));
                         cx.notify();
                     }
-                    Err(error) => state.notice(format!("Could not {what}: {error}"), cx),
+                    Err(error) => {
+                        if replaces {
+                            state.store.give_up_messages(&id);
+                        }
+                        state.notice(format!("Could not {what}: {error}"), cx);
+                    }
                 }
             })
             .ok();
