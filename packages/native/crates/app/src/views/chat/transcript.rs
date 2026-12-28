@@ -340,7 +340,7 @@ fn ended(message: &Message, until: Option<Millis>) -> bool {
 }
 
 /// The call had not finished yet at the moment looked at.
-fn ran_later(tool: &ToolPart, until: Option<Millis>) -> bool {
+pub fn ran_later(tool: &ToolPart, until: Option<Millis>) -> bool {
     until.is_some_and(|at| tool.time.completed.is_some_and(|done| done > at))
 }
 

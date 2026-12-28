@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use banyan_client::{Id, Millis, ToolKind, ToolState};
+use banyan_client::{Id, Millis, RunState, ToolKind, ToolState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::spinner::Spinner;
@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, ElementId, Hsla, SharedString, Stateful, Window, div, px, relative,
 };
 
-use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_lines, diff_text, group_label};
+use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_lines, diff_text, group_label, ran_later};
 use super::{Chat, MEASURE};
 use crate::settings::Settings;
 use crate::theme::Palette;
@@ -440,14 +440,7 @@ impl Chat {
         let child = delegation.child.as_deref().and_then(|id| state.store.session(id));
         let at = state.playhead;
         let run = child.filter(|_| at.is_none()).map(|child| child.run);
-        let status = match run {
-            _ if delegation.call.failed.is_some() => "Could not start",
-            Some(run) if run.is_live() => "Working",
-            Some(banyan_client::RunState::Failed) => "Failed",
-            Some(banyan_client::RunState::Interrupted) => "Stopped",
-            Some(_) => "Finished",
-            None => "",
-        };
+        let status = status(delegation.call.failed.is_some(), child.is_some(), run);
         let last = delegation
             .child
             .as_deref()
@@ -457,8 +450,11 @@ impl Chat {
                     banyan_client::MessageBody::Assistant(assistant) => {
                         assistant.content.iter().rev().find_map(|part| match part {
                             banyan_client::Part::Tool(tool) if at.is_none_or(|at| tool.time.created <= at) => {
-                                let (verb, target) =
-                                    words::describe(&tool.name, tool.state.input(), tool.state.is_live());
+                                let (verb, target) = words::describe(
+                                    &tool.name,
+                                    tool.state.input(),
+                                    ran_later(tool, at) || tool.state.is_live(),
+                                );
                                 Some(if target.is_empty() {
                                     format!("{verb} {}", tool.name)
                                 } else {
@@ -515,6 +511,18 @@ impl Chat {
                     }))
             })
             .into_any_element()
+    }
+}
+
+fn status(failed: bool, started: bool, run: Option<RunState>) -> &'static str {
+    match run {
+        _ if failed && !started => "Could not start",
+        Some(run) if run.is_live() => "Working",
+        Some(RunState::Interrupted) => "Stopped",
+        Some(RunState::Failed) => "Failed",
+        _ if failed => "Failed",
+        Some(_) => "Finished",
+        None => "",
     }
 }
 
@@ -619,7 +627,16 @@ fn offset_seconds(at: Millis) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::capped;
+    use super::{RunState, capped, status};
+
+    #[test]
+    fn a_subagent_that_ran_did_start() {
+        assert_eq!(status(true, false, None), "Could not start");
+        assert_eq!(status(true, true, Some(RunState::Interrupted)), "Stopped");
+        assert_eq!(status(true, true, Some(RunState::Idle)), "Failed");
+        assert_eq!(status(true, true, None), "Failed");
+        assert_eq!(status(false, true, Some(RunState::Idle)), "Finished");
+    }
 
     #[test]
     fn long_output_is_cut_by_lines_and_length() {
