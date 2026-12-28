@@ -106,6 +106,7 @@ impl SettingsView {
     fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::get(cx).clone();
         let mut subscriptions = vec![cx.observe_global_in::<Settings>(window, |this, window, cx| {
+            this.confirm_delete = false;
             this.sync(window, cx);
             cx.notify();
         })];
@@ -775,7 +776,7 @@ fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: 
         .border_1()
         .border_color(if active { p.lime } else { p.line })
         .cursor_pointer()
-        .hover(|card| card.border_color(p.line_strong))
+        .when(!active, |card| card.hover(|card| card.border_color(p.line_strong)))
         .tab_index(0)
         .child(
             v_flex()
