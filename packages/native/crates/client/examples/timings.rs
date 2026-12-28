@@ -224,6 +224,7 @@ fn main() {
     let ids: Vec<Id> = store.sessions.keys().cloned().collect();
     time("roots", runs * 20, || (), |()| store.roots().len());
     time("children of the lead", runs * 20, || (), |()| store.children(lead).len());
+    time("family", runs * 20, || (), |()| store.family(lead));
     time("walk the open tree", runs * 20, || (), |()| family(&store, lead));
     time("root_of for every session", runs * 20, || (), |()| ids.iter().filter_map(|id| store.root_of(id)).count());
     time(
