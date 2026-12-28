@@ -12,7 +12,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, IndexPath, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div,
+    px, rems,
 };
 
 use crate::settings::{Appearance, Backdrop, CustomScheme, Density, Settings};
@@ -645,7 +646,7 @@ impl Render for SettingsView {
             .size_full()
             .items_stretch()
             .gap_4()
-            .child(v_flex().w(px(150.)).flex_none().gap_1().pr_3().border_r_1().border_color(p.line).children(nav))
+            .child(v_flex().w(rems(10.7)).flex_none().gap_1().pr_3().border_r_1().border_color(p.line).children(nav))
             .child(
                 div()
                     .id(("settings-body", self.section as usize))
@@ -757,7 +758,7 @@ fn toggle(
         .child(Switch::new(id).checked(on).accessibility_label(label).on_click(move |&on, _, cx| {
             Settings::change(cx, |s| set(s, on));
         }))
-        .child(v_flex().child(div().text_sm().child(label)).child(hint(line, p)))
+        .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(label)).child(hint(line, p)))
 }
 
 /// A scheme drawn in its own colours: a tiny window with text and a few marks.
