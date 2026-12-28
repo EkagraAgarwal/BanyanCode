@@ -100,9 +100,11 @@ impl Shell {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let sessions = cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx));
+        numbers::keep_times(&state, sessions.entity_id(), cx);
         Self {
             focus,
-            sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
+            sessions,
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
             map: cx.new(|cx| map::CodeMap::new(state.clone(), window, cx)),
             fleet: cx.new(|cx| fleet::Fleet::new(state.clone(), window, cx)),

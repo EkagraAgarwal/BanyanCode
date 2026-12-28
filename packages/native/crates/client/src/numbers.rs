@@ -125,6 +125,18 @@ impl Age {
             _ => Self::Now,
         }
     }
+
+    /// Milliseconds until the age of this moment reads differently.
+    pub fn next_change(then: Millis, now: Millis) -> Millis {
+        let past = now - then;
+        let unit = match Self::of(then, now) {
+            Self::Now => return if past.is_finite() { MINUTE - past } else { DAY },
+            Self::Minutes(_) => MINUTE,
+            Self::Hours(_) => HOUR,
+            Self::Days(_) => DAY,
+        };
+        unit - past % unit
+    }
 }
 
 /// "now", "5m ago", "3h ago", "2d ago", "3w ago", "4mo ago", "2y ago".
@@ -227,6 +239,18 @@ mod tests {
     fn a_clock_set_back_reads_as_now() {
         assert_eq!(ago(DAY, 0.0), "now");
         assert_eq!(ago(f64::NAN, 0.0), "now");
+        assert_eq!(Age::next_change(DAY, 0.0), DAY + MINUTE);
+        assert_eq!(Age::next_change(f64::NAN, 0.0), DAY);
+    }
+
+    #[test]
+    fn the_next_change_is_exactly_when_the_age_turns() {
+        for now in [0.0, 1.0, 59_000.0, MINUTE, 61.5 * SECOND, 59.9 * MINUTE, HOUR, 5.5 * HOUR, DAY, 9.3 * DAY] {
+            let wait = Age::next_change(0.0, now);
+            assert!(wait > 0.0);
+            assert_eq!(Age::of(0.0, now), Age::of(0.0, now + wait - 1.0), "{now}");
+            assert_ne!(Age::of(0.0, now), Age::of(0.0, now + wait + 1.0), "{now}");
+        }
     }
 
     #[test]
