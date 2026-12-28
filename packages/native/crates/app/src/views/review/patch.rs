@@ -1,5 +1,6 @@
 //! Unified patches: read them, cut them into small pieces, and write a piece back out for git.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
@@ -40,6 +41,24 @@ impl Hunk {
 
     pub fn first_change(&self) -> Option<&Line> {
         self.lines.iter().find(|line| line.kind != Kind::Context)
+    }
+
+    pub fn places(&self, text: &str, with_change: bool) -> (bool, usize) {
+        let skip = if with_change { Kind::Delete } else { Kind::Add };
+        let image: Vec<&str> =
+            self.lines.iter().filter(|line| line.kind != skip).map(|line| line.text.trim_end_matches('\r')).collect();
+        if image.is_empty() {
+            return (true, 1);
+        }
+        let file: Vec<&str> = text.split('\n').map(|line| line.trim_end_matches('\r')).collect();
+        let at = self.start() as usize;
+        let fits = |start: &usize| file[*start..].starts_with(&image);
+        let found: Vec<usize> = (0..file.len()).filter(fits).collect();
+        (found.contains(&(at - 1)), found.len())
+    }
+
+    fn start(&self) -> u32 {
+        self.lines.iter().find_map(|line| line.new).unwrap_or(1).max(1)
     }
 
     /// The unchanged line just above the change, where its action bar hangs.
@@ -148,16 +167,32 @@ pub fn parse(file: &str, status: &str, patch: &str) -> FilePatch {
     for (old_start, new_start, lines) in &blocks {
         write_block(&mut text, *old_start, *new_start, lines);
     }
-    let hunks = blocks.iter().flat_map(|(_, _, lines)| split(&path, lines)).collect();
+    let mut hunks: Vec<Hunk> = blocks.iter().flat_map(|(_, _, lines)| split(&path, lines)).collect();
+    let mut twins: HashMap<u64, u32> = HashMap::new();
+    for hunk in &mut hunks {
+        let earlier = twins.entry(hunk.id).or_default();
+        if *earlier > 0 {
+            let mut hasher = DefaultHasher::new();
+            (hunk.id, *earlier).hash(&mut hasher);
+            hunk.id = hasher.finish();
+        }
+        *earlier += 1;
+    }
     FilePatch { path, status, mode, additions, deletions, hunks, text }
 }
 
 /// The patch for one piece, ready for `git apply`.
-pub fn hunk_patch(file: &FilePatch, hunk: &Hunk) -> String {
+pub fn hunk_patch(file: &FilePatch, hunk: &Hunk, undone: impl Fn(u64) -> bool) -> String {
+    let shift: i64 = file
+        .hunks
+        .iter()
+        .take_while(|other| other.id != hunk.id)
+        .filter(|other| undone(other.id))
+        .map(|other| other.count(Kind::Delete) as i64 - other.count(Kind::Add) as i64)
+        .sum();
+    let at = u32::try_from(i64::from(hunk.start()) + shift).unwrap_or(1).max(1);
     let mut text = file_header(&file.path, file.status, &file.mode);
-    // A side with no lines at all belongs to an added or deleted file.
-    let start = |pick: fn(&Line) -> Option<u32>| hunk.lines.iter().find_map(pick).unwrap_or(1);
-    write_block(&mut text, start(|line| line.old), start(|line| line.new), &hunk.lines);
+    write_block(&mut text, at, at, &hunk.lines);
     text
 }
 
@@ -228,6 +263,35 @@ fn split(path: &str, lines: &[Line]) -> Vec<Hunk> {
 }
 
 #[cfg(test)]
+pub fn without(file: &FilePatch, undone: impl Fn(u64) -> bool) -> String {
+    let owner = |kind, old, new| {
+        let same = |line: &Line| (line.kind, line.old, line.new) == (kind, old, new);
+        file.hunks.iter().find(|hunk| hunk.lines.iter().any(same)).is_some_and(|hunk| undone(hunk.id))
+    };
+    let (mut old, mut new, mut out) = (0, 0, String::new());
+    for raw in file.text.split_inclusive('\n').skip_while(|line| !line.starts_with("@@")).skip(1) {
+        let stays = match raw.as_bytes()[0] {
+            b'+' => {
+                new += 1;
+                !owner(Kind::Add, None, Some(new))
+            }
+            b'-' => {
+                old += 1;
+                owner(Kind::Delete, Some(old), None)
+            }
+            _ => {
+                (old, new) = (old + 1, new + 1);
+                true
+            }
+        };
+        if stays {
+            out.push_str(&raw[1..]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -245,7 +309,7 @@ mod tests {
     fn writes_one_piece_as_a_patch() {
         let file = parse("a.txt", "modified", TWO);
         assert_eq!(
-            hunk_patch(&file, &file.hunks[1]),
+            hunk_patch(&file, &file.hunks[1], |_| false),
             "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -9,6 +9,6 @@\n 9\n 10\n 11\n-12\n+twelve\n 13\n 14\n"
         );
     }
@@ -254,7 +318,10 @@ mod tests {
     fn keeps_missing_newlines_and_new_files() {
         let file =
             parse("n.txt", "added", "--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n");
-        assert!(hunk_patch(&file, &file.hunks[0]).ends_with("@@ -0,0 +1,1 @@\n+x\n\\ No newline at end of file\n"));
+        assert!(
+            hunk_patch(&file, &file.hunks[0], |_| false)
+                .ends_with("@@ -0,0 +1,1 @@\n+x\n\\ No newline at end of file\n")
+        );
         assert!(file.text.contains("new file mode"));
     }
 

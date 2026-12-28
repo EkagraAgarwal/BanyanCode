@@ -62,6 +62,7 @@ enum Load {
 /// A piece the user took out of the working tree, kept so it can go back.
 #[derive(Clone)]
 struct Undone {
+    id: u64,
     path: String,
     patch: String,
 }
@@ -83,6 +84,17 @@ fn stamp(file: &FilePatch) -> u64 {
     let mut hasher = DefaultHasher::new();
     file.text.hash(&mut hasher);
     hasher.finish()
+}
+
+fn rekey(undone: &mut HashMap<u64, Undone>, visible: &HashSet<u64>, working_tree: bool) {
+    let changes: Vec<Undone> = undone.drain().map(|(_, change)| change).collect();
+    for change in changes {
+        let mut key = change.id;
+        while undone.contains_key(&key) || (working_tree && visible.contains(&key)) {
+            key = key.wrapping_add(1);
+        }
+        undone.insert(key, change);
+    }
 }
 
 struct Note {
@@ -316,6 +328,8 @@ impl Review {
 
     fn install(&mut self, files: Vec<FilePatch>, shown: Vec<DiffFile>, cx: &mut Context<Self>) {
         self.load = Load::Ready;
+        let visible = files.iter().flat_map(|file| file.hunks.iter().map(|hunk| hunk.id)).collect();
+        rekey(&mut self.marks.undone, &visible, self.source != Source::Session);
         cx.notify();
         // An unchanged answer must not throw away scrolling and opened folds.
         if *self.files == files {
@@ -402,7 +416,8 @@ impl Review {
         let Some((file, hunk)) = self.piece(ix) else { return };
         let id = hunk.id;
         let restore = self.marks.undone.contains_key(&id);
-        let change = Undone { path: file.path.clone(), patch: patch::hunk_patch(file, hunk) };
+        let undone = |id| self.marks.undone.contains_key(&id);
+        let change = Undone { id, path: file.path.clone(), patch: patch::hunk_patch(file, hunk, undone) };
         self.current = ix;
         self.turn(id, change, restore, cx);
     }
@@ -1002,5 +1017,24 @@ impl Render for Review {
             .when(!gone.is_empty(), |desk| desk.child(self.gone_bar(gone, p, cx)))
             .when(!self.marks.notes.is_empty(), |desk| desk.child(self.notes_bar(p, cx)))
             .when(!self.files.is_empty(), |desk| desk.child(self.ship_bar(p, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_equal_piece_does_not_look_undone() {
+        let piece = |id| Undone { id, path: "a.txt".into(), patch: format!("{id}") };
+        let mut undone = HashMap::from([(7, piece(7)), (9, piece(9))]);
+        rekey(&mut undone, &HashSet::from([7, 8]), true);
+        assert!(!undone.contains_key(&7) && !undone.contains_key(&8));
+        assert_eq!(undone.len(), 2);
+        rekey(&mut undone, &HashSet::from([7, 8, 9]), false);
+        assert!(undone.contains_key(&7) && undone.contains_key(&9));
+        undone.insert(10, piece(7));
+        rekey(&mut undone, &HashSet::from([7]), true);
+        assert_eq!(undone.len(), 3);
     }
 }

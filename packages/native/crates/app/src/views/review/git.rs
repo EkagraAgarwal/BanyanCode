@@ -5,6 +5,8 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use super::patch;
+
 /// Runs a program and returns what it printed, or what it printed when it failed.
 pub fn run(dir: &str, program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
     let (out, err) = output(dir, program, args, input)?;
@@ -110,6 +112,12 @@ pub fn apply(dir: &str, path: &str, patch: &str, reverse: bool) -> Result<(), St
     }
     let file = Path::new(&root).join(path);
     let bytes = file.symlink_metadata().is_ok_and(|kind| kind.is_file()).then(|| std::fs::read(&file).ok()).flatten();
+    if let (Some(bytes), [hunk]) = (&bytes, patch::parse(path, "", patch).hunks.as_slice()) {
+        let (here, places) = hunk.places(&String::from_utf8_lossy(bytes), reverse);
+        if !here && places > 1 {
+            return Err("the file has changed and the piece fits in several places. Load the changes again.".to_owned());
+        }
+    }
     let mut flags = vec!["-c", "apply.ignorewhitespace=no"];
     flags.extend(match &bytes {
         Some(bytes) => endings(bytes),
@@ -167,7 +175,6 @@ fn with_crlf(patch: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::review::patch;
 
     fn scratch(name: &str) -> String {
         let base = option_env!("CARGO_TARGET_DIR").map_or_else(std::env::temp_dir, Into::into);
@@ -203,7 +210,7 @@ mod tests {
         }
         let parsed = patch::parse("a.txt", "modified", &diff);
         assert_eq!(parsed.hunks.len(), 2);
-        let first = patch::hunk_patch(&parsed, &parsed.hunks[0]);
+        let first = patch::hunk_patch(&parsed, &parsed.hunks[0], |_| false);
         apply(&dir, "a.txt", &first, true).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), lines(end, &[18]));
         assert!(apply(&dir, "a.txt", &first, true).is_err(), "a piece cannot be undone twice");
@@ -389,7 +396,18 @@ mod tests {
     }
 
     fn turn(dir: &str, file: &patch::FilePatch, ix: usize, reverse: bool) -> Result<(), String> {
-        apply(dir, &file.path, &patch::hunk_patch(file, &file.hunks[ix]), reverse)
+        turn_with(dir, file, ix, reverse, &HashSet::new())
+    }
+
+    fn turn_with(
+        dir: &str,
+        file: &patch::FilePatch,
+        ix: usize,
+        reverse: bool,
+        undone: &HashSet<u64>,
+    ) -> Result<(), String> {
+        let piece = patch::hunk_patch(file, &file.hunks[ix], |id| undone.contains(&id));
+        apply(dir, &file.path, &piece, reverse)
     }
 
     #[cfg(unix)]
@@ -508,6 +526,110 @@ mod tests {
                 assert_eq!(read(&dir, "a.txt"), lines(end, &[18]).as_bytes(), "{case}");
                 turn(&dir, &file, 0, false).unwrap_or_else(|said| panic!("{case}: {said}"));
                 assert_eq!(read(&dir, "a.txt"), lines(end, &[2, 18]).as_bytes(), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn undoes_the_piece_that_was_pressed_among_twins() {
+        let dir = scratch("twins");
+        let block =
+            |added: bool| format!("{{\n  a\n  b\n  c\n{}  d\n  e\n  f\n}}\n", if added { "  new\n" } else { "" });
+        let all = |top: &str, added: [bool; 4]| format!("{top}{}", added.map(block).concat());
+        write(&dir, "a.txt", all("1\n2\n3\n4\n5\n", [false; 4]));
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        let top = "1\n9\n9\n9\n9\n9\n9\n9\n9\n9\n2\n3\n4\n5\n";
+        write(&dir, "a.txt", all(top, [true; 4]));
+        let file = asked(&dir, &["HEAD"], "a.txt", "modified");
+        assert_eq!(file.hunks.len(), 5);
+        let ids: HashSet<u64> = file.hunks.iter().map(|hunk| hunk.id).collect();
+        assert_eq!(ids.len(), 5, "each piece is marked on its own");
+        turn(&dir, &file, 0, true).unwrap();
+        let undone = HashSet::from([file.hunks[0].id]);
+        turn_with(&dir, &file, 3, true, &undone).unwrap();
+        let now = String::from_utf8(read(&dir, "a.txt")).unwrap();
+        assert_eq!(now, all("1\n2\n3\n4\n5\n", [true, true, false, true]));
+        turn_with(&dir, &file, 3, false, &undone).unwrap();
+        let now = String::from_utf8(read(&dir, "a.txt")).unwrap();
+        assert_eq!(now, all("1\n2\n3\n4\n5\n", [true; 4]));
+        write(&dir, "a.txt", format!("0\n{now}"));
+        assert!(turn_with(&dir, &file, 3, true, &undone).is_err_and(|said| said.contains("several places")));
+    }
+
+    #[test]
+    fn random_changes_come_back_byte_for_byte() {
+        let dir = scratch("random");
+        let mut seed = 0x9e37_79b9_u64;
+        let mut roll = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let words = [
+            "",
+            "a",
+            "b",
+            "--- x",
+            "+++ y",
+            "@@ -1 +1 @@",
+            "\\ No newline at end of file",
+            " ",
+            "\t",
+            "\u{e9}",
+            "-",
+            "+",
+        ];
+        for round in 0..40 {
+            let end = if roll(3) == 0 { "\r\n" } else { "\n" };
+            let mut old: Vec<String> = Vec::new();
+            for _ in 0..roll(60) {
+                old.push(format!("{}{end}", words[roll(words.len() as u64) as usize]));
+            }
+            let mut new = old.clone();
+            for _ in 0..=roll(6) {
+                let at = roll(new.len() as u64 + 1) as usize;
+                if roll(2) == 0 && at < new.len() {
+                    new.remove(at);
+                } else {
+                    new.insert(at, format!("{}{end}", words[roll(words.len() as u64) as usize]));
+                }
+            }
+            let text = |lines: &[String], cut: bool| {
+                let text = lines.concat();
+                if cut { text.trim_end_matches(['\r', '\n']).to_owned() } else { text }
+            };
+            let whole = roll(2) == 0;
+            let (old, new) = (text(&old, !whole && roll(2) == 0), text(&new, !whole && roll(2) == 0));
+            write(&dir, "a.txt", &old);
+            git(&dir, &["add", "a.txt"]);
+            write(&dir, "a.txt", &new);
+            let file = asked(&dir, &[], "a.txt", "modified");
+            let mut order: Vec<usize> = (0..file.hunks.len()).collect();
+            for at in (1..order.len()).rev() {
+                order.swap(at, roll(at as u64 + 1) as usize);
+            }
+            let mut undone = HashSet::new();
+            let mut states = vec![new.clone().into_bytes()];
+            for &ix in &order {
+                turn_with(&dir, &file, ix, true, &undone).unwrap_or_else(|said| panic!("round {round}: {said}"));
+                undone.insert(file.hunks[ix].id);
+                states.push(read(&dir, "a.txt"));
+                if whole {
+                    let expected = patch::without(&file, |id| undone.contains(&id));
+                    assert_eq!(
+                        String::from_utf8_lossy(&states[states.len() - 1]),
+                        expected,
+                        "round {round} piece {ix}"
+                    );
+                }
+            }
+            assert_eq!(states.pop().unwrap(), old.as_bytes(), "round {round} undo");
+            for &ix in order.iter().rev() {
+                undone.remove(&file.hunks[ix].id);
+                turn_with(&dir, &file, ix, false, &undone).unwrap_or_else(|said| panic!("round {round}: {said}"));
+                assert_eq!(read(&dir, "a.txt"), states.pop().unwrap(), "round {round} put back");
             }
         }
     }
