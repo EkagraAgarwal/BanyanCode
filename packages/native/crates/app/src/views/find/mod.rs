@@ -32,7 +32,7 @@ use crate::views::{chat::Chat, map::CodeMap};
 //
 // bookmarks
 //
-// jump
+mod jump;
 //
 // goto
 //
@@ -75,7 +75,7 @@ pub const FEATURES: &[Feature] = &[
     //
     // bookmarks
     //
-    // jump
+    jump::FEATURE,
     //
     // goto
     //

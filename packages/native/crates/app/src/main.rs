@@ -1,7 +1,12 @@
 //! BanyanCode as a native desktop app: a client of the background service.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// The toolkit under its usual name, by way of `marks`, which can note the controls the views put on screen.
+extern crate gpui_kit as library;
+extern crate self as gpui_kit;
+
 mod alerts;
+mod marks;
 mod paint;
 mod settings;
 mod shell;
@@ -10,8 +15,12 @@ mod theme;
 mod views;
 mod words;
 
+#[allow(unused_imports)]
+pub(crate) use library::*;
+#[allow(unused_imports)]
+pub(crate) use marks::{ParentElement, component, prelude, uniform_list};
+
 use gpui_kit::component::TitleBar;
-use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
 
 use crate::settings::Settings;
