@@ -3,6 +3,7 @@
 
 mod decisions;
 mod desk;
+mod gantt;
 pub mod kit;
 mod receipts;
 pub mod study;
@@ -39,4 +40,10 @@ pub const LENSES: &[Lens] = &[
     },
     Lens { id: "why", name: "Why this line", about: "From a changed line back to its reasoning.", build: why::build },
     Lens { id: "decisions", name: "Decisions", about: "What agents chose and turned down.", build: decisions::build },
+    Lens {
+        id: "gantt",
+        name: "Critical path",
+        about: "Every agent over time, the chain of work that set the finish, and what could have gone faster.",
+        build: gantt::build,
+    },
 ];

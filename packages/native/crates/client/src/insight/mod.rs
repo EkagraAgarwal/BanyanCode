@@ -5,6 +5,7 @@
 
 pub mod case;
 pub mod decisions;
+pub mod gantt;
 pub mod receipts;
 pub mod sample;
 pub mod waste;
