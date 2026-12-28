@@ -277,6 +277,7 @@ pub fn group_label(items: &[Rc<Item>]) -> String {
 /// so checking 5,000 messages costs next to nothing.
 fn fingerprint(message: &Message, until: Option<Millis>) -> u64 {
     let mut hash = DefaultHasher::new();
+    ended(message, until).hash(&mut hash);
     match &message.body {
         MessageBody::Assistant(assistant) => {
             let shown = visible(assistant, until);
@@ -334,6 +335,10 @@ fn visible(assistant: &Assistant, until: Option<Millis>) -> usize {
         .unwrap_or(assistant.content.len())
 }
 
+fn ended(message: &Message, until: Option<Millis>) -> bool {
+    message.time.completed.is_some_and(|done| until.is_none_or(|at| done <= at))
+}
+
 /// The call had not finished yet at the moment looked at.
 fn ran_later(tool: &ToolPart, until: Option<Millis>) -> bool {
     until.is_some_and(|at| tool.time.completed.is_some_and(|done| done > at))
@@ -364,15 +369,16 @@ fn build(message: &Message, until: Option<Millis>) -> Vec<(SharedString, Rc<Item
         }
         MessageBody::Skill { name } => note(format!("Loaded the {name} skill"), None, Tone::Quiet),
         MessageBody::Shell { command, status, exit, output, shell } => {
-            let failed = exit.is_some_and(|code| code != 0.0);
+            let live = status == "running" || (message.time.completed.is_some() && !ended(message, until));
+            let failed = !live && exit.is_some_and(|code| code != 0.0);
             one(Item::Tool(Call {
                 message: message.id.clone(),
                 id: shell.clone(),
                 kind: ToolKind::Shell,
-                verb: if status == "running" { "Running" } else { "Ran" }.into(),
+                verb: if live { "Running" } else { "Ran" }.into(),
                 target: first_line(command).into(),
                 stats: None,
-                live: status == "running",
+                live,
                 failed: failed.then(|| {
                     output
                         .as_ref()
@@ -413,7 +419,7 @@ fn build_assistant(message: &Message, assistant: &Assistant, until: Option<Milli
                     Item::Thought {
                         text: text.clone().into(),
                         seconds: time.zip(done).map(|(time, done)| (done - time.created) / 1000.0),
-                        live: done.is_none() && message.time.completed.is_none(),
+                        live: done.is_none() && !ended(message, until),
                     }
                 }
                 Part::Tool(tool) => tool_item(&message.id, tool, ran_later(tool, until)),
@@ -695,5 +701,60 @@ mod tests {
         let named = "=====\n--- a\n+++ a\n@@ -1 +1 @@\n-a";
         assert_eq!(diff_lines(named), ["@@ -1 +1 @@", "-a"]);
         assert_eq!(diff_lines(two), ["@@ -1 +1 @@", "-a", "+b", "@@ -1 +1 @@", "-c", "+d"]);
+    }
+
+    #[test]
+    fn a_failure_shows_once_the_moment_reaches_it() {
+        let mut failed = assistant("m1", 10.0, vec![Part::Text { text: "one".into() }]);
+        failed.time.completed = Some(50.0);
+        let MessageBody::Assistant(body) = &mut failed.body else { unreachable!() };
+        body.error = Some(banyan_client::StructuredError { message: "overloaded".into(), ..Default::default() });
+        let messages = [failed];
+        let mut builder = Builder::default();
+        assert_eq!(builder.rows(&messages, Some(20.0), None).len(), 1);
+        assert_eq!(builder.rows(&messages, Some(60.0), None).len(), 2);
+        assert_eq!(builder.rows(&messages, None, None).len(), 2);
+    }
+
+    #[test]
+    fn thinking_ends_with_its_step() {
+        let thought =
+            Part::Reasoning { text: "hm".into(), time: Some(PartTime { created: 10.0, ..Default::default() }) };
+        let mut messages = [assistant("m1", 10.0, vec![thought])];
+        let live = |rows: &[Row]| {
+            let Kind::One(item) = &rows[0].kind else { panic!("expected one") };
+            matches!(&**item, Item::Thought { live: true, .. })
+        };
+        let mut builder = Builder::default();
+        assert!(live(&builder.rows(&messages, None, None)));
+        messages[0].time.completed = Some(40.0);
+        assert!(!live(&builder.rows(&messages, None, None)));
+        assert!(live(&builder.rows(&messages, Some(20.0), None)));
+        assert!(!live(&builder.rows(&messages, Some(45.0), None)));
+    }
+
+    #[test]
+    fn a_command_of_the_user_is_still_running_in_the_past() {
+        let mut shell = message(
+            "s1",
+            10.0,
+            MessageBody::Shell {
+                command: "bun test".into(),
+                status: "exited".into(),
+                exit: Some(1.0),
+                output: None,
+                shell: "1".into(),
+            },
+        );
+        shell.time.completed = Some(50.0);
+        let messages = [shell];
+        let mut builder = Builder::default();
+        let call = |rows: &[Row]| {
+            let Kind::One(item) = &rows[0].kind else { panic!("expected one") };
+            let Item::Tool(call) = &**item else { panic!("expected a tool") };
+            (call.live, call.failed.is_some())
+        };
+        assert_eq!(call(&builder.rows(&messages, None, None)), (false, true));
+        assert_eq!(call(&builder.rows(&messages, Some(20.0), None)), (true, false));
     }
 }
