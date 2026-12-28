@@ -74,6 +74,9 @@ impl ApiError {
             message: match text("message") {
                 Some(message) => message.into(),
                 None if status == 401 => "The BanyanCode service did not accept the password.".into(),
+                None if status == 503 => {
+                    "The BanyanCode service is starting or stopping. Try again in a moment.".into()
+                }
                 None => format!("The BanyanCode service returned status {status}."),
             },
         }

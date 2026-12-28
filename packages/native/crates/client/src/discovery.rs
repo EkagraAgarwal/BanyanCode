@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, anyhow, bail};
 use serde::Deserialize;
 
+use crate::api::ApiError;
 use crate::model::ServerInfo;
 use crate::runtime;
 
@@ -45,40 +46,52 @@ struct Registration {
 
 /// The healthy service, if there is one. A missing or corrupt registration and a dead server are both `None`.
 pub async fn discover() -> anyhow::Result<Option<Endpoint>> {
-    runtime::spawn(find()).await
+    Ok(runtime::spawn(find()).await)
 }
 
 /// Like [`discover`], but runs `banyancode service start` when nothing answers.
 pub async fn ensure(on_progress: impl Fn(&str) + Send + Sync + 'static) -> anyhow::Result<Endpoint> {
     runtime::spawn(async move {
         on_progress("Looking for the BanyanCode service");
-        if let Some(endpoint) = find().await? {
-            return Ok(endpoint);
+        if let Some(named) = named() {
+            return attach(named).await;
         }
-        if let Some(url) = env("BANYANCODE_SERVER_URL") {
-            bail!("No BanyanCode server answered at {url}. Check BANYANCODE_SERVER_URL and the server.");
+        if let Some(endpoint) = find().await {
+            return Ok(endpoint);
         }
         start(&on_progress).await
     })
     .await
 }
 
-async fn find() -> anyhow::Result<Option<Endpoint>> {
-    let Some(registration) = registration().await else {
-        return Ok(None);
-    };
-    Ok(probe(Endpoint {
-        url: registration.url,
-        username: "opencode".into(),
-        password: registration.password,
-        version: registration.version,
+async fn find() -> Option<Endpoint> {
+    probe(registration().await?).await.ok()
+}
+
+async fn attach(named: Registration) -> anyhow::Result<Endpoint> {
+    let url = named.url.clone();
+    probe(named).await.map_err(|error| match error.downcast_ref::<ApiError>() {
+        Some(ApiError { status: Some(401), .. }) => {
+            anyhow!("The server at {url} did not accept the password. Check BANYANCODE_SERVER_PASSWORD.")
+        }
+        Some(ApiError { status: None, .. }) => {
+            anyhow!("No BanyanCode server answered at {url}. Check BANYANCODE_SERVER_URL and the server.")
+        }
+        _ => error,
     })
-    .await)
+}
+
+fn named() -> Option<Registration> {
+    Some(Registration {
+        url: env("BANYANCODE_SERVER_URL")?,
+        password: env("BANYANCODE_SERVER_PASSWORD"),
+        version: None,
+    })
 }
 
 async fn registration() -> Option<Registration> {
-    if let Some(url) = env("BANYANCODE_SERVER_URL") {
-        return Some(Registration { url, password: env("BANYANCODE_SERVER_PASSWORD"), version: None });
+    if let Some(named) = named() {
+        return Some(named);
     }
     let state =
         env("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(dirs::home_dir()?.join(".local").join("state")))?;
@@ -92,13 +105,15 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-async fn probe(endpoint: Endpoint) -> Option<Endpoint> {
-    let api = crate::Api::new(endpoint.clone()).ok()?;
-    let info: ServerInfo = api.probe(PROBE_TIMEOUT).await.ok()?;
-    Some(Endpoint {
-        version: Some(info.version).filter(|version| !version.is_empty()).or(endpoint.version),
-        ..endpoint
-    })
+async fn probe(registration: Registration) -> anyhow::Result<Endpoint> {
+    let endpoint = Endpoint {
+        url: registration.url,
+        username: "opencode".into(),
+        password: registration.password,
+        version: registration.version,
+    };
+    let info: ServerInfo = crate::Api::new(endpoint.clone())?.probe(PROBE_TIMEOUT).await?;
+    Ok(Endpoint { version: Some(info.version).filter(|version| !version.is_empty()).or(endpoint.version), ..endpoint })
 }
 
 async fn start(on_progress: &(impl Fn(&str) + Send + Sync)) -> anyhow::Result<Endpoint> {
@@ -121,7 +136,7 @@ async fn start(on_progress: &(impl Fn(&str) + Send + Sync)) -> anyhow::Result<En
     let deadline = tokio::time::Instant::now() + START_TIMEOUT;
     let mut failure = None;
     while tokio::time::Instant::now() < deadline {
-        if let Some(endpoint) = find().await? {
+        if let Some(endpoint) = find().await {
             let _ = tokio::fs::remove_file(&log).await;
             return Ok(endpoint);
         }
@@ -174,5 +189,40 @@ mod tests {
         std::fs::write(dir.path().join(name), "").unwrap();
         let found = executable([PathBuf::from("missing"), dir.path().to_owned()].into_iter());
         assert_eq!(found, Some(dir.path().join(name)));
+    }
+
+    fn answering(status: u16, body: &'static str) -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 2048]);
+            let head = format!("HTTP/1.1 {status} -\r\ncontent-length: {}\r\n\r\n", body.len());
+            stream.write_all((head + body).as_bytes()).unwrap();
+        });
+        url
+    }
+
+    fn reason(url: &str) -> String {
+        let named = Registration { url: url.into(), password: Some("wrong".into()), version: None };
+        futures::executor::block_on(runtime::spawn(attach(named))).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_named_server_says_why_it_cannot_be_used() {
+        let refused = answering(401, r#"{"_tag":"UnauthorizedError","message":"Authentication required"}"#);
+        assert_eq!(
+            reason(&refused),
+            format!("The server at {refused} did not accept the password. Check BANYANCODE_SERVER_PASSWORD.")
+        );
+        let starting = answering(503, r#"{"version":"1","pid":7,"urls":[],"paths":{"tmp":"/tmp"}}"#);
+        assert_eq!(reason(&starting), "The BanyanCode service is starting or stopping. Try again in a moment.");
+        assert_eq!(reason("https://example.com"), "The server address must start with http://.");
+        let gone = "http://127.0.0.1:1";
+        assert_eq!(
+            reason(gone),
+            format!("No BanyanCode server answered at {gone}. Check BANYANCODE_SERVER_URL and the server.")
+        );
     }
 }
