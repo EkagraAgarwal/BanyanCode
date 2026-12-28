@@ -1,6 +1,7 @@
 //! Wire types. Every field the app can live without is optional or defaulted.
 
 use indexmap::IndexMap;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,6 +21,17 @@ pub struct ModelRef {
 /// The server stores "no variant" as `default` but leaves it out of events.
 fn variant<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?.filter(|variant| variant != "default"))
+}
+
+/// A value a newer server added reads as absent, so what holds it still shows.
+fn known<'de, T: DeserializeOwned, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
+/// One part the app cannot read must not hide the rest of its message.
+fn parts<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Part>, D::Error> {
+    let parts = Vec::<Value>::deserialize(deserializer)?;
+    Ok(parts.into_iter().map(|part| serde_json::from_value(part).unwrap_or(Part::Unknown)).collect())
 }
 
 impl ModelRef {
@@ -101,7 +113,7 @@ pub struct SessionInfo {
     pub cost: f64,
     #[serde(default)]
     pub tokens: Tokens,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known")]
     pub outcome: Option<Outcome>,
     #[serde(default)]
     pub time: SessionTime,
@@ -361,7 +373,7 @@ pub enum MessageBody {
     },
     #[serde(rename = "idle")]
     Idle {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "known")]
         outcome: Option<Outcome>,
         #[serde(default)]
         error: Option<StructuredError>,
@@ -398,6 +410,7 @@ pub struct Attachment {
 pub struct Assistant {
     pub agent: String,
     pub model: ModelRef,
+    #[serde(deserialize_with = "parts")]
     pub content: Vec<Part>,
     pub snapshot: Option<Snapshots>,
     pub finish: Option<String>,

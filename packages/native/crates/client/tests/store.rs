@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use banyan_client::store::{RunState, Transcript};
-use banyan_client::{Assistant, Change, Event, Message, MessageBody, Outcome, Part, Store, ToolState};
+use banyan_client::{Assistant, Change, Event, Message, MessageBody, Outcome, Part, SessionInfo, Store, ToolState};
 use serde_json::{Value, json};
 
 struct Feed {
@@ -662,6 +662,24 @@ fn a_fork_is_named_after_its_source() {
     };
     assert_eq!(fork("Fix login", "ses_2"), "Fix login (fork #1)");
     assert_eq!(fork("Fix login (fork #9)", "ses_3"), "Fix login (fork #10)");
+}
+
+#[test]
+fn a_value_a_newer_server_added_hides_only_itself() {
+    let info: SessionInfo =
+        serde_json::from_value(json!({ "id": "ses_1", "title": "Kept", "outcome": "paused" })).unwrap();
+    assert_eq!((info.title.as_deref(), info.outcome), (Some("Kept"), None));
+
+    let idle = json!({ "id": "msg_1", "type": "idle", "outcome": "paused", "time": { "created": 1 } });
+    let idle: Message = serde_json::from_value(idle).unwrap();
+    assert!(matches!(idle.body, MessageBody::Idle { outcome: None, .. }));
+
+    let tool = json!({ "type": "tool", "id": "call_1", "name": "shell", "state": { "status": "paused" } });
+    let content = json!([{ "type": "text", "text": "Kept" }, tool, { "type": "chart" }]);
+    let step = json!({ "id": "msg_2", "type": "assistant", "content": content, "time": { "created": 1 } });
+    let step: Message = serde_json::from_value(step).unwrap();
+    let MessageBody::Assistant(step) = step.body else { panic!("no assistant") };
+    assert_eq!(step.content, [Part::Text { text: "Kept".into() }, Part::Unknown, Part::Unknown]);
 }
 
 /// One session's events in the order a server sends them. `ties` puts several in each millisecond.
