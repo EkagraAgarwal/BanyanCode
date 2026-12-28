@@ -118,7 +118,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::System,
-            scheme: "banyan".into(),
+            scheme: "neutral".into(),
             dark_colors: BTreeMap::new(),
             light_colors: BTreeMap::new(),
             window: WindowStyle::default(),

@@ -48,8 +48,10 @@ palette! {
     text: "Text",
     muted: "Secondary text",
     faint: "Hints",
-    /// Edits, success and the main action.
-    leaf: "Main action and edits",
+    /// The main button.
+    accent: "Main action",
+    /// Edits and success.
+    leaf: "Edits",
     /// What is happening now: selection, playhead, working agents.
     lime: "Active now",
     moss: "Finished",
@@ -69,57 +71,57 @@ palette! {
     removed: "Removed lines",
 }
 
-/// A built-in colour scheme: nine colours each for dark and light, the rest derived.
-/// Order: window, text, main, active, reading, web, attention, error, wood.
+/// A built-in colour scheme: ten colours each for dark and light, the rest derived.
+/// Order: window, text, main action, edits, active, reading, web, attention, error, wood.
 pub struct Scheme {
     pub id: &'static str,
     pub name: &'static str,
-    dark: [u32; 9],
-    light: [u32; 9],
+    dark: [u32; 10],
+    light: [u32; 10],
 }
 
 pub const SCHEMES: &[Scheme] = &[
     Scheme {
+        id: "neutral",
+        name: "Neutral",
+        dark: [0x181818, 0xececec, 0xececec, 0x7cc38a, 0x7ab0ff, 0x8fb8cc, 0xb3a0e0, 0xe0b15c, 0xec8075, 0xb5a08a],
+        light: [0xffffff, 0x1a1a1a, 0x1a1a1a, 0x2c7a45, 0x1f66d0, 0x2f6b85, 0x6a4bb5, 0x8a5b10, 0xb03a30, 0x9a8469],
+    },
+    Scheme {
         id: "banyan",
         name: "Banyan",
-        dark: [0x0a0e0b, 0xdce5d8, 0x7fd68a, 0xc8f27c, 0x8cc4e8, 0xb9a2e8, 0xe8b15a, 0xee8478, 0xc4a078],
-        light: [0xf7f6f0, 0x1e2a22, 0x2f7a44, 0x4f7a1c, 0x24618c, 0x6b4bb8, 0x8a5a12, 0xa83f35, 0xa98257],
+        dark: [0x0a0e0b, 0xdce5d8, 0x7fd68a, 0x7fd68a, 0xc8f27c, 0x8cc4e8, 0xb9a2e8, 0xe8b15a, 0xee8478, 0xc4a078],
+        light: [0xf7f6f0, 0x1e2a22, 0x2f7a44, 0x2f7a44, 0x4f7a1c, 0x24618c, 0x6b4bb8, 0x8a5a12, 0xa83f35, 0xa98257],
     },
     Scheme {
         id: "tide",
         name: "Tide",
-        dark: [0x0a1016, 0xdbe6ee, 0x5fc7c0, 0x8be9fd, 0x7fb4f5, 0xb8a4f0, 0xf0b866, 0xf08a86, 0xa99a86],
-        light: [0xf3f7f9, 0x17242d, 0x0f6f76, 0x0b6a94, 0x2a5db0, 0x6a4fb5, 0x87590f, 0xa93c3c, 0x8f7d68],
+        dark: [0x0a1016, 0xdbe6ee, 0x5fc7c0, 0x5fc7c0, 0x8be9fd, 0x7fb4f5, 0xb8a4f0, 0xf0b866, 0xf08a86, 0xa99a86],
+        light: [0xf3f7f9, 0x17242d, 0x0f6f76, 0x0f6f76, 0x0b6a94, 0x2a5db0, 0x6a4fb5, 0x87590f, 0xa93c3c, 0x8f7d68],
     },
     Scheme {
         id: "blossom",
         name: "Blossom",
-        dark: [0x140e13, 0xf0e2ea, 0xf29bbd, 0xffc2d6, 0x9cc0f0, 0xc9a6f2, 0xf2bd6d, 0xff8f80, 0xb98d7f],
-        light: [0xfcf5f7, 0x2e1c26, 0xa8396b, 0xb03a62, 0x2f5f9e, 0x7a48b0, 0x8a5a10, 0xb03a2c, 0x9c7468],
+        dark: [0x140e13, 0xf0e2ea, 0xf29bbd, 0xf29bbd, 0xffc2d6, 0x9cc0f0, 0xc9a6f2, 0xf2bd6d, 0xff8f80, 0xb98d7f],
+        light: [0xfcf5f7, 0x2e1c26, 0xa8396b, 0xa8396b, 0xb03a62, 0x2f5f9e, 0x7a48b0, 0x8a5a10, 0xb03a2c, 0x9c7468],
     },
     Scheme {
         id: "autumn",
         name: "Autumn",
-        dark: [0x13100c, 0xece2d4, 0xe59a55, 0xffcf6b, 0x8db9cf, 0xc3a0d8, 0xf0c04f, 0xe9776a, 0xb58a63],
-        light: [0xf9f5ee, 0x2b2118, 0x9a4f12, 0x8a5b00, 0x2c627c, 0x74479a, 0x855c00, 0xa53a2e, 0x96704d],
+        dark: [0x13100c, 0xece2d4, 0xe59a55, 0xe59a55, 0xffcf6b, 0x8db9cf, 0xc3a0d8, 0xf0c04f, 0xe9776a, 0xb58a63],
+        light: [0xf9f5ee, 0x2b2118, 0x9a4f12, 0x9a4f12, 0x8a5b00, 0x2c627c, 0x74479a, 0x855c00, 0xa53a2e, 0x96704d],
     },
     Scheme {
         id: "dusk",
         name: "Dusk",
-        dark: [0x100f18, 0xe3e1f0, 0x9d95f5, 0xcfc6ff, 0x86b8f2, 0xd69bea, 0xeab566, 0xf08793, 0x9c8fa8],
-        light: [0xf6f5fb, 0x211f33, 0x5046b8, 0x5a3fc0, 0x2b5fa6, 0x8a3fa6, 0x855a12, 0xa93a4c, 0x7f7290],
-    },
-    Scheme {
-        id: "mono",
-        name: "Mono",
-        dark: [0x0d0d0d, 0xe6e6e6, 0xc9c9c9, 0xffffff, 0xa9b8c4, 0xb9b0c4, 0xd6c08a, 0xe09a92, 0x9a948c],
-        light: [0xf8f8f8, 0x1c1c1c, 0x3d3d3d, 0x000000, 0x3c5566, 0x57486b, 0x6e5616, 0x923a32, 0x77716a],
+        dark: [0x100f18, 0xe3e1f0, 0x9d95f5, 0x9d95f5, 0xcfc6ff, 0x86b8f2, 0xd69bea, 0xeab566, 0xf08793, 0x9c8fa8],
+        light: [0xf6f5fb, 0x211f33, 0x5046b8, 0x5046b8, 0x5a3fc0, 0x2b5fa6, 0x8a3fa6, 0x855a12, 0xa93a4c, 0x7f7290],
     },
     Scheme {
         id: "contrast",
         name: "High contrast",
-        dark: [0x000000, 0xffffff, 0x6dff8b, 0xe6ff3d, 0x7cc8ff, 0xd3b2ff, 0xffc64a, 0xff8a7a, 0xe0b27c],
-        light: [0xffffff, 0x000000, 0x006622, 0x3c5c00, 0x00427a, 0x4b1f99, 0x6b4200, 0x8f1409, 0x6e4a22],
+        dark: [0x000000, 0xffffff, 0xffffff, 0x6dff8b, 0xe6ff3d, 0x7cc8ff, 0xd3b2ff, 0xffc64a, 0xff8a7a, 0xe0b27c],
+        light: [0xffffff, 0x000000, 0x000000, 0x006622, 0x3c5c00, 0x00427a, 0x4b1f99, 0x6b4200, 0x8f1409, 0x6e4a22],
     },
 ];
 
@@ -135,7 +137,7 @@ impl Scheme {
     }
 
     pub fn palette(&self, dark: bool) -> Palette {
-        let [bg, text, leaf, lime, sky, violet, amber, coral, bark] =
+        let [bg, text, accent, leaf, lime, sky, violet, amber, coral, bark] =
             if dark { self.dark } else { self.light }.map(|hex| Hsla::from(rgb(hex)));
         Palette {
             dark,
@@ -147,6 +149,7 @@ impl Scheme {
             text,
             muted: mix(text, bg, 0.2),
             faint: mix(text, bg, if dark { 0.38 } else { 0.32 }),
+            accent,
             leaf,
             lime,
             moss: mix(leaf, bg, if dark { 0.42 } else { 0.12 }),
@@ -248,21 +251,21 @@ pub fn install(window: &mut Window, cx: &mut App) {
         c.border = p.line_strong;
         c.input = p.line_strong;
         c.ring = p.lime;
-        c.caret = p.lime;
-        c.selection = p.moss.opacity(0.4);
+        c.caret = p.text;
+        c.selection = p.lime.opacity(0.3);
         c.muted = p.lifted;
         c.muted_foreground = p.faint;
         c.accent = p.lifted;
         c.accent_foreground = p.text;
         c.popover = p.raised;
         c.popover_foreground = p.text;
-        c.primary = p.leaf;
-        c.primary_hover = p.leaf.opacity(0.88);
-        c.primary_active = p.leaf.opacity(0.78);
+        c.primary = p.accent;
+        c.primary_hover = p.accent.opacity(0.88);
+        c.primary_active = p.accent.opacity(0.78);
         c.primary_foreground = p.bg;
-        c.button_primary = p.leaf;
-        c.button_primary_hover = p.leaf.opacity(0.88);
-        c.button_primary_active = p.leaf.opacity(0.78);
+        c.button_primary = p.accent;
+        c.button_primary_hover = p.accent.opacity(0.88);
+        c.button_primary_active = p.accent.opacity(0.78);
         c.button_primary_foreground = p.bg;
         c.secondary = p.lifted;
         c.secondary_hover = p.line;
@@ -299,7 +302,7 @@ pub fn install(window: &mut Window, cx: &mut App) {
         c.tab_foreground = p.muted;
         c.tab_active_foreground = p.text;
         c.switch = p.line_strong;
-        c.progress_bar = p.leaf;
+        c.progress_bar = p.accent;
         c.skeleton = p.lifted;
         c.scrollbar_thumb = p.line_strong;
         c.scrollbar_thumb_hover = p.faint;
