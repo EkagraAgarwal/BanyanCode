@@ -8,3 +8,4 @@ pub mod order;
 pub mod spots;
 pub mod test_map;
 pub mod split;
+pub mod reader;

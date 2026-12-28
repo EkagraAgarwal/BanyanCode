@@ -9,6 +9,7 @@ pub mod places;
 pub mod conflicts;
 pub mod test_map;
 pub mod split;
+pub mod reader;
 
 use gpui_kit::{AnyView, App, Entity, Window};
 
@@ -31,4 +32,5 @@ pub const TOOLS: &[&Tool] = &[
     &conflicts::TOOL,
     &test_map::TOOL,
     &split::TOOL,
+    &reader::TOOL,
 ];
