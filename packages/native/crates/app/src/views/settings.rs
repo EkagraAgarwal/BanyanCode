@@ -235,7 +235,7 @@ impl SettingsView {
         });
     }
 
-    fn own_scheme<'a>(cx: &'a App) -> Option<&'a CustomScheme> {
+    fn own_scheme(cx: &App) -> Option<&CustomScheme> {
         let settings = Settings::get(cx);
         settings.custom_schemes.iter().find(|own| own.id() == settings.scheme)
     }

@@ -347,7 +347,7 @@ fn gather(state: &Entity<AppState>, cx: &App) -> Vec<Choice> {
 fn rank(entries: &[(Kind, &str, String)], query: &str, recent: &[String], matcher: &mut Matcher) -> Vec<Line> {
     const PER_SECTION: usize = 8;
     let age = |key: &str| recent.iter().position(|known| known == key);
-    let mut sections: Vec<(Kind, u32, Vec<(u32, usize, usize)>)> = Vec::new();
+    let mut sections = Vec::<(Kind, u32, Vec<_>)>::new();
     let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
     let mut buffer = Vec::new();
     for (ix, (kind, label, key)) in entries.iter().enumerate() {
@@ -379,7 +379,7 @@ fn rank(entries: &[(Kind, &str, String)], query: &str, recent: &[String], matche
             lines.extend(taken.iter().copied().map(Line::Choice));
         }
     } else {
-        sections.sort_by(|a, b| b.1.cmp(&a.1));
+        sections.sort_by_key(|section| std::cmp::Reverse(section.1));
     }
     for (kind, _, mut rows) in sections {
         rows.retain(|row| !taken.contains(&row.2));

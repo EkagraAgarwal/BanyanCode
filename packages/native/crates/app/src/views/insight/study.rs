@@ -1,5 +1,8 @@
 //! Runs a lens's work off the UI thread and keeps its last answer.
 
+// Each lens uses its own share of this, and lenses are merged one at a time.
+#![allow(dead_code)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

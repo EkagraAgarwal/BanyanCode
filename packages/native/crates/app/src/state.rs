@@ -307,6 +307,7 @@ impl AppState {
     }
 
     /// Tells a running agent something before its next step.
+    #[allow(dead_code)]
     pub fn steer(&mut self, id: &Id, text: String, cx: &mut Context<Self>) {
         let prompt = Prompt { text, delivery: Some(Delivery::Steer), ..Default::default() };
         if self.demo.is_some() {

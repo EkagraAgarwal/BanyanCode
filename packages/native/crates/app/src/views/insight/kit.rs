@@ -1,5 +1,8 @@
 //! The few parts every lens draws with, so they look like one tool.
 
+// Each lens uses its own share of this, and lenses are merged one at a time.
+#![allow(dead_code)]
+
 use banyan_client::{Id, Millis};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;

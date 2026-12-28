@@ -224,6 +224,7 @@ pub struct PartTime {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+#[allow(clippy::large_enum_variant)]
 pub enum Part {
     Text {
         #[serde(default)]

@@ -609,7 +609,7 @@ fn offset_seconds(at: Millis) -> i64 {
     let mut out = Tm { fields: [0; 9], offset: 0, zone: std::ptr::null() };
     // SAFETY: `Tm` matches the layout of `struct tm` on Linux and macOS.
     let filled = unsafe { localtime_r(&time, &mut out) };
-    if filled.is_null() { 0 } else { out.offset.into() }
+    if filled.is_null() { 0 } else { out.offset as i64 }
 }
 
 #[cfg(test)]

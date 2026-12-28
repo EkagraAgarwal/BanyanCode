@@ -615,6 +615,7 @@ fn utc_offset() -> Millis {
         zone: *const std::ffi::c_char,
     }
     unsafe extern "C" {
+        #[allow(clashing_extern_declarations)]
         fn localtime_r(time: *const std::ffi::c_long, out: *mut Tm) -> *mut Tm;
     }
     let time = (now() / 1000.0) as std::ffi::c_long;
