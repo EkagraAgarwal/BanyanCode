@@ -1,5 +1,6 @@
 //! The user's own git and gh, run as child processes. Callers run these on the background executor.
 
+use std::collections::HashSet;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -59,24 +60,29 @@ pub fn root(dir: &str) -> Result<String, String> {
 /// Commits these files as they are on disk, and nothing else that happens to be staged.
 pub fn commit(dir: &str, paths: &[String], message: &str) -> Result<String, String> {
     let root = root(dir)?;
-    let with = |head: &[&str], paths: &[&str]| {
+    let git = |head: &[&str], paths: &[&str]| {
         let mut args = vec!["--literal-pathspecs"];
         args.extend(head);
-        args.push("--");
-        args.extend(paths);
-        run(&root, "git", &args, None)
+        args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        run(&root, "git", &args, Some(&paths.join("\0")))
     };
-    // `add` refuses a file whose deletion is already staged: it is in neither place any more.
-    let add: Vec<&str> = paths
-        .iter()
-        .map(String::as_str)
-        .filter(|path| Path::new(&root).join(path).exists() || with(&["ls-files", "--error-unmatch"], &[path]).is_ok())
-        .collect();
-    if !add.is_empty() {
-        with(&["add", "-A"], &add)?;
-    }
+    let (listed, _) = output(&root, "git", &["ls-files", "-z"], None)?;
+    let known: HashSet<&str> = listed.split('\0').collect();
     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    with(&["commit", "-m", message], &paths)
+    let new: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|path| !known.contains(path) && Path::new(&root).join(path).symlink_metadata().is_ok())
+        .collect();
+    if !new.is_empty() {
+        git(&["add", "--intent-to-add"], &new)?;
+    }
+    let done = git(&["commit", "-m", message], &paths);
+    if let (Err(said), false) = (&done, new.is_empty()) {
+        git(&["rm", "--cached", "--quiet"], &new)
+            .map_err(|left| format!("{said}\nThe new files are still marked for adding: {left}"))?;
+    }
+    done
 }
 
 /// Sends the current branch to `origin`.
@@ -275,6 +281,75 @@ mod tests {
         hook(&dir, "#!/bin/sh\nexit 1\n");
         let said = commit(&dir, &["a.txt".to_owned()], "fix: two").unwrap_err();
         assert!(said.contains("without saying why"), "{said}");
+    }
+
+    fn read(dir: &str, name: &str) -> Vec<u8> {
+        std::fs::read(Path::new(dir).join(name)).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_commit_leaves_the_index_alone() {
+        let (dir, _) = with_origin("refused");
+        write(&dir, "a.txt", "staged\n");
+        git(&dir, &["add", "a.txt"]);
+        write(&dir, "a.txt", "on disk\n");
+        write(&dir, "new.txt", "new\n");
+        let before = git(&dir, &["status", "--porcelain"]);
+        hook(&dir, "#!/bin/sh\nexit 1\n");
+        let said = commit(&dir, &["a.txt".to_owned(), "new.txt".to_owned()], "fix: two").unwrap_err();
+        assert!(!said.is_empty(), "a silent hook still needs words");
+        assert_eq!(git(&dir, &["status", "--porcelain"]), before);
+        assert_eq!(git(&dir, &["show", ":a.txt"]), "staged");
+    }
+
+    #[test]
+    fn a_merge_keeps_its_conflicts() {
+        let (dir, _) = with_origin("merge");
+        git(&dir, &["checkout", "-qb", "side"]);
+        write(&dir, "a.txt", "side\n");
+        git(&dir, &["commit", "-qam", "side"]);
+        git(&dir, &["checkout", "-q", "-"]);
+        write(&dir, "a.txt", "main\n");
+        git(&dir, &["commit", "-qam", "main"]);
+        run(&dir, "git", &["merge", "side"], None).unwrap_err();
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "UU a.txt");
+        let said = commit(&dir, &["a.txt".to_owned()], "fix: two").unwrap_err();
+        assert!(said.contains("merge"), "{said}");
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "UU a.txt");
+    }
+
+    #[test]
+    fn commits_awkward_names_on_a_first_commit() {
+        let dir = scratch("unborn");
+        let mut names = vec!["-n", " lead", "it's a.txt", "[x]*.txt", "h\u{e9}llo \u{1f600}.txt", ":(top)"];
+        if cfg!(unix) {
+            names.extend(["qu\"ote", "back\\slash", "tab\there"]);
+        }
+        for name in &names {
+            write(&dir, name, "x\n");
+        }
+        write(&dir, "x.txt", "not chosen\n");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", Path::new(&dir).join("dangling")).unwrap();
+            names.push("dangling");
+        }
+        let chosen: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        commit(&dir, &chosen, "feat: first").unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "?? x.txt");
+    }
+
+    #[test]
+    fn commits_more_files_than_a_command_line_holds() {
+        let dir = scratch("many");
+        let long = "n".repeat(240);
+        let names: Vec<String> = (0..if cfg!(windows) { 300 } else { 8_600 }).map(|n| format!("{long}{n}")).collect();
+        for name in &names {
+            write(&dir, name, "");
+        }
+        commit(&dir, &names, "feat: many").unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
     }
 
     #[test]
