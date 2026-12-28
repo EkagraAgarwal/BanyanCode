@@ -116,7 +116,7 @@ async fn start(on_progress: &(impl Fn(&str) + Send + Sync)) -> anyhow::Result<En
         .stderr(std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from));
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let mut child = command.spawn().with_context(|| format!("Could not run {}.", program.display()))?;
+    let mut child = command.spawn().with_context(|| format!("Could not run {}", program.display()))?;
 
     let deadline = tokio::time::Instant::now() + START_TIMEOUT;
     let mut failure = None;

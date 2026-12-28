@@ -216,7 +216,7 @@ impl Shell {
             Connection::Lost(_) => {
                 (p.amber, "The connection to BanyanCode dropped. Trying again on its own.".into(), true)
             }
-            Connection::Failed(reason) => (p.coral, format!("BanyanCode did not start: {reason}").into(), true),
+            Connection::Failed(reason) => (p.coral, reason.clone(), true),
         };
         Some(
             h_flex()

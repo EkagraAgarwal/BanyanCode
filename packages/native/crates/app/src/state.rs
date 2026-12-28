@@ -591,7 +591,7 @@ async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
         Ok(api) => api,
         Err(error) => {
             this.update(cx, |state, cx| {
-                state.connection = Connection::Failed(error.to_string().into());
+                state.connection = Connection::Failed(format!("{error:#}").into());
                 cx.emit(Signal::Connection);
                 cx.notify();
             })
