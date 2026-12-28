@@ -6,8 +6,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_channel::Receiver;
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
-use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, store::Store};
+use banyan_client::store::{Session, Store};
+use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
+use rustc_hash::FxHashMap;
 
 /// Messages fetched per page. Older ones load when the user scrolls up.
 const PAGE: u32 = 80;
@@ -152,12 +154,20 @@ impl AppState {
 
     /// The open session and all its subagents, parents before children.
     pub fn family(&self) -> Vec<Id> {
-        let mut family: Vec<Id> = self.active.iter().cloned().collect();
+        let Some(active) = &self.active else { return Vec::new() };
+        let mut children: FxHashMap<&str, Vec<&Session>> = FxHashMap::default();
+        for session in self.store.sessions.values() {
+            if let Some(parent) = session.info.parent.as_deref() {
+                children.entry(parent).or_default().push(session);
+            }
+        }
+        let mut family = vec![active.clone()];
         let mut ix = 0;
         while ix < family.len() {
-            let children: Vec<Id> =
-                self.store.children(&family[ix]).iter().map(|child| child.info.id.clone()).collect();
-            family.extend(children.into_iter().filter(|child| !family.contains(child)).collect::<Vec<_>>());
+            // Taken out, so sessions that name each other as parent end the walk.
+            let mut found = children.remove(&*family[ix]).unwrap_or_default();
+            found.sort_by(|a, b| a.info.time.created.total_cmp(&b.info.time.created));
+            family.extend(found.iter().map(|child| child.info.id.clone()).filter(|id| id != active));
             ix += 1;
         }
         family
@@ -766,5 +776,27 @@ mod tests {
         let expected = [Signal::Store(Change::Session(id.clone())), Signal::Active, Signal::Store(Change::Sessions)];
         assert_eq!(*told.borrow(), expected);
         state.read_with(cx, |state, _| assert_eq!(state.active, None));
+    }
+
+    #[gpui_kit::test]
+    fn the_family_lists_every_subagent_once_even_in_a_loop(cx: &mut TestAppContext) {
+        let (state, root, _) = open(cx);
+        state.update(cx, |state, _| {
+            let mut model = state.store.session(&root).unwrap().info.clone();
+            state.store.sessions.clear();
+            let mut put = |id: &str, parent: Option<&str>, created: f64| {
+                (model.id, model.parent, model.time.created) = (id.into(), parent.map(Id::from), created);
+                state.store.put_session(model.clone());
+            };
+            put("late", Some("lead"), 9.0);
+            put("deep", Some("early"), 5.0);
+            put("early", Some("lead"), 2.0);
+            put("other", None, 1.0);
+            put("lead", Some("deep"), 0.0);
+            state.active = Some("lead".into());
+            assert_eq!(state.family().iter().map(|id| &**id).collect::<Vec<_>>(), ["lead", "early", "late", "deep"]);
+            state.active = None;
+            assert!(state.family().is_empty());
+        });
     }
 }
