@@ -14,6 +14,7 @@ mod claims;
 mod board;
 mod playbooks;
 mod away;
+mod fuel;
 mod registry;
 mod scores;
 
