@@ -21,6 +21,7 @@ mod registry;
 mod scores;
 mod tripwires;
 mod rollcall;
+mod wires;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;

@@ -19,3 +19,4 @@ pub const FEATURES: &[Feature] = &[super::tripwires::FEATURE];
 pub const FEATURES: &[Feature] = &[super::rollcall::FEATURE];
     super::drift::FEATURE,
 ];
+pub const FEATURES: &[Feature] = &[super::wires::FEATURE];

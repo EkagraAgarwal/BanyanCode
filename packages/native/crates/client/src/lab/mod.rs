@@ -13,3 +13,4 @@ pub mod lessons;
 pub mod tripwires;
 pub mod rollcall;
 pub mod drift;
+pub mod wires;
