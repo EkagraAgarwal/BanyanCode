@@ -13,7 +13,7 @@ mod voxel;
 
 pub use marks::{Neighbour, Sapling, Tag, saplings};
 pub use shape::Tree;
-pub use voxel::{Facet, Tone, VoxelFrame, Voxels};
+pub use voxel::{Facet, Tone, VoxelFrame, Voxels, orbit, pan, zoom_at};
 
 /// What a limb's agent is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

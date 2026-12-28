@@ -8,7 +8,9 @@ use banyan_client::{Change, Id, MessageBody, Millis, Outcome, Part, RunState, To
 use banyan_scene::anim::Follow;
 use banyan_scene::camera::Camera;
 use banyan_scene::math::{V2, v2, v3};
-use banyan_scene::tree::{Facet, Growth, LeafInput, LimbInput, Neighbour, Role, Sapling, Tag, Tree, Voxels, saplings};
+use banyan_scene::tree::{
+    self, Facet, Growth, LeafInput, LimbInput, Neighbour, Role, Sapling, Tag, Tree, Voxels, saplings,
+};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -263,9 +265,9 @@ impl Grove {
             }
             let by = v2(f32::from(by.x), f32::from(by.y));
             if Settings::get(cx).effects.three_d && !event.modifiers.shift {
-                self.camera.orbit(by);
+                tree::orbit(&mut self.camera, by);
             } else {
-                self.camera.pan(by);
+                tree::pan(&mut self.camera, by);
                 self.free = true;
             }
             self.hover = None;
@@ -496,7 +498,8 @@ impl Render for Grove {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let by = f32::from(event.delta.pixel_delta(px(20.)).y);
-                this.camera.zoom_at(this.local(event.position), (by * 0.004).exp(), (18.0, 700.0));
+                let at = this.local(event.position);
+                tree::zoom_at(&mut this.camera, at, (by * 0.004).exp(), (18.0, 700.0));
                 this.free = true;
                 cx.notify();
             }))

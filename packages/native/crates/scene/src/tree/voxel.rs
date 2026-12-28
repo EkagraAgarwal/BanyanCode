@@ -18,6 +18,10 @@ const NZ: i32 = 84;
 const OY: i32 = 8;
 const GRID: usize = (NX * NY * NZ) as usize;
 const NO_LEAF: u32 = u32::MAX;
+/// The camera at rest looks at a corner of the grid, a little from above.
+const YAW: f32 = 0.62;
+const PITCH: f32 = 0.2;
+const SCALE: f32 = 0.9;
 pub(super) const GROUND: u16 = u16::MAX;
 pub(super) const TOP_LIGHT: f32 = 1.18;
 
@@ -692,6 +696,30 @@ impl Voxels {
     }
 }
 
+/// Turns the tree with the pointer. Never from below: the island has no underside worth seeing.
+pub fn orbit(camera: &mut Camera, by: V2) {
+    camera.orbit(by);
+    camera.pitch.snap(camera.pitch.value.clamp(-0.1, 1.2));
+}
+
+/// Moves the tree with the pointer.
+pub fn pan(camera: &mut Camera, by: V2) {
+    let (sin_yaw, cos_yaw) = (camera.yaw.value + YAW).sin_cos();
+    let (sin_pitch, cos_pitch) = (camera.pitch.value + PITCH).sin_cos();
+    let scale = (camera.zoom.value * SCALE).max(0.001);
+    let (right, up) = (-by.x / scale, by.y / scale);
+    let step = [right * cos_yaw - up * sin_yaw * sin_pitch, up * cos_pitch, right * sin_yaw + up * cos_yaw * sin_pitch];
+    camera.focus.iter_mut().zip(step).for_each(|(focus, step)| focus.snap(focus.value + step));
+}
+
+/// Zooms so the cube under the pointer stays under it.
+pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f32)) {
+    let before = camera.zoom.value;
+    camera.zoom.snap((before * factor).clamp(least, most));
+    let grown = camera.zoom.value / before.max(0.001);
+    pan(camera, (at - camera.viewport * 0.5) * (1.0 - grown));
+}
+
 fn source(tree: &Tree) -> Source {
     let limb = |limb: &Limb| (limb.id.clone(), limb.born, limb.ended, limb.state);
     Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
@@ -764,8 +792,8 @@ impl View {
     }
 
     pub fn new(camera: &Camera) -> Self {
-        let yaw = clean(camera.yaw.value, 0.0) + 0.62;
-        let pitch = clean(camera.pitch.value, 0.0) + 0.2;
+        let yaw = clean(camera.yaw.value, 0.0) + YAW;
+        let pitch = clean(camera.pitch.value, 0.0) + PITCH;
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
         let (sin_pitch, cos_pitch) = pitch.sin_cos();
         let rot = |v: V3| {
@@ -773,7 +801,7 @@ impl View {
             let z = v.z * cos_yaw - v.x * sin_yaw;
             v3(x, v.y * cos_pitch + z * sin_pitch, z * cos_pitch - v.y * sin_pitch)
         };
-        let scale = clean(camera.zoom.value, 0.0) * 0.9;
+        let scale = clean(camera.zoom.value, 0.0) * SCALE;
         let focus = V3 {
             x: clean(camera.focus[0].value, 0.0),
             y: clean(camera.focus[1].value, 0.0),
@@ -1000,4 +1028,23 @@ fn shade_for(cube: Cube, tree: &Tree, now: f32, motion: bool, wave: f32, pulses:
 
 pub(super) fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
     [centre - a - b, centre + a - b, centre + a + b, centre - a + b]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_and_zooming_follow_the_pointer() {
+        let mut camera = Camera::new(v3(0.0, 2.0, 0.0), 80.0);
+        camera.viewport = v2(900.0, 700.0);
+        orbit(&mut camera, v2(130.0, 40.0));
+        let point = v3(1.2, 3.1, -0.7);
+        let start = View::new(&camera).at(point);
+        pan(&mut camera, v2(35.0, -60.0));
+        let moved = View::new(&camera).at(point);
+        assert!(moved.distance(start + v2(35.0, -60.0)) < 0.05, "{start:?} {moved:?}");
+        zoom_at(&mut camera, moved, 1.7, (10.0, 700.0));
+        assert!(View::new(&camera).at(point).distance(moved) < 0.05);
+    }
 }
