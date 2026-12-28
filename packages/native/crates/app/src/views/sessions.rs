@@ -1,6 +1,7 @@
 //! The session list: project switcher, search and every top-level session.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use banyan_client::store::Change;
 use banyan_client::{Id, Millis};
@@ -12,7 +13,7 @@ use gpui_kit::component::{IconName, Sizable, VirtualListScrollHandle, WindowExt,
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, PathPromptOptions,
-    ScrollStrategy, SharedString, Size, Subscription, WeakEntity, Window, div, px, size,
+    ScrollStrategy, SharedString, Size, Subscription, Task, WeakEntity, Window, div, px, size,
 };
 use rustc_hash::FxHashMap;
 
@@ -21,6 +22,7 @@ use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
 
 const DAY: f64 = 86_400_000.0;
+const MINUTE: Duration = Duration::from_secs(60);
 const HEADER: f32 = 28.0;
 const ROW: f32 = 50.0;
 
@@ -36,6 +38,7 @@ pub struct Sessions {
     seen: FxHashMap<Id, Millis>,
     scroll: VirtualListScrollHandle,
     focus: FocusHandle,
+    _clock: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -55,14 +58,22 @@ impl Sessions {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
         let subscriptions = vec![
-            cx.subscribe(&state, |this, _, signal, cx| {
+            cx.subscribe_in(&state, window, |this, _, signal, window, cx| {
                 // Streaming text changes nothing here, so it must not rebuild the list.
                 if matches!(
                     signal,
                     Signal::Active
                         | Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms)
                 ) {
+                    if window.is_window_active() {
+                        this.mark_seen(cx);
+                    }
                     this.rebuild(cx);
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.mark_seen(cx);
                 }
             }),
             cx.subscribe(&search, |this, _, event, cx| match event {
@@ -75,6 +86,15 @@ impl Sessions {
             }),
             cx.observe_global::<Settings>(|this, cx| this.rebuild(cx)),
         ];
+        // Ages and day headers grow old even when nothing happens.
+        let clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(MINUTE).await;
+                if this.update(cx, |this: &mut Self, cx| this.rebuild(cx)).is_err() {
+                    return;
+                }
+            }
+        });
         let mut this = Self {
             state,
             search,
@@ -85,6 +105,7 @@ impl Sessions {
             seen: FxHashMap::default(),
             scroll: VirtualListScrollHandle::new(),
             focus: cx.focus_handle(),
+            _clock: clock,
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
@@ -151,19 +172,25 @@ impl Sessions {
 
     fn open(&mut self, id: Id, cx: &mut Context<Self>) {
         self.selected = Some(id.clone());
-        let idle = self.state.read(cx).store.session(&id).and_then(|session| session.info.time.idle);
+        self.state.update(cx, |state, cx| state.open(id, cx));
+        self.mark_seen(cx);
+        cx.notify();
+    }
+
+    /// The open session is read, however it was opened, and stays read when it finishes in front of the user.
+    fn mark_seen(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(session) = state.active.as_ref().and_then(|id| state.store.session(id)) else { return };
+        let (id, time) = (session.info.id.clone(), &session.info.time);
+        let Some(idle) = time.idle.filter(|_| unread(time.idle, time.viewed, self.seen.get(&id).copied())) else {
+            return;
+        };
+        self.seen.insert(id.clone(), idle);
         self.state.update(cx, |state, cx| {
-            if let Some(idle) = idle
-                && state.api.is_some()
-            {
+            if state.api.is_some() {
                 state.call("mark it read", cx, |api| api.mark_viewed(&id, idle));
             }
-            state.open(id.clone(), cx);
         });
-        if let Some(idle) = idle {
-            self.seen.insert(id, idle);
-        }
-        cx.notify();
     }
 
     fn rename(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
@@ -226,7 +253,10 @@ impl Sessions {
         let dot = p.run(session.run);
         let renaming = self.renaming.as_ref().filter(|renaming| renaming.id == id);
         let name = match renaming {
-            Some(renaming) => div().child(Input::new(&renaming.input).xsmall()),
+            Some(renaming) => div()
+                // A click in the field must not also open the session.
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Input::new(&renaming.input).xsmall()),
             None => div().truncate().text_sm().when(unread, |title| title.font_weight(FontWeight::MEDIUM)).child(title),
         };
         let group = SharedString::from(format!("session-{ix}"));
@@ -612,12 +642,12 @@ fn utc_offset() -> Millis {
     struct Tm {
         fields: [i32; 9],
         offset: std::ffi::c_long,
-        zone: *const std::ffi::c_char,
+        zone: *const u8,
     }
     unsafe extern "C" {
-        fn localtime_r(time: *const std::ffi::c_long, out: *mut Tm) -> *mut Tm;
+        fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
     }
-    let time = (now() / 1000.0) as std::ffi::c_long;
+    let time = (now() / 1000.0) as i64;
     let mut out = Tm { fields: [0; 9], offset: 0, zone: std::ptr::null() };
     // SAFETY: `Tm` matches glibc, musl and Darwin, and the call only writes into it.
     let filled = unsafe { localtime_r(&time, &mut out) };

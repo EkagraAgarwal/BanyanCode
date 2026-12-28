@@ -102,7 +102,13 @@ struct Choice {
 impl Choice {
     /// What the recent list remembers.
     fn key(&self) -> String {
-        format!("{}:{}", self.kind.title(), self.label)
+        let name = match &self.command {
+            Command::Action(ix) => ACTIONS[*ix].label.to_owned(),
+            Command::Session(id) => id.to_string(),
+            Command::Model(model) => format!("{}/{}", model.provider, model.id),
+            Command::Project(name) | Command::File(name) | Command::Agent(name) | Command::Scheme(name) => name.clone(),
+        };
+        format!("{}:{name}", self.kind.title())
     }
 }
 
@@ -341,12 +347,15 @@ fn gather(state: &Entity<AppState>, cx: &App) -> Vec<Choice> {
     all
 }
 
+/// Score, place in the recent list, and index of one entry.
+type Ranked = (u32, usize, usize);
+
 /// Orders choices into headed sections. Without a query: recent ones, then the first few of each
 /// kind. With one: fuzzy matches, the section holding the best match first.
 fn rank(entries: &[(Kind, &str, String)], query: &str, recent: &[String], matcher: &mut Matcher) -> Vec<Line> {
     const PER_SECTION: usize = 8;
     let age = |key: &str| recent.iter().position(|known| known == key);
-    let mut sections: Vec<(Kind, u32, Vec<(u32, usize, usize)>)> = Vec::new();
+    let mut sections: Vec<(Kind, u32, Vec<Ranked>)> = Vec::new();
     let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
     let mut buffer = Vec::new();
     for (ix, (kind, label, key)) in entries.iter().enumerate() {
@@ -378,7 +387,7 @@ fn rank(entries: &[(Kind, &str, String)], query: &str, recent: &[String], matche
             lines.extend(taken.iter().copied().map(Line::Choice));
         }
     } else {
-        sections.sort_by(|a, b| b.1.cmp(&a.1));
+        sections.sort_by_key(|section| std::cmp::Reverse(section.1));
     }
     for (kind, _, mut rows) in sections {
         rows.retain(|row| !taken.contains(&row.2));
