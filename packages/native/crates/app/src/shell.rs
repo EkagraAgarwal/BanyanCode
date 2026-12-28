@@ -360,7 +360,8 @@ impl Render for Shell {
                     })
                     // Without a zero minimum the split keeps its own width and runs off a small window.
                     .child(div().flex_1().min_w_0().child(if settings.show_chat {
-                        h_resizable("main")
+                        h_resizable(own::layouts::row_id(cx))
+                            .on_resize(own::layouts::row_resized)
                             .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
                             .child(
                                 resizable_panel().size(px(settings.chat_width)).size_range(px(320.)..px(900.)).child(

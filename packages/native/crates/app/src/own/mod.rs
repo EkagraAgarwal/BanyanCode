@@ -2,6 +2,7 @@
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
 pub mod hub;
+pub mod layouts;
 pub mod split;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
@@ -56,6 +57,7 @@ pub const FEATURES: &[Feature] = &[
     // Shortcuts
     // Shortcut hints
     // Layouts
+    layouts::FEATURE,
     // Split view
     split::FEATURE,
     // Focus mode
