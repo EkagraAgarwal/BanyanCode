@@ -29,6 +29,8 @@ use crate::words;
 const NEIGHBOURS: usize = 6;
 const TAG_WIDTH: f32 = 176.0;
 const TAG_HEIGHT: f32 = 44.0;
+/// Between labels, and between them and the edge of the view.
+const TAG_GAP: f32 = 6.0;
 
 pub struct Grove {
     state: Entity<AppState>,
@@ -302,7 +304,8 @@ impl Grove {
     }
 
     fn neighbour_at(&self, at: V2) -> Option<Id> {
-        self.saplings.iter().find(|one| one.at.distance(at) <= one.reach).map(|one| Id::from(one.id.as_str()))
+        let near = self.saplings.iter().filter(|one| one.at.distance(at) <= one.reach);
+        near.min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at))).map(|one| Id::from(one.id.as_str()))
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -332,13 +335,12 @@ impl Grove {
 
     fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
-        let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
-        self.tags
-            .iter()
-            .filter(|tag| tag.alpha > 0.02)
-            .filter_map(|tag| Some((tag, self.limbs.get(tag.limb)?)))
-            .map(|(tag, limb)| {
-                let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - TAG_WIDTH };
+        let width = tag_width(self.camera.viewport);
+        let urgent = |tag: &Tag| self.limbs.get(tag.limb).is_some_and(|limb| limb.state == Growth::Waiting);
+        place(&self.tags, self.camera.viewport, urgent)
+            .into_iter()
+            .filter_map(|(tag, at)| Some((tag, at, self.limbs.get(tag.limb)?)))
+            .map(|(tag, at, limb)| {
                 let selected = focus.as_ref() == Some(&limb.id);
                 let dot = match limb.state {
                     Growth::Growing => p.lime,
@@ -351,9 +353,9 @@ impl Grove {
                     .id(SharedString::from(format!("limb-{}", limb.id)))
                     .occlude()
                     .absolute()
-                    .left(px(beside.clamp(8.0, (width - TAG_WIDTH - 8.0).max(8.0))))
-                    .top(px((tag.anchor.y - TAG_HEIGHT / 2.0).clamp(8.0, (height - TAG_HEIGHT - 8.0).max(8.0))))
-                    .w(px(TAG_WIDTH))
+                    .left(px(at.x))
+                    .top(px(at.y))
+                    .w(px(width))
                     .h(px(TAG_HEIGHT))
                     .px_2()
                     .justify_center()
@@ -406,6 +408,34 @@ impl Grove {
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             )
     }
+}
+
+/// Labels get narrower so that one fits on each side of the tree.
+fn tag_width(view: V2) -> f32 {
+    ((view.x - TAG_GAP * 3.0) * 0.5).clamp(80.0, TAG_WIDTH)
+}
+
+/// Finds a place for each label near its limb where it covers no other. The urgent ones choose first,
+/// and one that fits nowhere is left out.
+fn place(tags: &[Tag], view: V2, urgent: impl Fn(&Tag) -> bool) -> Vec<(&Tag, V2)> {
+    let (width, row) = (tag_width(view), TAG_HEIGHT + TAG_GAP);
+    let (right, bottom) = ((view.x - width - TAG_GAP).max(TAG_GAP), view.y - TAG_HEIGHT - TAG_GAP);
+    let mut waiting: Vec<&Tag> = tags.iter().filter(|tag| tag.alpha > 0.02).collect();
+    waiting.sort_by_key(|tag| !urgent(tag));
+    let mut placed: Vec<(&Tag, V2)> = Vec::with_capacity(waiting.len());
+    for tag in waiting {
+        let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - width };
+        let x = beside.clamp(TAG_GAP, right);
+        let y = (tag.anchor.y - TAG_HEIGHT * 0.5).min(bottom).max(TAG_GAP);
+        let column = placed.iter().map(|(_, at)| *at).filter(|at| (at.x - x).abs() < width + TAG_GAP);
+        let column: Vec<f32> = column.map(|at| at.y).collect();
+        let free =
+            |y: &f32| (TAG_GAP..=bottom).contains(y) && column.iter().all(|other| (other - y).abs() >= row - 0.01);
+        let spots = column.iter().flat_map(|other| [other + row, other - row]).chain([y]);
+        let nearest = spots.filter(free).min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()));
+        placed.extend(nearest.map(|y| (tag, v2(x, y))));
+    }
+    placed
 }
 
 /// How far an agent was at a moment.
@@ -524,5 +554,33 @@ impl Render for Grove {
                     .child(hover.text.clone())
             }))
             .child(self.controls(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_never_cover_each_other() {
+        for (view, count) in [(v2(750.0, 740.0), 40), (v2(280.0, 440.0), 6), (v2(500.0, 300.0), 12)] {
+            let tags: Vec<Tag> = (0..count)
+                .map(|ix| {
+                    let side = if ix % 2 == 0 { -1.0 } else { 1.0 };
+                    let anchor = view * 0.5 + v2(side * (20.0 + ix as f32 * 9.0), ix as f32 * 11.0 - 100.0);
+                    Tag { limb: ix, anchor, side, alpha: 1.0 }
+                })
+                .collect();
+            let last = count - 1;
+            let placed = place(&tags, view, |tag| tag.limb == last);
+            let width = tag_width(view);
+            assert!(placed.len() >= 6);
+            assert!(placed.iter().any(|(tag, _)| tag.limb == last), "the one that waits for an answer shows");
+            for (ix, (_, at)) in placed.iter().enumerate() {
+                assert!(at.x >= 0.0 && at.y >= 0.0 && at.x + width <= view.x && at.y + TAG_HEIGHT <= view.y);
+                let covers = |other: &V2| (other.x - at.x).abs() < width && (other.y - at.y).abs() < TAG_HEIGHT;
+                assert!(!placed[..ix].iter().any(|(_, other)| covers(other)), "{at:?} in {view:?}");
+            }
+        }
     }
 }
