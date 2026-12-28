@@ -59,7 +59,7 @@ bun script/package.ts
 ```
 
 It writes a zip on Windows and macOS and a tarball on Linux.
-Each archive holds the binary, the license and a short readme.
+Each archive holds the binary, the license, the licenses of the bundled crates and a short readme.
 A `.sha256` file sits next to the archive.
 
 Use `--target` for a Rust triple, and `--skip-build` to pack a binary

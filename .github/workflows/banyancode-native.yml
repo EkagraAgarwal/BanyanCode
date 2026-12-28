@@ -52,6 +52,7 @@ jobs:
           cargo --version
 
       - name: Restore cargo build cache
+        id: cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: packages/native/target
@@ -63,13 +64,13 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -j 4 -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -j 4 -- -D warnings
 
       - name: Test (all crates)
-        run: cargo test --workspace -j 4
+        run: cargo test --locked --workspace -j 4
 
       - name: Save cargo build cache
-        if: always()
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: packages/native/target
@@ -114,6 +115,7 @@ jobs:
           sudo apt-get install -y clang cmake libasound2-dev libegl1-mesa-dev libfontconfig1-dev libvulkan-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
 
       - name: Restore cargo build cache
+        id: cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: packages/native/target
@@ -122,10 +124,10 @@ jobs:
             native-desktop-${{ runner.os }}-
 
       - name: Compile check (workspace)
-        run: cargo check --workspace -j 4
+        run: cargo check --locked --workspace -j 4
 
       - name: Save cargo build cache
-        if: always()
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: packages/native/target
