@@ -62,7 +62,7 @@ fn page(message: &Message, until: Option<Millis>) -> Page {
     };
     match &message.body {
         MessageBody::User { text, files } => {
-            add((0, 0), None, "Your message", text.clone());
+            add((0, 0), None, "Message", text.clone());
             let names: Vec<&str> = files.iter().filter_map(|file| file.name.as_deref()).collect();
             add((0, 1), None, "Attached files", names.join("\n"));
         }
@@ -128,8 +128,9 @@ fn tool_text(tool: &ToolPart, until: Option<Millis>) -> [(String, String); 3] {
     let input = tool.state.input();
     let target = target(input);
     let name = tool.name.replace('_', " ");
-    let of = target.rsplit(['/', '\\']).next().filter(|file| !file.is_empty() && target.len() < 200).unwrap_or(&name);
     let is = |kind| ToolKind::of(&tool.name) == kind;
+    let file = target.rsplit(['/', '\\']).next().filter(|file| !file.is_empty());
+    let of = file.filter(|_| is(ToolKind::Read) || is(ToolKind::Edit)).unwrap_or(&name);
     let running = tool.state.is_live() || until.is_some_and(|at| tool.time.completed.is_some_and(|done| done > at));
     let diff = is(ToolKind::Edit).then(|| diff(input, tool.state.metadata())).flatten();
     let given = match (&tool.state, &diff) {

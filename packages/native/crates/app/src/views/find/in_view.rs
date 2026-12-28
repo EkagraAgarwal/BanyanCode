@@ -293,8 +293,8 @@ impl Bar {
         self.current =
             self.spot.as_ref().and_then(|spot| found.nearest(spot)).or_else(|| found.from(reading.as_deref()));
         self.found = Arc::new(found);
-        self.note = SharedString::default();
         if std::mem::take(&mut self.going) {
+            self.note = SharedString::default();
             self.go(cx);
         }
         cx.notify();
@@ -321,6 +321,10 @@ impl Bar {
             self.going = true;
             return;
         }
+        // The search for what was just typed goes to its match by itself.
+        if self.going {
+            return;
+        }
         let (Some(at), count) = (self.current, self.found.len() as isize) else { return };
         let next = at as isize + by;
         self.note = match next {
@@ -333,7 +337,14 @@ impl Bar {
         self.go(cx);
     }
 
-    fn pick(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
+    /// A button leaves the field ready for more typing.
+    fn press(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.step(by, window, cx);
+    }
+
+    fn pick(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
         let bounds = self.overview.get();
         let wanted =
             f32::from(event.position().x - bounds.left()) / f32::from(bounds.size.width).max(1.) * SLOTS as f32;
@@ -365,7 +376,7 @@ impl Bar {
                 gpui_kit::component::tooltip::Tooltip::new("Matches from the first message to the newest")
                     .build(window, cx)
             })
-            .on_click(cx.listener(|this, event, _, cx| this.pick(event, cx)))
+            .on_click(cx.listener(|this, event, window, cx| this.pick(event, window, cx)))
             .child(
                 canvas(
                     move |bounds, _, _| keep.set(bounds),
@@ -448,8 +459,9 @@ impl Render for Bar {
                             .label("Aa")
                             .selected(self.case)
                             .tooltip("Match case")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.case = !this.case;
+                                this.input.update(cx, |input, cx| input.focus(window, cx));
                                 this.typed(cx);
                                 cx.notify();
                             })),
@@ -461,7 +473,7 @@ impl Render for Bar {
                             .icon(IconName::ChevronUp)
                             .disabled(none)
                             .tooltip_with_action("Previous match", &FindPrevious, None)
-                            .on_click(cx.listener(|this, _, window, cx| this.step(-1, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.press(-1, window, cx))),
                     )
                     .child(
                         Button::new("find-next")
@@ -470,7 +482,7 @@ impl Render for Bar {
                             .icon(IconName::ChevronDown)
                             .disabled(none)
                             .tooltip_with_action("Next match", &FindNext, None)
-                            .on_click(cx.listener(|this, _, window, cx| this.step(1, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.press(1, window, cx))),
                     )
                     .child(
                         Button::new("find-close")

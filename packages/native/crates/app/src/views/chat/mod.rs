@@ -3,6 +3,7 @@
 pub mod above;
 mod asks;
 mod composer;
+pub mod over;
 mod parts;
 #[allow(dead_code)]
 mod reveal;
@@ -314,6 +315,7 @@ impl Render for Chat {
             .children(header)
             .children(above::shown(cx))
             .child(transcript)
+            .children(over::shown(cx))
             .children(bars)
             .children(crate::views::find::left_off::bar(parts::clock, cx))
             .child(self.asks.clone())

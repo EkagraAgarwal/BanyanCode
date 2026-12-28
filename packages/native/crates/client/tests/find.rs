@@ -97,7 +97,7 @@ fn folded_parts_are_found_and_named() {
     assert_eq!(
         labels,
         [
-            "Your message",
+            "Message",
             "Thinking",
             "Command",
             "Output of the command",

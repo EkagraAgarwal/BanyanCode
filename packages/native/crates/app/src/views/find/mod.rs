@@ -36,11 +36,11 @@ mod jump;
 //
 mod goto;
 //
-mod find;
+mod in_view;
 //
-// steps
+mod steps;
 //
-// outline
+mod outline;
 //
 pub mod links;
 //
@@ -79,11 +79,11 @@ pub const FEATURES: &[Feature] = &[
     //
     goto::FEATURE,
     //
-    find::FEATURE,
+    in_view::FEATURE,
     //
-    // steps
+    steps::FEATURE,
     //
-    // outline
+    outline::FEATURE,
     //
     links::FEATURE,
     //

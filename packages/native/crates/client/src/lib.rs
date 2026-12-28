@@ -28,6 +28,11 @@ pub mod place;
 pub mod pty;
 pub mod runtime;
 pub mod seen;
+pub mod outline;
+pub mod place;
+pub mod pty;
+pub mod runtime;
+pub mod steps;
 pub mod store;
 pub mod trail;
 
