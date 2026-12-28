@@ -152,7 +152,7 @@ fn grow(input: &LimbInput, parent: Option<usize>, slot: usize, limbs: &[Limb]) -
         Some(ix) => {
             let holder = &limbs[ix];
             let (side, attach, reach) = SLOTS[slot % SLOTS.len()];
-            let round = (slot / SLOTS.len()) as f32;
+            let round = (slot / SLOTS.len() % 7) as f32;
             let nested = holder.parent.is_some();
             // A limb's own subagents keep growing outward, on the side the limb already leans to.
             let side = if nested { (holder.curve[3].x - holder.curve[0].x).signum() } else { side };

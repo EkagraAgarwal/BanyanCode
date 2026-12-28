@@ -48,6 +48,16 @@ fn a_new_limb_never_moves_an_old_one() {
 }
 
 #[test]
+fn every_limb_leaves_the_trunk_and_stays_in_reach_however_many_there_are() {
+    let mut tree = Tree::new(0.0);
+    tree.sync(&limbs(400), &[]);
+    for ix in 1..400 {
+        let at = tree.center_of(&format!("ses_{ix}")).unwrap();
+        assert!((0.25..4.0).contains(&at.x.abs()), "limb {ix} at {at:?}");
+    }
+}
+
+#[test]
 fn the_newest_calls_stay_when_there_are_too_many() {
     let mut tree = Tree::new(0.0);
     let keys = |tree: &Tree| (0..).map_while(|ix| tree.leaf_key(ix).map(str::to_owned)).collect::<Vec<_>>();
