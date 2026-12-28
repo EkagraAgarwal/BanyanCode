@@ -1,15 +1,16 @@
 //! The living banyan: the open session as a tree that grows while its agents work.
 
 use std::cell::Cell;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::Instant;
 
-use banyan_client::{Change, Id, MessageBody, Millis, Outcome, Part, RunState, ToolKind, ToolPart, ToolState};
+use banyan_client::{Change, Id, Message, MessageBody, Millis, Outcome, Part, RunState, ToolKind, ToolPart, ToolState};
 use banyan_scene::anim::Follow;
 use banyan_scene::camera::Camera;
 use banyan_scene::math::{V2, v2, v3};
 use banyan_scene::tree::{
-    self, Facet, Growth, LeafInput, LimbInput, Neighbour, Role, Sapling, Tag, Tree, Voxels, saplings,
+    self, Facet, Growth, LeafInput, LimbInput, MAX_LEAVES, Neighbour, Role, Sapling, Tag, Tree, Voxels, saplings,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
@@ -18,6 +19,7 @@ use gpui_kit::{
     Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
     SharedString, Subscription, Window, canvas, div, px,
 };
+use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::paint::Shapes;
 use crate::settings::Settings;
@@ -38,6 +40,10 @@ pub struct Grove {
     zero: Millis,
     limbs: Vec<LimbNote>,
     neighbours: Vec<Neighbour>,
+    /// The session moved on since the tree was built. Rebuilt with the next frame, however many events came.
+    stale: bool,
+    /// The message each agent writes now, by what the tree shows of it.
+    writing: FxHashMap<Id, (Id, u64)>,
     /// Eases to a stop when nobody works, so a finished session costs no frames.
     wind: Follow,
     last: Instant,
@@ -81,9 +87,8 @@ impl Grove {
         let subscriptions = vec![
             cx.subscribe(&state, |this, _, signal, cx| match signal {
                 Signal::Active => this.replant(cx),
-                Signal::Playhead | Signal::Focus => this.sync(cx),
-                Signal::Store(Change::Inbox(_) | Change::Catalog) => {}
-                Signal::Store(_) => this.sync(cx),
+                Signal::Playhead | Signal::Focus => this.touch(cx),
+                Signal::Store(change) if this.concerns(change, cx) => this.touch(cx),
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, _, cx| cx.notify()),
@@ -95,6 +100,8 @@ impl Grove {
             zero: now(),
             limbs: Vec::new(),
             neighbours: Vec::new(),
+            stale: true,
+            writing: FxHashMap::default(),
             wind: Follow::at(0.0),
             last: Instant::now(),
             bounds: Rc::default(),
@@ -118,16 +125,47 @@ impl Grove {
         self.tree = Tree::new(0.0);
         self.free = false;
         self.hover = None;
-        self.sync(cx);
+        self.writing.clear();
+        self.touch(cx);
     }
 
-    fn sync(&mut self, cx: &mut Context<Self>) {
+    fn touch(&mut self, cx: &mut Context<Self>) {
+        self.stale = true;
+        cx.notify();
+    }
+
+    /// Whether a change can alter the tree. Most events only add words to a message.
+    fn concerns(&mut self, change: &Change, cx: &Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        match change {
+            Change::Message { session, message } => {
+                // New agents arrive as a change of the sessions, so a list still waiting to be rebuilt loses nothing.
+                if !self.limbs.iter().any(|limb| limb.id == *session) {
+                    return false;
+                }
+                let Some(known) = state.store.transcript(session).and_then(|known| known.get(message)) else {
+                    return false;
+                };
+                let next = (message.clone(), imprint(known));
+                self.writing.insert(session.clone(), next.clone()) != Some(next)
+            }
+            Change::Transcript(session) => {
+                self.writing.remove(session);
+                self.limbs.iter().any(|limb| limb.id == *session)
+            }
+            Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms => true,
+            Change::Inbox(_) | Change::Catalog | Change::Files | Change::Rpc { .. } => false,
+        }
+    }
+
+    fn sync(&mut self, cx: &Context<Self>) {
         let state = self.state.read(cx);
         let family = state.family();
         let moment = state.playhead;
         let seconds = |at: Millis| ((at - self.zero) / 1000.0).max(-90_000.0) as f32;
+        let places: FxHashMap<&Id, usize> = family.iter().enumerate().map(|(ix, id)| (id, ix)).collect();
         let mut limbs = Vec::with_capacity(family.len().max(1));
-        let mut leaves = Vec::new();
+        let mut twigs = Vec::with_capacity(family.len());
         let mut notes = Vec::with_capacity(family.len());
         for (ix, id) in family.iter().enumerate() {
             let Some(session) = state.store.session(id) else { continue };
@@ -136,24 +174,10 @@ impl Grove {
                 && (state.store.permissions.iter().any(|ask| ask.session == *id)
                     || state.store.forms.iter().any(|form| form.session == *id));
             let work = Work::of(session.run, session.info.outcome, messages, moment, ix == 0, asks);
-            let tools = || {
-                messages.iter().flat_map(|message| match &message.body {
-                    MessageBody::Assistant(assistant) => assistant.content.as_slice(),
-                    _ => &[],
-                })
-            };
+            twigs.push((messages, moment.is_none() && session.run.is_live()));
             let mut last: Option<&ToolPart> = None;
             let mut calls = 0;
-            for part in tools() {
-                let Part::Tool(tool) = part else { continue };
-                leaves.push(LeafInput {
-                    key: tool.id.clone(),
-                    limb: limbs.len(),
-                    role: role_of(ToolKind::of(&tool.name)),
-                    born: seconds(tool.time.created),
-                    failed: matches!(tool.state, ToolState::Error { .. }),
-                    live: moment.is_none() && tool.state.is_live() && session.run.is_live(),
-                });
+            for tool in messages.iter().flat_map(tools) {
                 if moment.is_none_or(|moment| tool.time.created <= moment) {
                     last = Some(tool);
                     calls += 1;
@@ -162,7 +186,7 @@ impl Grove {
             let created = session.info.time.created;
             limbs.push(LimbInput {
                 id: id.to_string(),
-                parent: session.info.parent.as_ref().and_then(|parent| family.iter().position(|one| one == parent)),
+                parent: session.info.parent.as_ref().and_then(|parent| places.get(parent).copied()),
                 born: seconds(created),
                 ended: work.ended.map(seconds),
                 state: work.growth,
@@ -182,6 +206,25 @@ impl Grove {
                 state: work.growth,
             });
         }
+        // The tree shows the last ones only, and a long session has many thousands.
+        let mut leaves: Vec<LeafInput> = twigs
+            .iter()
+            .enumerate()
+            .rev()
+            .flat_map(|(limb, (messages, live))| {
+                messages.iter().rev().flat_map(|message| tools(message).rev()).map(move |tool| (limb, *live, tool))
+            })
+            .take(MAX_LEAVES)
+            .map(|(limb, live, tool)| LeafInput {
+                key: tool.id.clone(),
+                limb,
+                role: role_of(ToolKind::of(&tool.name)),
+                born: seconds(tool.time.created),
+                failed: matches!(tool.state, ToolState::Error { .. }),
+                live: live && tool.state.is_live(),
+            })
+            .collect();
+        leaves.reverse();
         if limbs.is_empty() {
             limbs.push(LimbInput { id: "seed".into(), parent: None, born: -10.0, ended: None, state: Growth::Resting });
         }
@@ -199,11 +242,13 @@ impl Grove {
             .collect();
         self.tree.sync(&limbs, &leaves);
         self.limbs = notes;
-        cx.notify();
     }
 
     /// Advances the camera and the wind, and works out this frame's picture.
     fn step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.stale) {
+            self.sync(cx);
+        }
         let effects = Settings::get(cx).effects;
         let state = self.state.read(cx);
         let time = ((state.moment() - self.zero) / 1000.0) as f32;
@@ -283,16 +328,9 @@ impl Grove {
     fn describe(&self, at: V2, cx: &Context<Self>) -> Option<SharedString> {
         let state = self.state.read(cx);
         let face = self.voxels.hit(at);
-        if let Some(key) = face.and_then(|face| self.tree.leaf_key(face.leaf?)) {
-            let tool = state.family().iter().find_map(|id| {
-                state.store.transcript(id)?.messages.iter().rev().find_map(|message| match &message.body {
-                    MessageBody::Assistant(assistant) => assistant.content.iter().find_map(|part| match part {
-                        Part::Tool(tool) if tool.id == key => Some(tool),
-                        _ => None,
-                    }),
-                    _ => None,
-                })
-            })?;
+        if let Some((limb, key)) = face.and_then(|face| Some((face.limb, self.tree.leaf_key(face.leaf?)?))) {
+            let id = &self.limbs.get(limb as usize)?.id;
+            let tool = state.store.transcript(id)?.messages.iter().rev().flat_map(tools).find(|tool| tool.id == key)?;
             return Some(words::action(tool).into());
         }
         let id = self.neighbour_at(at).filter(|_| face.is_none())?;
@@ -416,7 +454,7 @@ impl Work {
     fn of(
         run: RunState,
         outcome: Option<Outcome>,
-        messages: &[banyan_client::Message],
+        messages: &[Message],
         moment: Option<Millis>,
         lead: bool,
         asks: bool,
@@ -448,6 +486,28 @@ impl Work {
         }
         Self { growth: if lead { Growth::Resting } else { Growth::Done }, ended: finished }
     }
+}
+
+fn tools(message: &Message) -> impl DoubleEndedIterator<Item = &ToolPart> {
+    let content = match &message.body {
+        MessageBody::Assistant(assistant) => assistant.content.as_slice(),
+        _ => &[],
+    };
+    content.iter().filter_map(|part| match part {
+        Part::Tool(tool) => Some(tool),
+        _ => None,
+    })
+}
+
+/// Everything the tree reads from one message, as one number. Words an agent writes are not part of it.
+fn imprint(message: &Message) -> u64 {
+    let mut hasher = FxHasher::default();
+    (message.time.created.to_bits(), message.time.completed.map(f64::to_bits)).hash(&mut hasher);
+    for tool in tools(message) {
+        // The name and target of a call are settled once it runs, so the state stands for them.
+        (&tool.id, std::mem::discriminant(&tool.state)).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn role_of(kind: ToolKind) -> Role {
@@ -522,5 +582,69 @@ impl Render for Grove {
                     .child(hover.text.clone())
             }))
             .child(self.controls(cx))
+    }
+}
+
+#[cfg(all(test, feature = "driver"))]
+mod tests {
+    use std::sync::Arc;
+
+    use banyan_client::Event;
+    use gpui_kit::{TestAppContext, WindowHandle};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::state::{Source, Stage};
+
+    fn open(cx: &mut TestAppContext) -> (Entity<AppState>, Id, WindowHandle<Grove>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Settings::parse(r#"{"effects":{"motion":false}}"#, false));
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(Source::Demo, cx)));
+        let id = state.read_with(cx, |state, _| state.active.clone()).unwrap();
+        let grove = cx.add_window(|window, cx| Grove::new(state.clone(), window, cx));
+        cx.run_until_parked();
+        (state, id, grove)
+    }
+
+    fn tell(state: &Entity<AppState>, kind: &str, data: Value, cx: &mut TestAppContext) {
+        let event =
+            Event { id: "evt_t".into(), kind: kind.into(), created: now(), data: Arc::new(data), location: None };
+        state.update(cx, |state, cx| state.apply(&event, cx));
+    }
+
+    #[gpui_kit::test]
+    fn words_do_not_touch_the_tree_and_a_tool_call_does(cx: &mut TestAppContext) {
+        let (state, id, grove) = open(cx);
+        let stale = |cx: &mut TestAppContext| grove.update(cx, |grove, _, _| std::mem::take(&mut grove.stale)).unwrap();
+        cx.skip_drawing();
+        let part = |more: Value| {
+            let mut data = json!({ "sessionID": id, "assistantMessageID": "msg_t", "ordinal": 0 });
+            data.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            data
+        };
+        tell(&state, "session.step.started", part(json!({ "agent": "build" })), cx);
+        tell(&state, "session.text.started", part(json!({})), cx);
+        tell(&state, "session.text.delta", part(json!({ "delta": "a" })), cx);
+        assert!(stale(cx));
+        tell(&state, "session.text.delta", part(json!({ "delta": "b" })), cx);
+        assert!(!stale(cx));
+        tell(&state, "session.tool.input.started", part(json!({ "id": "call", "name": "read" })), cx);
+        assert!(stale(cx));
+        tell(&state, "session.tool.input.delta", part(json!({ "id": "call", "delta": "{" })), cx);
+        assert!(!stale(cx));
+        tell(&state, "session.tool.called", part(json!({ "id": "call", "input": { "path": "a.rs" } })), cx);
+        assert!(stale(cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_next_frame_shows_what_came_while_nothing_was_drawn(cx: &mut TestAppContext) {
+        let (state, id, grove) = open(cx);
+        state.update(cx, |state, cx| state.show(Stage::Map, cx));
+        let title = |cx: &mut TestAppContext| grove.update(cx, |grove, _, _| grove.limbs[0].name.clone()).unwrap();
+        tell(&state, "session.renamed", json!({ "sessionID": id, "title": "Another name" }), cx);
+        grove.update(cx, |grove, window, cx| grove.step(window, cx)).unwrap();
+        assert_eq!(title(cx), "Another name");
     }
 }

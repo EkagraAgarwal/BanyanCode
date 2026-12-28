@@ -5,7 +5,7 @@ use super::{Growth, LeafInput, LimbInput, Role};
 use crate::math::{Rng, V3, bezier, v3};
 
 /// Tool calls shown per tree at most. Past this, new ones replace the oldest.
-const MAX_LEAVES: usize = 1400;
+pub const MAX_LEAVES: usize = 1400;
 const TRUNK_TOP: f32 = 3.5;
 
 #[derive(Clone, Debug)]
