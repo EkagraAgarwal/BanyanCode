@@ -152,7 +152,7 @@ if (!skipBuild) {
     {
       cwd: native,
       stdio: ["inherit", "inherit", "inherit"],
-      env: process.env,
+      env: { ...process.env, ...staticRuntime(target) },
     },
   )
   const code = await build.exited
@@ -208,6 +208,12 @@ const bytes = Bun.file(output).size
 console.log(`  archive  ${output} (${bytes} bytes)`)
 console.log(`  checksum ${output}.sha256`)
 console.log(output)
+
+function staticRuntime(target: Target): Record<string, string> {
+  if (target.os !== "win32") return {}
+  const variable = `CARGO_TARGET_${target.triple.toUpperCase().replaceAll("-", "_")}_RUSTFLAGS`
+  return { [variable]: `${process.env[variable] ?? ""} -C target-feature=+crt-static`.trim() }
+}
 
 async function stageLinux(stagedExe: string) {
   await chmod(stagedExe, 0o755)
