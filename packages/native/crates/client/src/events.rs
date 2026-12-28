@@ -1,11 +1,22 @@
 //! The server event stream.
 
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
+use async_channel::Sender;
+use futures::StreamExt;
+use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::api::{Api, ApiError};
 use crate::model::Millis;
+use crate::runtime;
+
+/// The server sends a keepalive every 15 seconds.
+const SILENCE: Duration = Duration::from_secs(45);
+const FIRST_RETRY: Duration = Duration::from_millis(250);
+const LAST_RETRY: Duration = Duration::from_secs(5);
 
 /// One event as the server frames it. The payload stays raw: the store reads only the fields it needs.
 #[derive(Clone, Debug, Deserialize)]
@@ -44,5 +55,198 @@ pub enum StreamItem {
     Connected,
     Event(Event),
     /// The connection dropped; the task keeps retrying.
-    Disconnected { reason: String },
+    Disconnected {
+        reason: String,
+    },
+}
+
+/// Follows the server's events until the receiver is dropped, reconnecting as needed.
+pub fn subscribe(api: Api) -> async_channel::Receiver<StreamItem> {
+    let (sender, receiver) = async_channel::bounded(4096);
+    drop(runtime::spawn(async move {
+        tokio::select! {
+            () = follow(api, sender.clone()) => {}
+            () = sender.closed() => {}
+        }
+    }));
+    receiver
+}
+
+async fn follow(api: Api, sender: Sender<StreamItem>) {
+    let mut delay = FIRST_RETRY;
+    let mut reported = false;
+    loop {
+        let mut connected = false;
+        let reason = read(&api, &sender, &mut connected).await;
+        if connected {
+            delay = FIRST_RETRY;
+            reported = false;
+        }
+        if !reported {
+            reported = true;
+            if sender.send(StreamItem::Disconnected { reason }).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(jittered(delay)).await;
+        delay = (delay * 2).min(LAST_RETRY);
+    }
+}
+
+/// Reads one connection to its end and says why it ended.
+async fn read(api: &Api, sender: &Sender<StreamItem>, connected: &mut bool) -> String {
+    const SILENT: &str = "The BanyanCode service stopped responding.";
+    let request = api.request(Method::GET, &["api", "event"]).send();
+    let response = match tokio::time::timeout(SILENCE, request).await {
+        Err(_) => return SILENT.into(),
+        Ok(Err(error)) => return ApiError::network(&error).message,
+        Ok(Ok(response)) => response,
+    };
+    if !response.status().is_success() {
+        return format!("The BanyanCode service returned status {}.", response.status().as_u16());
+    }
+    let mut stream = response.bytes_stream();
+    let mut parser = Parser::default();
+    loop {
+        let chunk = match tokio::time::timeout(SILENCE, stream.next()).await {
+            Err(_) => return SILENT.into(),
+            Ok(None) => return "The BanyanCode service closed the connection.".into(),
+            Ok(Some(Err(error))) => return ApiError::network(&error).message,
+            Ok(Some(Ok(chunk))) => chunk,
+        };
+        let events = parser.push(&chunk).iter().filter_map(|data| event(data)).collect();
+        for event in coalesce(events) {
+            if !*connected {
+                *connected = true;
+                if sender.send(StreamItem::Connected).await.is_err() {
+                    return String::new();
+                }
+            }
+            if event.kind == "server.connected" {
+                continue;
+            }
+            if sender.send(StreamItem::Event(event)).await.is_err() {
+                return String::new();
+            }
+        }
+    }
+}
+
+fn event(data: &str) -> Option<Event> {
+    serde_json::from_str(data).inspect_err(|error| tracing::warn!(%error, "skipped an unreadable event")).ok()
+}
+
+fn jittered(delay: Duration) -> Duration {
+    // The clock is random enough to keep several windows from reconnecting in step.
+    let noise = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.subsec_nanos());
+    delay + delay.mul_f64(f64::from(noise % 1000) / 4000.0)
+}
+
+/// Incremental server-sent events parser. Lines are split on bytes, so a chunk may end anywhere.
+#[derive(Default)]
+struct Parser {
+    line: Vec<u8>,
+    data: Option<String>,
+    carriage: bool,
+}
+
+impl Parser {
+    /// The data of every event the chunk completes.
+    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        let mut events = Vec::new();
+        for &byte in chunk {
+            let after_carriage = std::mem::replace(&mut self.carriage, byte == b'\r');
+            match byte {
+                b'\n' if after_carriage => {}
+                b'\n' | b'\r' => self.end_line(&mut events),
+                _ => self.line.push(byte),
+            }
+        }
+        events
+    }
+
+    fn end_line(&mut self, events: &mut Vec<String>) {
+        if self.line.is_empty() {
+            events.extend(self.data.take());
+            return;
+        }
+        let line = String::from_utf8_lossy(&self.line);
+        // A line starting with a colon is a comment: its field name is empty.
+        let (field, value) = line.split_once(':').unwrap_or((&line, ""));
+        if field == "data" {
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match &mut self.data {
+                Some(data) => {
+                    data.push('\n');
+                    data.push_str(value);
+                }
+                None => self.data = Some(value.to_owned()),
+            }
+        }
+        self.line.clear();
+    }
+}
+
+/// Joins neighbouring deltas of the same part so a fast model does not flood the UI.
+fn coalesce(events: Vec<Event>) -> Vec<Event> {
+    let mut merged: Vec<Event> = Vec::with_capacity(events.len());
+    for event in events {
+        if let Some(last) = merged.last_mut()
+            && continues(last, &event)
+            && let Some(more) = event.str("delta")
+            && let Some(Value::String(delta)) = Arc::make_mut(&mut last.data).get_mut("delta")
+        {
+            delta.push_str(more);
+            continue;
+        }
+        merged.push(event);
+    }
+    merged
+}
+
+fn continues(last: &Event, next: &Event) -> bool {
+    matches!(next.kind.as_str(), "session.text.delta" | "session.reasoning.delta" | "session.tool.input.delta")
+        && last.kind == next.kind
+        && ["sessionID", "assistantMessageID", "ordinal", "id"]
+            .iter()
+            .all(|key| last.data.get(key) == next.data.get(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_events_split_anywhere() {
+        let stream =
+            ": heartbeat\r\n\r\ndata: one\r\ndata:two \u{e9}\u{1F333}\r\n\r\nevent: x\ndata: three\n\ndata: cut";
+        let expected = vec!["one\ntwo \u{e9}\u{1F333}".to_owned(), "three".to_owned()];
+        for size in 1..=stream.len() {
+            let mut parser = Parser::default();
+            let events: Vec<_> = stream.as_bytes().chunks(size).flat_map(|chunk| parser.push(chunk)).collect();
+            assert_eq!(events, expected, "chunk size {size}");
+        }
+    }
+
+    #[test]
+    fn merges_neighbouring_deltas_of_one_part() {
+        let delta = |kind: &str, ordinal: u32, text: &str| Event {
+            id: String::new(),
+            kind: kind.into(),
+            created: 0.0,
+            data: Arc::new(json!({ "sessionID": "s", "assistantMessageID": "m", "ordinal": ordinal, "delta": text })),
+            location: None,
+        };
+        let merged = coalesce(vec![
+            delta("session.text.delta", 0, "a"),
+            delta("session.text.delta", 0, "b"),
+            delta("session.text.delta", 1, "c"),
+            delta("session.reasoning.delta", 1, "d"),
+            delta("session.reasoning.delta", 1, "e"),
+            delta("session.text.delta", 1, "f"),
+        ]);
+        let texts: Vec<_> = merged.iter().filter_map(|event| event.str("delta")).collect();
+        assert_eq!(texts, ["ab", "c", "de", "f"]);
+    }
 }

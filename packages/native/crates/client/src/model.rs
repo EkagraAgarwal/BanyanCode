@@ -174,9 +174,9 @@ impl ToolState {
     pub fn input(&self) -> Option<&Value> {
         match self {
             ToolState::Streaming { .. } => None,
-            ToolState::Running { input, .. }
-            | ToolState::Completed { input, .. }
-            | ToolState::Error { input, .. } => Some(input),
+            ToolState::Running { input, .. } | ToolState::Completed { input, .. } | ToolState::Error { input, .. } => {
+                Some(input)
+            }
         }
     }
 
@@ -300,6 +300,8 @@ pub struct Message {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+// Assistant messages are the common case, so boxing them would cost an allocation to save little.
+#[allow(clippy::large_enum_variant)]
 pub enum MessageBody {
     #[serde(rename = "user")]
     User {
@@ -590,10 +592,7 @@ pub struct Project {
 impl Project {
     pub fn label(&self) -> &str {
         self.name.as_deref().unwrap_or_else(|| {
-            self.canonical
-                .rsplit(['/', '\\'])
-                .find(|part| !part.is_empty())
-                .unwrap_or(&self.canonical)
+            self.canonical.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&self.canonical)
         })
     }
 }

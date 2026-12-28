@@ -24,7 +24,10 @@ pub enum Change {
     /// Messages were added, removed or replaced as a whole.
     Transcript(Id),
     /// One message changed in place (streaming text, a tool finishing).
-    Message { session: Id, message: Id },
+    Message {
+        session: Id,
+        message: Id,
+    },
     Inbox(Id),
     Permissions,
     Forms,
@@ -33,7 +36,10 @@ pub enum Change {
     /// The working tree or branch may have changed.
     Files,
     /// A BanyanCode plugin event: `rpc.<name>` with its payload.
-    Rpc { name: String, data: Arc<Value> },
+    Rpc {
+        name: String,
+        data: Arc<Value>,
+    },
 }
 
 /// What a session is doing right now.
@@ -100,12 +106,7 @@ impl Transcript {
     }
 
     fn reindex(&mut self) {
-        self.index = self
-            .messages
-            .iter()
-            .enumerate()
-            .map(|(ix, message)| (message.id.clone(), ix))
-            .collect();
+        self.index = self.messages.iter().enumerate().map(|(ix, message)| (message.id.clone(), ix)).collect();
     }
 
     fn assistant(&mut self, id: &str) -> Option<&mut Assistant> {
@@ -113,6 +114,13 @@ impl Transcript {
             MessageBody::Assistant(assistant) => Some(assistant),
             _ => None,
         }
+    }
+
+    fn last_assistant(&mut self) -> Option<&mut Assistant> {
+        self.messages.iter_mut().rev().find_map(|message| match &mut message.body {
+            MessageBody::Assistant(assistant) => Some(assistant),
+            _ => None,
+        })
     }
 
     fn tool(&mut self, message: &str, tool: &str) -> Option<&mut ToolPart> {
@@ -149,11 +157,8 @@ impl Store {
 
     /// Direct subagents of a session, oldest first.
     pub fn children(&self, id: &str) -> Vec<&Session> {
-        let mut children: Vec<_> = self
-            .sessions
-            .values()
-            .filter(|session| session.info.parent.as_deref() == Some(id))
-            .collect();
+        let mut children: Vec<_> =
+            self.sessions.values().filter(|session| session.info.parent.as_deref() == Some(id)).collect();
         children.sort_by(|a, b| a.info.time.created.total_cmp(&b.info.time.created));
         children
     }
@@ -184,9 +189,7 @@ impl Store {
     }
 
     pub fn model(&self, reference: &ModelRef) -> Option<&ModelInfo> {
-        self.models
-            .iter()
-            .find(|model| model.id == reference.id && model.provider == reference.provider)
+        self.models.iter().find(|model| model.id == reference.id && model.provider == reference.provider)
     }
 
     /// Share of the model's context window the last finished step used, 0 to 1.
@@ -217,10 +220,7 @@ impl Store {
                     Some(Outcome::Interrupted) => RunState::Interrupted,
                     _ => RunState::Idle,
                 };
-                self.sessions.insert(
-                    id.clone(),
-                    Session { last_activity: info.time.updated, info, run },
-                );
+                self.sessions.insert(id.clone(), Session { last_activity: info.time.updated, info, run });
                 return Change::Sessions;
             }
         }
@@ -309,9 +309,18 @@ impl Store {
             kind if kind.starts_with("filesystem.") || kind.starts_with("vcs.") || kind.starts_with("worktree.") => {
                 vec![Change::Files]
             }
-            kind if ["model.", "provider.", "agent.", "command.", "credential.", "integration.", "models-dev.", "mcp."]
-                .iter()
-                .any(|prefix| kind.starts_with(prefix)) =>
+            kind if [
+                "model.",
+                "provider.",
+                "agent.",
+                "command.",
+                "credential.",
+                "integration.",
+                "models-dev.",
+                "mcp.",
+            ]
+            .iter()
+            .any(|prefix| kind.starts_with(prefix)) =>
             {
                 vec![Change::Catalog]
             }
@@ -452,6 +461,13 @@ impl Store {
                     known.info.time.idle = Some(event.created);
                     known.info.time.updated = event.created;
                 });
+                if let Some(assistant) = self.transcripts.get_mut(&id).and_then(Transcript::last_assistant) {
+                    assistant.retry = None;
+                }
+                // The next start resumes a session that a shutdown cut off, so the server records no end.
+                if event.str("reason") == Some("shutdown") {
+                    return vec![session(), transcript()];
+                }
                 self.append(
                     &id,
                     event,
@@ -469,6 +485,21 @@ impl Store {
                     },
                 );
                 vec![transcript()]
+            }
+            "instructions.updated" => {
+                let Some(text) = event.str("text").filter(|text| !text.is_empty()) else { return Vec::new() };
+                self.append(&id, event, MessageBody::System { text: text.to_owned(), description: None });
+                vec![transcript()]
+            }
+            "moved" => {
+                let Some(location) = decode(event.payload("location")) else { return Vec::new() };
+                self.update(&id, |known| {
+                    known.info.location = location;
+                    if let Some(project) = event.str("projectID") {
+                        known.info.project = project.to_owned();
+                    }
+                });
+                vec![Change::Sessions, session()]
             }
             "skill.activated" => {
                 self.append(&id, event, MessageBody::Skill { name: event.str("name").unwrap_or_default().to_owned() });
@@ -527,6 +558,12 @@ impl Store {
         }
 
         if kind == "step.started" {
+            // A retried step reuses its message: keep what it already wrote.
+            if let Some(assistant) = self.transcripts.get_mut(&id).and_then(|known| known.assistant(&message)) {
+                assistant.retry = None;
+                changes.push(Change::Message { session: id, message });
+                return changes;
+            }
             self.put_message(
                 &id,
                 Message {
@@ -583,22 +620,24 @@ impl Store {
 
     fn apply_compaction(&mut self, kind: &str, id: &Id, event: &Event) {
         if kind == "compaction.started" {
-            self.append(
-                id,
-                event,
-                MessageBody::Compaction {
-                    status: "running".into(),
-                    reason: event.str("reason").unwrap_or_default().to_owned(),
-                    summary: String::new(),
-                },
-            );
+            let body = MessageBody::Compaction {
+                status: "running".into(),
+                reason: event.str("reason").unwrap_or_default().to_owned(),
+                summary: String::new(),
+            };
+            match event.str("inputID") {
+                Some(input) => self.put_message(id, Message { id: input.into(), time: created(event), body }),
+                None => self.append(id, event, body),
+            }
             return;
         }
         let Some(transcript) = self.transcripts.get_mut(id) else { return };
-        let Some((status, summary)) = transcript.messages.iter_mut().rev().find_map(|message| match &mut message.body {
-            MessageBody::Compaction { status, summary, .. } => Some((status, summary)),
-            _ => None,
-        }) else {
+        let Some((status, summary)) =
+            transcript.messages.iter_mut().rev().find_map(|message| match &mut message.body {
+                MessageBody::Compaction { status, summary, .. } => Some((status, summary)),
+                _ => None,
+            })
+        else {
             return;
         };
         let text = event.str("text").unwrap_or_default();
@@ -719,12 +758,7 @@ fn apply_part(transcript: &mut Transcript, kind: &str, message: &str, event: &Ev
             part.state = if kind == "tool.success" {
                 ToolState::Completed { input, content, metadata }
             } else {
-                ToolState::Error {
-                    input,
-                    error: decode(event.payload("error")).unwrap_or_default(),
-                    content,
-                    metadata,
-                }
+                ToolState::Error { input, error: decode(event.payload("error")).unwrap_or_default(), content, metadata }
             };
         }
         "step.streamed" => {

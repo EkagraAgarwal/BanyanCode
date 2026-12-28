@@ -1,0 +1,282 @@
+//! The store fed with event sequences shaped like the server's (`packages/schema/src/session-event.ts`).
+//!
+//! Ignored tests are store bugs: they assert what the server's projector
+//! (`core/src/session/message-updater.ts`) does, so a refetch would disagree with the live view.
+
+use std::sync::Arc;
+
+use banyan_client::store::{RunState, Transcript};
+use banyan_client::{Change, Event, MessageBody, Outcome, Part, Store, ToolState};
+use serde_json::{Value, json};
+
+struct Feed {
+    store: Store,
+    next: u32,
+}
+
+impl Feed {
+    /// A store with one opened, empty session `ses_1`.
+    fn new() -> Self {
+        let mut feed = Feed { store: Store::default(), next: 0 };
+        feed.create("ses_1", None);
+        feed.store.set_messages(&"ses_1".into(), Vec::new(), None);
+        feed
+    }
+
+    fn create(&mut self, id: &str, parent: Option<&str>) -> Vec<Change> {
+        let mut data = json!({
+            "sessionID": id, "projectID": "prj", "location": { "directory": "/repo" },
+            "slug": "slug", "version": "1",
+        });
+        if let Some(parent) = parent {
+            data["parentID"] = parent.into();
+        }
+        self.send("session.created", data)
+    }
+
+    fn send(&mut self, kind: &str, data: Value) -> Vec<Change> {
+        self.next += 1;
+        self.store.apply(&Event {
+            id: format!("evt_{}", self.next),
+            kind: kind.into(),
+            created: f64::from(self.next),
+            data: Arc::new(data),
+            location: None,
+        })
+    }
+
+    /// A `session.*` event of `ses_1`.
+    fn session(&mut self, kind: &str, mut data: Value) -> Vec<Change> {
+        data["sessionID"] = "ses_1".into();
+        self.send(&format!("session.{kind}"), data)
+    }
+
+    /// An event inside the assistant message `message`.
+    fn step(&mut self, kind: &str, message: &str, mut data: Value) -> Vec<Change> {
+        data["assistantMessageID"] = message.into();
+        self.session(kind, data)
+    }
+
+    fn start_step(&mut self, message: &str) -> Vec<Change> {
+        let model = json!({ "id": "m", "providerID": "p" });
+        self.step("step.started", message, json!({ "agent": "build", "model": model, "started": 1 }))
+    }
+
+    fn enqueue(&mut self, id: &str, text: &str, delivery: &str) -> Vec<Change> {
+        let item = json!({ "type": "user", "payload": { "text": text }, "delivery": delivery });
+        self.session("inbox.enqueued", json!({ "inboxID": id, "item": item }))
+    }
+
+    fn run(&self) -> RunState {
+        self.store.session("ses_1").unwrap().run
+    }
+
+    fn transcript(&self) -> &Transcript {
+        self.store.transcript("ses_1").unwrap()
+    }
+
+    fn content(&self, message: &str) -> &[Part] {
+        match &self.transcript().get(message).unwrap().body {
+            MessageBody::Assistant(assistant) => &assistant.content,
+            other => panic!("not an assistant message: {other:?}"),
+        }
+    }
+
+    fn ids(&self) -> Vec<&str> {
+        self.transcript().messages.iter().map(|message| &*message.id).collect()
+    }
+}
+
+#[test]
+fn a_whole_turn() {
+    let mut feed = Feed::new();
+    assert_eq!(feed.enqueue("msg_u", "do it", "steer"), [Change::Inbox("ses_1".into())]);
+    assert_eq!(feed.store.inbox["ses_1"][0].text(), "do it");
+    feed.session("execution.started", json!({}));
+    assert_eq!(feed.run(), RunState::Thinking);
+
+    assert_eq!(
+        feed.session("inbox.delivered", json!({ "inboxID": "msg_u" })),
+        [Change::Inbox("ses_1".into()), Change::Transcript("ses_1".into())]
+    );
+    assert!(feed.store.inbox["ses_1"].is_empty());
+    assert!(matches!(&feed.transcript().get("msg_u").unwrap().body, MessageBody::User { text, .. } if text == "do it"));
+
+    feed.start_step("msg_a");
+    feed.step("reasoning.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("reasoning.delta", "msg_a", json!({ "ordinal": 0, "delta": "hm" }));
+    feed.step("reasoning.ended", "msg_a", json!({ "ordinal": 0, "text": "hmm" }));
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    assert_eq!(feed.run(), RunState::Writing);
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "Hel" }));
+    let changes = feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "lo" }));
+    assert_eq!(changes, [Change::Message { session: "ses_1".into(), message: "msg_a".into() }]);
+    assert!(matches!(&feed.content("msg_a")[1], Part::Text { text } if text == "Hello"));
+
+    for (id, name) in [("call_1", "read"), ("call_2", "shell")] {
+        feed.step("tool.input.started", "msg_a", json!({ "id": id, "name": name }));
+        assert_eq!(feed.run(), RunState::Working);
+        feed.step("tool.input.delta", "msg_a", json!({ "id": id, "delta": "{\"a\"" }));
+        feed.step("tool.input.ended", "msg_a", json!({ "id": id, "text": "{\"a\":1}" }));
+        feed.step("tool.called", "msg_a", json!({ "id": id, "input": { "a": 1 }, "executed": false }));
+    }
+    let content = json!([{ "type": "text", "text": "done" }]);
+    feed.step("tool.success", "msg_a", json!({ "id": "call_1", "content": content, "executed": true }));
+    let error = json!({ "type": "tool.error", "message": "boom" });
+    feed.step("tool.failed", "msg_a", json!({ "id": "call_2", "error": error, "executed": true }));
+    assert_eq!(feed.run(), RunState::Thinking);
+    let Part::Tool(ok) = &feed.content("msg_a")[2] else { panic!("no tool") };
+    assert_eq!(ok.state.text(), "done");
+    assert_eq!(ok.state.input(), Some(&json!({ "a": 1 })));
+    let Part::Tool(failed) = &feed.content("msg_a")[3] else { panic!("no tool") };
+    assert!(matches!(&failed.state, ToolState::Error { error, .. } if error.message == "boom"));
+
+    let tokens = json!({ "input": 1, "output": 2, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
+    feed.step("step.ended", "msg_a", json!({ "finish": "stop", "cost": 0.5, "tokens": tokens, "files": ["a.rs"] }));
+    feed.session("execution.succeeded", json!({}));
+    assert_eq!(feed.run(), RunState::Idle);
+    assert_eq!(feed.store.session("ses_1").unwrap().info.outcome, Some(Outcome::Succeeded));
+    let MessageBody::Assistant(assistant) = &feed.transcript().get("msg_a").unwrap().body else {
+        panic!("no assistant")
+    };
+    assert_eq!(assistant.cost, Some(0.5));
+    assert_eq!(assistant.snapshot.as_ref().unwrap().files, ["a.rs"]);
+    let last = feed.transcript().messages.last().unwrap();
+    assert!(matches!(last.body, MessageBody::Idle { outcome: Some(Outcome::Succeeded), .. }));
+    assert_eq!(feed.ids(), ["msg_u", "msg_a", &*last.id]);
+}
+
+#[test]
+fn inbox_items_change_and_cancel() {
+    let mut feed = Feed::new();
+    feed.enqueue("msg_1", "one", "steer");
+    feed.session("inbox.delivery.changed", json!({ "inboxID": "msg_1", "delivery": "queue" }));
+    assert_eq!(feed.store.inbox["ses_1"][0].delivery, "queue");
+    feed.session("inbox.cancelled", json!({ "inboxID": "msg_1" }));
+    assert!(feed.store.inbox["ses_1"].is_empty());
+    assert!(feed.ids().is_empty());
+}
+
+#[test]
+fn revert_is_staged_cleared_and_committed() {
+    let mut feed = Feed::new();
+    for id in ["msg_1", "msg_2"] {
+        feed.enqueue(id, id, "steer");
+        feed.session("inbox.delivered", json!({ "inboxID": id }));
+    }
+    let staged = |feed: &Feed| feed.store.session("ses_1").unwrap().info.revert.clone();
+    feed.session("revert.staged", json!({ "revert": { "messageID": "msg_2", "files": [] } }));
+    assert_eq!(staged(&feed).unwrap().message, "msg_2");
+    feed.session("revert.cleared", json!({}));
+    assert!(staged(&feed).is_none());
+    assert_eq!(feed.ids(), ["msg_1", "msg_2"]);
+
+    feed.session("revert.staged", json!({ "revert": { "messageID": "msg_2" } }));
+    feed.session("revert.committed", json!({ "to": "msg_2" }));
+    assert!(staged(&feed).is_none());
+    assert_eq!(feed.ids(), ["msg_1"]);
+    assert!(feed.transcript().get("msg_2").is_none());
+}
+
+#[test]
+fn subagents_form_a_tree() {
+    let mut feed = Feed::new();
+    assert_eq!(feed.create("ses_2", Some("ses_1")), [Change::Sessions]);
+    feed.create("ses_3", Some("ses_2"));
+    let ids: Vec<_> = feed.store.children("ses_1").iter().map(|child| child.info.id.to_string()).collect();
+    assert_eq!(ids, ["ses_2"]);
+    assert_eq!(&*feed.store.root_of("ses_3").unwrap().info.id, "ses_1");
+    assert_eq!(feed.store.roots().len(), 1);
+
+    feed.send("session.execution.started", json!({ "sessionID": "ses_3" }));
+    assert!(feed.store.session("ses_3").unwrap().run.is_live());
+    assert_eq!(feed.run(), RunState::Idle);
+    let error = json!({ "type": "provider", "message": "no" });
+    feed.send("session.execution.failed", json!({ "sessionID": "ses_3", "error": error }));
+    assert_eq!(feed.store.session("ses_3").unwrap().run, RunState::Failed);
+    // A transcript nobody opened stays unloaded.
+    assert!(feed.store.transcript("ses_3").is_none());
+
+    feed.send("session.deleted", json!({ "sessionID": "ses_3" }));
+    assert!(feed.store.session("ses_3").is_none());
+}
+
+#[test]
+fn permissions_are_asked_and_replied() {
+    let mut feed = Feed::new();
+    let request = json!({ "id": "per_1", "sessionID": "ses_1", "action": "shell", "resources": ["ls"] });
+    assert_eq!(feed.send("permission.asked", request.clone()), [Change::Permissions]);
+    feed.send("permission.asked", request);
+    assert_eq!(feed.store.permissions.len(), 1);
+    feed.send("permission.replied", json!({ "sessionID": "ses_1", "requestID": "per_1", "reply": "once" }));
+    assert!(feed.store.permissions.is_empty());
+}
+
+#[test]
+fn a_retry_is_shown_until_the_step_fails() {
+    let mut feed = Feed::new();
+    feed.start_step("msg_a");
+    let error = json!({ "type": "provider", "message": "overloaded" });
+    feed.step("retry.scheduled", "msg_a", json!({ "attempt": 2, "at": 99, "error": error }));
+    assert_eq!(feed.run(), RunState::Retrying);
+    feed.step("step.failed", "msg_a", json!({ "error": error }));
+    let MessageBody::Assistant(assistant) = &feed.transcript().get("msg_a").unwrap().body else {
+        panic!("no assistant")
+    };
+    assert!(assistant.retry.is_none());
+    assert_eq!(assistant.error.as_ref().unwrap().message, "overloaded");
+}
+
+#[test]
+fn a_restarted_step_keeps_its_content() {
+    let mut feed = Feed::new();
+    feed.start_step("msg_a");
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("text.ended", "msg_a", json!({ "ordinal": 0, "text": "kept" }));
+    feed.start_step("msg_a");
+    assert_eq!(feed.content("msg_a").len(), 1);
+}
+
+#[test]
+fn a_shutdown_interruption_adds_no_message() {
+    let mut feed = Feed::new();
+    feed.session("execution.interrupted", json!({ "reason": "shutdown" }));
+    assert!(feed.ids().is_empty());
+}
+
+#[test]
+fn an_interrupted_retry_is_cleared() {
+    let mut feed = Feed::new();
+    feed.start_step("msg_a");
+    let error = json!({ "type": "provider", "message": "overloaded" });
+    feed.step("retry.scheduled", "msg_a", json!({ "attempt": 1, "at": 99, "error": error }));
+    feed.session("execution.interrupted", json!({ "reason": "user" }));
+    let MessageBody::Assistant(assistant) = &feed.transcript().get("msg_a").unwrap().body else {
+        panic!("no assistant")
+    };
+    assert!(assistant.retry.is_none());
+}
+
+#[test]
+fn compaction_takes_its_input_id() {
+    let mut feed = Feed::new();
+    feed.session("compaction.started", json!({ "reason": "manual", "inputID": "msg_c" }));
+    assert_eq!(feed.ids(), ["msg_c"]);
+}
+
+#[test]
+fn an_instructions_update_is_listed() {
+    let mut feed = Feed::new();
+    feed.session("instructions.updated", json!({ "delta": {}, "text": "new rules" }));
+    assert!(matches!(
+        feed.transcript().messages.first().map(|message| &message.body),
+        Some(MessageBody::System { .. })
+    ));
+}
+
+#[test]
+fn a_moved_session_changes_directory() {
+    let mut feed = Feed::new();
+    feed.session("moved", json!({ "location": { "directory": "/other" }, "projectID": "prj" }));
+    assert_eq!(feed.store.session("ses_1").unwrap().info.location.directory, "/other");
+}
