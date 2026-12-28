@@ -6,3 +6,4 @@
 pub mod case;
 pub mod receipts;
 pub mod sample;
+pub mod waste;
