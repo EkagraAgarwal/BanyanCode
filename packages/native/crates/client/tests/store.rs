@@ -413,3 +413,22 @@ fn a_folder_replaces_only_its_own_permissions() {
     let ids: Vec<_> = feed.store.permissions.iter().map(|ask| ask.id.as_str()).collect();
     assert_eq!(ids, ["per_2", "per_3"]);
 }
+
+#[test]
+fn older_pages_join_in_front_and_every_message_is_found() {
+    let page = |ids: std::ops::Range<u32>| -> Vec<banyan_client::Message> {
+        ids.map(|id| serde_json::from_value(json!({ "id": format!("msg_{id}"), "type": "user" })).unwrap()).collect()
+    };
+    let mut store = Store::default();
+    let id = "ses_1".into();
+    store.set_messages(&id, page(20..30), Some("second".into()));
+    // Pages overlap when a message arrived between the two requests.
+    store.prepend_messages(&id, page(10..22), Some("third".into()));
+    store.prepend_messages(&id, page(0..10), None);
+    let transcript = store.transcript("ses_1").unwrap();
+    assert_eq!(transcript.messages, page(0..30));
+    assert_eq!(transcript.older, None);
+    for (ix, message) in transcript.messages.iter().enumerate() {
+        assert_eq!(transcript.position(&message.id), Some(ix));
+    }
+}

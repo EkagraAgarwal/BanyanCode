@@ -279,10 +279,13 @@ impl Store {
     pub fn prepend_messages(&mut self, session: &Id, mut messages: Vec<Message>, older: Option<String>) -> Change {
         let transcript = self.transcripts.entry(session.clone()).or_default();
         messages.retain(|message| !transcript.index.contains_key(&message.id));
+        for ix in transcript.index.values_mut() {
+            *ix += messages.len();
+        }
+        transcript.index.extend(messages.iter().enumerate().map(|(ix, message)| (message.id.clone(), ix)));
         messages.append(&mut transcript.messages);
         transcript.messages = messages;
         transcript.older = older;
-        transcript.reindex();
         Change::Transcript(session.clone())
     }
 
