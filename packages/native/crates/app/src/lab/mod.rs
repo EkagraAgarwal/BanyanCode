@@ -15,6 +15,7 @@ mod board;
 mod playbooks;
 mod away;
 mod registry;
+mod scores;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;

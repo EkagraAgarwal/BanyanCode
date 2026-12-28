@@ -7,3 +7,4 @@ pub mod claims;
 pub mod board;
 pub mod playbooks;
 pub mod away;
+pub mod scores;

@@ -11,3 +11,4 @@ pub const FEATURES: &[Feature] = &[super::board::FEATURE];
 pub const FEATURES: &[Feature] = &[super::playbooks::FEATURE];
     super::away::FEATURE,
 ];
+pub const FEATURES: &[Feature] = &[super::scores::FEATURE];
