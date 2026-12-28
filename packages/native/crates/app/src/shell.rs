@@ -62,8 +62,45 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// What the window itself shows of the state, so an event that changes none of it draws no frame.
+#[derive(Clone, PartialEq)]
+struct Outline {
+    title: SharedString,
+    run: RunState,
+    working: usize,
+    cost: SharedString,
+    context: Option<SharedString>,
+    connection: Connection,
+    stage: Stage,
+}
+
+impl Outline {
+    fn of(state: &AppState) -> Self {
+        let session = state.active.as_ref().and_then(|id| state.store.session(id));
+        let family = state.family();
+        let sessions = || family.iter().filter_map(|id| state.store.session(id));
+        let cost: f64 = sessions().map(|session| session.info.cost).sum();
+        let used = state.shown().and_then(|id| state.store.context_used(id));
+        Self {
+            title: session
+                .and_then(|session| session.info.title.clone())
+                .unwrap_or_else(|| if session.is_some() { "Untitled session" } else { "New session" }.to_owned())
+                .into(),
+            run: session.map_or(RunState::Idle, |session| session.run),
+            working: sessions().filter(|session| session.run.is_live()).count(),
+            cost: if cost > 0.0 { format!("${cost:.2}") } else { String::new() }.into(),
+            context: used.map(|used| format!("{:.0}% of context", used * 100.0).into()),
+            connection: state.connection.clone(),
+            stage: state.stage,
+        }
+    }
+}
+
 pub struct Shell {
     state: Entity<AppState>,
+    outline: Outline,
+    /// The next look at the store for alerts is already on its way.
+    alerting: bool,
     focus: FocusHandle,
     sessions: Entity<sessions::Sessions>,
     grove: Entity<grove::Grove>,
@@ -80,11 +117,23 @@ pub struct Shell {
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe(&state, |shell, state, cx| {
+                let outline = Outline::of(state.read(cx));
+                if shell.outline != outline {
+                    shell.outline = outline;
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
                 Signal::Notice(text) => window.push_notification(Notification::warning(text.clone()), cx),
                 Signal::Store(Change::Sessions | Change::Session(_) | Change::Permissions | Change::Forms) => {
-                    shell.alert(window, cx);
+                    // One look tells everything that changed, however many sessions did.
+                    if !std::mem::replace(&mut shell.alerting, true) {
+                        cx.defer_in(window, |shell, window, cx| {
+                            shell.alerting = false;
+                            shell.alert(window, cx);
+                        });
+                    }
                 }
                 _ => {}
             }),
@@ -109,6 +158,8 @@ impl Shell {
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
+            outline: Outline::of(state.read(cx)),
+            alerting: false,
             state,
             alerts: Alerts::default(),
             _subscriptions: subscriptions,
@@ -138,19 +189,10 @@ impl Shell {
     }
 
     fn title_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = Settings::get(cx).clone();
-        let state = self.state.read(cx);
-        let session = state.active.as_ref().and_then(|id| state.store.session(id));
-        let title: SharedString = session
-            .and_then(|session| session.info.title.clone())
-            .unwrap_or_else(|| if session.is_some() { "Untitled session" } else { "New session" }.to_owned())
-            .into();
-        let family = state.family();
-        let sessions = || family.iter().filter_map(|id| state.store.session(id));
-        let working = sessions().filter(|session| session.run.is_live()).count();
-        let cost: f64 = sessions().map(|session| session.info.cost).sum();
-        let run = session.map_or(RunState::Idle, |session| session.run);
-        let (note, tone) = match &state.connection {
+        let settings = Settings::get(cx);
+        let (show_sessions, show_chat) = (settings.show_sessions, settings.show_chat);
+        let Outline { title, run, working, cost, context, connection, .. } = self.outline.clone();
+        let (note, tone) = match &connection {
             Connection::Live | Connection::Demo if working > 0 => (format!("{working} working"), p.lime),
             Connection::Live => ("Ready".to_owned(), p.moss),
             Connection::Demo => ("Demo".to_owned(), p.moss),
@@ -158,7 +200,6 @@ impl Shell {
             Connection::Lost(_) => ("Reconnecting".to_owned(), p.amber),
             Connection::Failed(_) => ("Not connected".to_owned(), p.coral),
         };
-        let context = state.shown().and_then(|id| state.store.context_used(id));
         TitleBar::new().h(px(44.)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
             h_flex()
                 .w_full()
@@ -169,17 +210,15 @@ impl Shell {
                         .ghost()
                         .small()
                         .icon(IconName::PanelLeft)
-                        .selected(settings.show_sessions)
+                        .selected(show_sessions)
                         .tooltip("Sessions")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
                 )
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
-                .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
-                .when_some(context, |bar, used| {
-                    bar.child(div().text_sm().text_color(p.muted).child(format!("{:.0}% of context", used * 100.0)))
-                })
+                .when(!cost.is_empty(), |bar| bar.child(div().text_sm().text_color(p.muted).child(cost)))
+                .when_some(context, |bar, used| bar.child(div().text_sm().text_color(p.muted).child(used)))
                 .child(
                     Button::new("open-palette")
                         .ghost()
@@ -201,7 +240,7 @@ impl Shell {
                         .ghost()
                         .small()
                         .icon(IconName::PanelRight)
-                        .selected(settings.show_chat)
+                        .selected(show_chat)
                         .tooltip("Chat")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat)),
                 ),
@@ -310,7 +349,9 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
-        let settings = Settings::get(cx).clone();
+        let settings = Settings::get(cx);
+        let (show_sessions, show_chat, chat_width) = (settings.show_sessions, settings.show_chat, settings.chat_width);
+        let (see_sidebars, see_chat) = (settings.window.see_sidebars, settings.window.see_chat);
         let stage = self.stage(p, cx).into_any_element();
         v_flex()
             .id("shell")
@@ -344,33 +385,61 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .when(settings.show_sessions, |row| {
+                    .when(show_sessions, |row| {
                         row.child(
                             div()
                                 .w(px(250.))
                                 .flex_none()
                                 .border_r_1()
                                 .border_color(p.line)
-                                .bg(if settings.window.see_sidebars { Palette::sheer(p.raised, cx) } else { p.raised })
+                                .bg(if see_sidebars { Palette::sheer(p.raised, cx) } else { p.raised })
                                 .child(panel(&self.sessions)),
                         )
                     })
                     // Without a zero minimum the split keeps its own width and runs off a small window.
-                    .child(div().flex_1().min_w_0().child(if settings.show_chat {
+                    .child(div().flex_1().min_w_0().child(if show_chat {
                         h_resizable("main")
                             .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
-                            .child(
-                                resizable_panel().size(px(settings.chat_width)).size_range(px(320.)..px(900.)).child(
-                                    div()
-                                        .size_full()
-                                        .when(!settings.window.see_chat, |chat| chat.bg(p.bg))
-                                        .child(panel(&self.chat)),
-                                ),
-                            )
+                            .child(resizable_panel().size(px(chat_width)).size_range(px(320.)..px(900.)).child(
+                                div().size_full().when(!see_chat, |chat| chat.bg(p.bg)).child(panel(&self.chat)),
+                            ))
                             .into_any_element()
                     } else {
                         stage
                     })),
             )
+    }
+}
+
+#[cfg(all(test, feature = "driver"))]
+mod tests {
+    use std::sync::Arc;
+
+    use banyan_client::Event;
+    use gpui_kit::TestAppContext;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::state::{Source, now};
+
+    #[gpui_kit::test]
+    fn words_of_an_answer_leave_the_outline_alone(cx: &mut TestAppContext) {
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(Source::Demo, cx)));
+        let id = state.read_with(cx, |state, _| state.active.clone()).unwrap();
+        let mut tell = |kind: &str, more: Value| {
+            let mut data = json!({ "sessionID": id, "assistantMessageID": "msg_t", "ordinal": 0 });
+            data.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let (id, kind) = ("evt_t".into(), kind.into());
+            let event = Event { id, kind, created: now(), data: Arc::new(data), location: None };
+            state.update(cx, |state, cx| state.apply(&event, cx));
+            state.read_with(cx, |state, _| Outline::of(state))
+        };
+        tell("session.step.started", json!({ "agent": "build" }));
+        let before = tell("session.text.started", json!({}));
+        assert_eq!((before.run, before.working), (RunState::Writing, before.working.max(1)));
+        assert!(before == tell("session.text.delta", json!({ "delta": "words" })));
+        let renamed = tell("session.renamed", json!({ "title": "Another name" }));
+        assert_eq!(renamed.title, "Another name");
+        assert!(before != renamed);
     }
 }
