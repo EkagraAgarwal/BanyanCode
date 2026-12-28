@@ -13,6 +13,7 @@ const PAGE: u32 = 80;
 const SESSIONS: u32 = 200;
 /// Subagents whose steps load with their lead, newest first.
 const SUBAGENTS: usize = 24;
+const SEARCH_EVERY: Duration = Duration::from_secs(3);
 
 pub enum Source {
     Demo,
@@ -88,6 +89,8 @@ pub struct AppState {
     pub found: HashSet<String>,
     read: HashSet<(&'static str, String)>,
     loading: HashSet<Id>,
+    /// Looks for a service that came back at another address.
+    _search: Option<Task<()>>,
     /// The connection to the service; dropping it disconnects.
     _link: Option<Task<()>>,
 }
@@ -115,6 +118,7 @@ impl AppState {
             found: HashSet::new(),
             read: HashSet::new(),
             loading: HashSet::new(),
+            _search: None,
             _link: None,
         };
         match source {
@@ -643,6 +647,7 @@ async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
             StreamItem::Event(event) => state.apply(&event, cx),
             StreamItem::Disconnected { reason } => {
                 state.connection = Connection::Lost(reason.into());
+                state._search = Some(cx.spawn(async move |this, cx| find_again(this, cx).await));
                 cx.emit(Signal::Connection);
                 cx.notify();
             }
@@ -650,5 +655,28 @@ async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
         if alive.is_err() {
             return;
         }
+    }
+}
+
+/// A restarted service may have a new address or password, which the old stream would never try.
+async fn find_again(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
+    loop {
+        cx.background_executor().timer(SEARCH_EVERY).await;
+        let known = this.read_with(cx, |state, _| {
+            let known = state.api.as_ref().map(|api| (api.endpoint().url.clone(), api.endpoint().password.clone()));
+            known.filter(|_| matches!(state.connection, Connection::Lost(_)))
+        });
+        let Ok(Some(known)) = known else { return };
+        let Ok(Some(found)) = discovery::discover().await else { continue };
+        if (found.url, found.password) == known {
+            continue;
+        }
+        this.update(cx, |state, cx| {
+            if matches!(state.connection, Connection::Lost(_)) {
+                state.connect(cx);
+            }
+        })
+        .ok();
+        return;
     }
 }
