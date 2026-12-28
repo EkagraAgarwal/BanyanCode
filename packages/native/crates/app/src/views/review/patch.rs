@@ -167,6 +167,18 @@ pub fn parse(file: &str, status: &str, patch: &str) -> FilePatch {
     for (old_start, new_start, lines) in &blocks {
         write_block(&mut text, *old_start, *new_start, lines);
     }
+    if blocks.is_empty() {
+        text = format!("diff --git a/{path} b/{path}\n");
+        let known = ["old mode ", "new mode ", "new file mode ", "deleted file mode ", "index ", "Binary files "];
+        let before = text.len();
+        for line in patch.lines().filter(|line| known.iter().any(|start| line.starts_with(start))) {
+            text.push_str(line);
+            text.push('\n');
+        }
+        if text.len() == before {
+            text.push_str("Not shown here: the change is too large, or the file is not text.\n");
+        }
+    }
     let mut hunks: Vec<Hunk> = blocks.iter().flat_map(|(_, _, lines)| split(&path, lines)).collect();
     let mut twins: HashMap<u64, u32> = HashMap::new();
     for hunk in &mut hunks {
@@ -329,5 +341,24 @@ mod tests {
     fn identity_ignores_line_numbers() {
         let moved = TWO.replace("@@ -1,14 +1,14 @@", "@@ -5,14 +5,14 @@");
         assert_eq!(parse("a.txt", "modified", TWO).hunks[0].id, parse("a.txt", "modified", &moved).hunks[0].id);
+    }
+
+    #[test]
+    fn says_why_a_file_has_no_lines() {
+        let binary = |to| {
+            let patch =
+                format!("diff --git a/a.png b/a.png\nindex 1..{to} 100644\nBinary files a/a.png and b/a.png differ\n");
+            parse("a.png", "modified", &patch).text
+        };
+        assert!(binary(2).contains("Binary files"));
+        assert_ne!(binary(2), binary(3), "a file that changed again is not seen yet");
+        let mode = parse("a.sh", "modified", "diff --git a/a.sh b/a.sh\nold mode 100644\nnew mode 100755\n");
+        assert!(mode.text.contains("new mode 100755"));
+        let capped = parse("a", "modified", "Index: a\n===\n--- a\n+++ a\n");
+        assert!(capped.text.contains("too large"));
+        for text in [binary(2), mode.text, capped.text] {
+            let shown = gpui_kit::component::diff::DiffFile::parse(&text).unwrap();
+            assert!(shown.len() == 1 && shown[0].has_changes() && !shown[0].extended_headers().is_empty(), "{text}");
+        }
     }
 }

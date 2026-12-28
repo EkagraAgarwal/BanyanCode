@@ -795,8 +795,16 @@ impl Review {
 
 /// Parses on the background executor: the patches, and the viewer's own form of them.
 fn prepare(diffs: Vec<FileDiff>) -> (Vec<FilePatch>, Vec<DiffFile>) {
-    let mut files: Vec<FilePatch> =
-        diffs.iter().map(|diff| patch::parse(&diff.file, &diff.status, &diff.patch)).collect();
+    let mut files: Vec<FilePatch> = diffs
+        .iter()
+        .map(|diff| {
+            let mut file = patch::parse(&diff.file, &diff.status, &diff.patch);
+            if file.hunks.is_empty() {
+                (file.additions, file.deletions) = (diff.additions, diff.deletions);
+            }
+            file
+        })
+        .collect();
     // Same order as the tree, so n and p walk the list top to bottom.
     files.sort_by(|a, b| files::order(&a.path, &b.path));
     let shown = files
