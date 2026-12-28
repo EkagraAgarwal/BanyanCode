@@ -79,14 +79,16 @@ impl Chat {
     }
 }
 
-/// The row that shows a message, or the tool call inside it.
+/// The row that shows a message, or one part of it: a tool call by its id, anything else by its number.
 pub(super) fn row_of(rows: &[Row], message: &str, call: Option<&str>) -> Option<usize> {
     let has = |item: &Item| match item {
         Item::Tool(found) => &*found.message == message && call.is_none_or(|call| call == found.id),
         Item::Agent(found) => &*found.call.message == message && call.is_none_or(|call| call == found.call.id),
         _ => false,
     };
+    let named = |row: &Row| row.key.strip_prefix(message).and_then(|rest| rest.strip_prefix(':')) == call;
     let exact = rows.iter().position(|row| match &row.kind {
+        _ if call.is_some() && named(row) => true,
         Kind::One(item) => has(item),
         Kind::Group(items) => items.iter().any(|item| has(item)),
         Kind::End { .. } => false,

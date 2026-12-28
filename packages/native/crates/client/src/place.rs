@@ -13,7 +13,7 @@ pub struct Place {
     pub session: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<Id>,
-    /// A tool call inside the message.
+    /// A tool call inside the message, or the number of another part of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
     /// A path inside the project folder.
