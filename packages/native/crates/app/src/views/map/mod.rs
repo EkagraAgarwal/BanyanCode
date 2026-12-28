@@ -61,6 +61,8 @@ pub struct CodeMap {
     symbols: Vec<u32>,
     /// How many files use the most used one.
     most_used: u32,
+    /// Height of the highest block, in world units.
+    tallest: f32,
     task: Option<Task<()>>,
     /// The folder the map was loaded for.
     directory: String,
@@ -212,6 +214,7 @@ impl CodeMap {
             graph: None,
             symbols: Vec::new(),
             most_used: 0,
+            tallest: 0.0,
             task: None,
             directory: String::new(),
             outdated: false,
@@ -269,6 +272,11 @@ impl CodeMap {
             .await;
         this.update(cx, |this, cx| {
             this.most_used = graph.nodes.iter().map(|node| node.degree_in).max().unwrap_or(0);
+            let heights = graph.nodes.iter().map(|node| {
+                // One more for the roof of a changed file.
+                node.radius * SIDE * (floors(node.degree_in, this.most_used) + 1) as f32
+            });
+            this.tallest = heights.fold(0.0, f32::max);
             let kept = this.graph.as_ref().zip(this.selected).map(|(old, ix)| old.nodes[ix as usize].path.clone());
             let kept = kept.and_then(|path| graph.index_of(&path));
             this.fitted &= this.graph.is_some();
@@ -409,7 +417,11 @@ impl CodeMap {
             let (at, r) = (cluster.center, cluster.radius);
             [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| v3(at.x + x, 0.0, at.y + y))
         });
-        self.camera.fit(corners, 36.0);
+        let roofs = graph.nodes.iter().map(|node| {
+            let height = node.radius * SIDE * floors(node.degree_in, self.most_used) as f32;
+            v3(node.at.x, height, node.at.y)
+        });
+        self.camera.fit(corners.chain(roofs), 36.0);
     }
 
     /// Asks the graph what to draw, only when the camera moved.
@@ -422,7 +434,10 @@ impl CodeMap {
             return;
         }
         let size = view.viewport;
-        let corners = [v2(0.0, 0.0), v2(size.x, 0.0), v2(0.0, size.y), size];
+        // A tall block still shows when its foot is just below the view.
+        let up = view.project(v3(0.0, 0.0, 0.0)).y - view.project(v3(0.0, self.tallest, 0.0)).y;
+        let bottom = size.y + up;
+        let corners = [v2(0.0, 0.0), v2(size.x, 0.0), v2(0.0, bottom), v2(size.x, bottom)];
         let corners = corners.map(|corner| view.ground(corner));
         let low = corners.iter().fold(v2(f32::MAX, f32::MAX), |low, at| v2(low.x.min(at.x), low.y.min(at.z)));
         let high = corners.iter().fold(v2(f32::MIN, f32::MIN), |high, at| v2(high.x.max(at.x), high.y.max(at.z)));
@@ -549,11 +564,14 @@ impl CodeMap {
     fn name(&mut self, mut labels: Vec<Label>, city: &City, graph: &Graph, hit: Option<u32>) {
         let size = self.camera.viewport;
         let mut taken: Vec<(V2, f32)> = labels.iter().map(|label| (label.at, width(&label.text))).collect();
+        // The buttons in the corners have no ground of their own.
+        taken.extend([(v2(100.0, 22.0), 200.0), (v2(size.x - 36.0, size.y - 22.0), 72.0)]);
         let mut place = |at: V2, text: &str, kind: LabelKind| {
             let wide = width(text);
             let clear =
                 |(other, w): &(V2, f32)| (other.x - at.x).abs() > (w + wide) * 0.5 || (other.y - at.y).abs() > 17.0;
-            let inside = at.x > 20.0 && at.x < size.x - 20.0 && at.y > 10.0 && at.y < size.y - 14.0;
+            let side = wide * 0.5;
+            let inside = at.x > side && at.x < size.x - side && at.y > 10.0 && at.y < size.y - 14.0;
             if inside && taken.iter().all(clear) {
                 taken.push((at, wide));
                 labels.push(Label { at, text: text.to_owned().into(), kind });
