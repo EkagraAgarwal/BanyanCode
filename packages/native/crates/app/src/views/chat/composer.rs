@@ -177,7 +177,7 @@ impl Composer {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
-        if text.is_empty() && self.attached.is_empty() {
+        if text.is_empty() && self.attached.is_empty() || self.shown.is_none() && self.starting() {
             return;
         }
         let running = self.running(cx).is_some();
@@ -206,17 +206,28 @@ impl Composer {
         cx.notify();
     }
 
+    fn starting(&self) -> bool {
+        self.sent.iter().any(|sent| sent.session.is_none())
+    }
+
     fn switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.state.read(cx).shown().cloned();
         if next == self.shown {
             return;
         }
         let last = std::mem::replace(&mut self.shown, next.clone());
-        if last.is_none() && self.sent.iter().any(|sent| sent.session.is_none()) {
+        let store = &self.state.read(cx).store;
+        let created = next
+            .as_ref()
+            .and_then(|id| store.transcript(id))
+            .is_some_and(|known| known.loaded && known.messages.is_empty());
+        if created && self.starting() {
             for sent in self.sent.iter_mut().filter(|sent| sent.session.is_none()) {
                 sent.session = next.clone();
             }
-            return;
+            if last.is_none() {
+                return;
+            }
         }
         let left =
             Draft { text: self.input.read(cx).value().to_string(), attached: std::mem::take(&mut self.attached) };
