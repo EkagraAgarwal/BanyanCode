@@ -25,6 +25,7 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 const DEFAULT_LIMIT: u32 = 50;
 const GRAPH_PAGE: usize = 5000;
+const BUILD_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub struct Api(Arc<Inner>);
@@ -713,8 +714,33 @@ impl Api {
     }
 
     pub fn graph_build(&self, dir: &str) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
-        let request = self.rpc_request(Some(dir), "banyancode.codegraph", "build", json!({}));
-        unit(request.timeout(LONG_TIMEOUT))
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Build {
+            status: String,
+            error: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Status {
+            build: Build,
+        }
+        let api = self.clone();
+        let dir = dir.to_owned();
+        async move {
+            let started = api.rpc_request(Some(&dir), "banyancode.codegraph", "build", json!({}));
+            let mut build: Build = output(started).await?;
+            while build.status == "running" {
+                runtime::spawn(async { tokio::time::sleep(BUILD_POLL).await }).await;
+                let status = api.rpc_request(Some(&dir), "banyancode.codegraph", "status", json!({}));
+                build = output::<Status>(status).await?.build;
+            }
+            let fallback = match build.status.as_str() {
+                "failed" => "The code map could not be built.",
+                "cancelled" => "Building the code map was cancelled.",
+                _ => return Ok(()),
+            };
+            Err(ApiError::new("Build", build.error.unwrap_or_else(|| fallback.into())))
+        }
     }
 
     pub fn graph_files(

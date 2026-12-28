@@ -1,5 +1,3 @@
-//! The client against a small HTTP and WebSocket server that answers like `packages/server`.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +10,6 @@ use tokio::net::{TcpListener, TcpStream};
 
 enum Reply {
     Json(u16, Value),
-    /// Accepts the request and never answers it.
     Hang,
 }
 
@@ -24,7 +21,6 @@ struct Request {
 
 struct Service {
     api: Api,
-    /// Every text frame a terminal sent, joined.
     typed: Arc<Mutex<String>>,
 }
 
@@ -156,4 +152,33 @@ fn a_dragged_edge_ends_at_the_last_size() {
     soon("the last size", || sizes.lock().unwrap().last() == Some(&140));
     let sizes = sizes.lock().unwrap();
     assert!(sizes.is_sorted(), "{sizes:?}");
+}
+
+fn graph(end: Value) -> (Service, Arc<Mutex<usize>>) {
+    let asked = Arc::new(Mutex::new(0));
+    let count = asked.clone();
+    let service = Service::start(move |request| {
+        let running = json!({ "status": "running", "done": 0, "total": 0 });
+        if request.path.ends_with("/build") {
+            return Reply::Json(200, json!({ "output": running }));
+        }
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        Reply::Json(200, json!({ "output": { "build": if *count < 3 { running } else { end.clone() } } }))
+    });
+    (service, asked)
+}
+
+#[test]
+fn a_map_build_is_done_when_the_service_has_finished_it() {
+    let (service, asked) = graph(json!({ "status": "completed", "done": 9, "total": 9 }));
+    wait(service.api.graph_build("/repo")).unwrap();
+    assert_eq!(*asked.lock().unwrap(), 3);
+}
+
+#[test]
+fn a_failed_map_build_says_why() {
+    let (service, _) = graph(json!({ "status": "failed", "done": 1, "total": 9, "error": "disk is full" }));
+    let error = wait(service.api.graph_build("/repo")).unwrap_err();
+    assert_eq!(error.to_string(), "disk is full");
 }
