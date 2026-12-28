@@ -211,7 +211,8 @@ impl Global for Active {}
 /// `#rrggbb` as typed by a user, or nothing when it is not a colour.
 pub fn parse_hex(text: &str) -> Option<Hsla> {
     let digits = text.trim().trim_start_matches('#');
-    (digits.len() == 6).then(|| u32::from_str_radix(digits, 16).ok()).flatten().map(|hex| rgb(hex).into())
+    let hex = digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+    hex.then(|| u32::from_str_radix(digits, 16).ok()).flatten().map(|hex| rgb(hex).into())
 }
 
 pub fn to_hex(color: Hsla) -> String {

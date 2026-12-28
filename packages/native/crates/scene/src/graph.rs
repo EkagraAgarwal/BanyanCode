@@ -100,6 +100,10 @@ fn normalize(path: &str) -> String {
     out
 }
 
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
+}
+
 fn parent_of(path: &str) -> String {
     match path.rfind('/') {
         Some(0) | None => String::new(),
@@ -1345,6 +1349,7 @@ impl Graph {
     }
 
     fn lookup_suffixes(text: &str, map: &HashMap<String, u32>) -> Option<u32> {
+        let whole_name_only = !is_absolute(text) && text.contains('/');
         let mut starts = vec![0usize];
         for (slash, _) in text.match_indices('/') {
             starts.push(slash);
@@ -1355,6 +1360,7 @@ impl Graph {
         for start in starts {
             let suffix = &text[start..];
             if !suffix.is_empty()
+                && !(whole_name_only && !suffix.trim_start_matches('/').contains('/'))
                 && let Some(found) = map.get(suffix)
             {
                 return Some(*found);
@@ -1366,6 +1372,7 @@ impl Graph {
     /// Accepts either separator and absolute paths ending with a known path.
     pub fn index_of(&self, path: &str) -> Option<u32> {
         let norm = normalize(path);
+        let norm = norm.trim_start_matches("./").to_owned();
         if norm.is_empty() {
             return None;
         }

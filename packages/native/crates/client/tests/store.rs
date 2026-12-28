@@ -323,3 +323,93 @@ fn an_interrupted_step_finishes_as_an_error_as_on_the_server() {
     };
     assert_eq!(assistant.finish.as_deref(), Some("error"));
 }
+
+#[test]
+fn a_run_that_ends_after_the_user_looked_stays_unread() {
+    let mut feed = Feed::new();
+    feed.session("execution.succeeded", json!({}));
+    let first = feed.store.session("ses_1").unwrap().info.time.idle.unwrap();
+    feed.session("execution.started", json!({}));
+    feed.session("execution.succeeded", json!({}));
+    feed.session("viewed", json!({ "idle": first }));
+    let time = feed.store.session("ses_1").unwrap().info.time;
+    assert_eq!(time.viewed, Some(first));
+    assert!(time.idle > time.viewed);
+    feed.session("viewed", json!({ "idle": first - 1.0 }));
+    assert_eq!(feed.store.session("ses_1").unwrap().info.time.viewed, Some(first), "an old view never goes back");
+}
+
+#[test]
+fn a_prompt_moves_its_session_to_the_top_and_a_finished_run_does_not() {
+    let mut feed = Feed::new();
+    feed.create("ses_2", None);
+    let first = |feed: &Feed| feed.store.roots()[0].info.id.to_string();
+    assert_eq!(first(&feed), "ses_2");
+    feed.session("execution.succeeded", json!({}));
+    assert_eq!(first(&feed), "ses_2");
+    feed.enqueue("msg_1", "go", "steer");
+    assert_eq!(first(&feed), "ses_1");
+}
+
+#[test]
+fn a_shutdown_leaves_the_last_outcome_and_idle_time() {
+    let mut feed = Feed::new();
+    feed.session("execution.succeeded", json!({}));
+    let before = feed.store.session("ses_1").unwrap().info.clone();
+    feed.session("execution.interrupted", json!({ "reason": "shutdown" }));
+    let after = &feed.store.session("ses_1").unwrap().info;
+    assert_eq!((after.outcome, after.time.idle), (before.outcome, before.time.idle));
+}
+
+#[test]
+fn a_run_that_failed_while_away_shows_as_failed() {
+    let mut feed = Feed::new();
+    feed.session("execution.started", json!({}));
+    let mut info = feed.store.session("ses_1").unwrap().info.clone();
+    info.outcome = Some(Outcome::Failed);
+    feed.store.set_sessions(vec![info]);
+    feed.store.set_active(&[]);
+    assert_eq!(feed.run(), RunState::Failed);
+}
+
+#[test]
+fn a_failed_compaction_leaves_an_earlier_one_alone() {
+    let mut feed = Feed::new();
+    feed.session("compaction.started", json!({ "reason": "manual", "inputID": "msg_c" }));
+    feed.session("compaction.ended", json!({ "reason": "manual", "text": "summary" }));
+    let error = json!({ "type": "aborted", "message": "Compaction cancelled" });
+    feed.session("compaction.failed", json!({ "reason": "manual", "error": error }));
+    let states: Vec<(&str, &str)> = feed
+        .transcript()
+        .messages
+        .iter()
+        .filter_map(|message| match &message.body {
+            MessageBody::Compaction { status, summary, .. } => Some((status.as_str(), summary.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, [("completed", "summary"), ("failed", "")]);
+}
+
+#[test]
+fn only_the_named_transcripts_survive_a_reconnect() {
+    let mut feed = Feed::new();
+    feed.create("ses_2", None);
+    feed.store.set_messages(&"ses_2".into(), Vec::new(), None);
+    feed.store.keep_transcripts(&["ses_1".into()]);
+    assert!(feed.store.transcript("ses_1").is_some());
+    assert!(feed.store.transcript("ses_2").is_none());
+}
+
+#[test]
+fn a_folder_replaces_only_its_own_permissions() {
+    let mut feed = Feed::new();
+    feed.send("session.created", json!({ "sessionID": "ses_2", "projectID": "p", "location": { "directory": "/b" } }));
+    let ask = |id: &str, session: &str| json!({ "id": id, "sessionID": session, "action": "shell" });
+    feed.send("permission.asked", ask("per_1", "ses_1"));
+    feed.send("permission.asked", ask("per_2", "ses_2"));
+    let listed = serde_json::from_value(ask("per_3", "ses_1")).unwrap();
+    feed.store.set_permissions("/repo", vec![listed]);
+    let ids: Vec<_> = feed.store.permissions.iter().map(|ask| ask.id.as_str()).collect();
+    assert_eq!(ids, ["per_2", "per_3"]);
+}

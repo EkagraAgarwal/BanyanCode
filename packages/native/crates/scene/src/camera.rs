@@ -41,7 +41,7 @@ impl Camera {
 
     /// Larger is farther. Sort descending to draw back to front.
     pub fn depth(&self, point: V3) -> f32 {
-        self.view(point).z
+        -self.view(point).z
     }
 
     /// The point of the ground, where y is 0, under a screen position. The camera must look down at it.
@@ -102,7 +102,11 @@ impl Camera {
     /// Advances every follower. Returns true while anything still moves.
     pub fn step(&mut self, dt: f32) -> bool {
         let followers = self.focus.iter_mut().chain([&mut self.yaw, &mut self.pitch, &mut self.zoom]);
-        followers.fold(false, |moving, follow| follow.step(dt, 9.0) || moving)
+        let mut moving = false;
+        for follow in followers {
+            moving |= follow.step(dt, 9.0);
+        }
+        moving
     }
 
     fn shift(&mut self, by: V3) {
@@ -135,6 +139,17 @@ mod tests {
         let point = camera.ground(v2(520.0, 130.0));
         assert!(point.y.abs() < 0.001, "{point:?}");
         assert!(camera.project(point).distance(v2(520.0, 130.0)) < 0.05);
+    }
+
+    #[test]
+    fn what_is_lower_on_screen_or_higher_up_is_nearer() {
+        for step in 0..12 {
+            let mut camera = camera();
+            camera.yaw.snap(step as f32 * 0.55);
+            let (back, front) = (camera.ground(v2(400.0, 100.0)), camera.ground(v2(400.0, 500.0)));
+            assert!(camera.depth(front) < camera.depth(back), "turned {step}");
+            assert!(camera.depth(front + v3(0.0, 1.0, 0.0)) < camera.depth(front), "turned {step}");
+        }
     }
 
     #[test]

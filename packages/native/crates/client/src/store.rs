@@ -222,11 +222,7 @@ impl Store {
         match self.sessions.get_mut(&id) {
             Some(session) => session.info = info,
             None => {
-                let run = match info.outcome {
-                    Some(Outcome::Failed) => RunState::Failed,
-                    Some(Outcome::Interrupted) => RunState::Interrupted,
-                    _ => RunState::Idle,
-                };
+                let run = resting(info.outcome);
                 self.sessions.insert(id.clone(), Session { last_activity: info.time.updated, info, run });
                 return Change::Sessions;
             }
@@ -242,9 +238,27 @@ impl Store {
                 session.run = RunState::Thinking;
             }
             if !running && session.run.is_live() {
-                session.run = RunState::Idle;
+                session.run = resting(session.info.outcome);
             }
         }
+    }
+
+    pub fn set_permissions(&mut self, dir: &str, listed: Vec<PermissionRequest>) {
+        let mut known = std::mem::take(&mut self.permissions);
+        known.retain(|ask| self.elsewhere(&ask.session, dir) && listed.iter().all(|other| other.id != ask.id));
+        known.extend(listed);
+        self.permissions = known;
+    }
+
+    pub fn set_forms(&mut self, dir: &str, listed: Vec<FormInfo>) {
+        let mut known = std::mem::take(&mut self.forms);
+        known.retain(|form| self.elsewhere(&form.session, dir) && listed.iter().all(|other| other.id != form.id));
+        known.extend(listed);
+        self.forms = known;
+    }
+
+    fn elsewhere(&self, session: &str, dir: &str) -> bool {
+        self.sessions.get(session).is_some_and(|session| session.info.location.directory != dir)
     }
 
     /// Replaces a transcript with the server's copy. `messages` is oldest first.
@@ -255,6 +269,10 @@ impl Store {
         transcript.loaded = true;
         transcript.reindex();
         Change::Transcript(session.clone())
+    }
+
+    pub fn keep_transcripts(&mut self, keep: &[Id]) {
+        self.transcripts.retain(|id, _| keep.contains(id));
     }
 
     /// Adds an older page in front. `messages` is oldest first.
@@ -281,6 +299,9 @@ impl Store {
         };
         if let Some(session) = self.sessions.get_mut(&id) {
             session.last_activity = event.created;
+            if touches(kind) {
+                session.info.time.updated = event.created;
+            }
         }
         self.apply_session(kind, id, event)
     }
@@ -377,7 +398,10 @@ impl Store {
                 vec![session()]
             }
             "viewed" => {
-                self.update(&id, |known| known.info.time.viewed = Some(event.created));
+                let seen = event.f64("idle").unwrap_or(event.created);
+                self.update(&id, |known| {
+                    known.info.time.viewed = Some(known.info.time.viewed.map_or(seen, |viewed| viewed.max(seen)));
+                });
                 vec![session()]
             }
             "metadata.updated" => {
@@ -464,17 +488,19 @@ impl Store {
                     "execution.failed" => (RunState::Failed, Outcome::Failed),
                     _ => (RunState::Interrupted, Outcome::Interrupted),
                 };
+                // The next start resumes a session that a shutdown cut off, so the server records no end.
+                let shutdown = event.str("reason") == Some("shutdown");
                 self.update(&id, |known| {
                     known.run = run;
-                    known.info.outcome = Some(outcome);
-                    known.info.time.idle = Some(event.created);
-                    known.info.time.updated = event.created;
+                    if !shutdown {
+                        known.info.outcome = Some(outcome);
+                        known.info.time.idle = Some(event.created);
+                    }
                 });
                 if let Some(assistant) = self.transcripts.get_mut(&id).and_then(Transcript::last_assistant) {
                     assistant.retry = None;
                 }
-                // The next start resumes a session that a shutdown cut off, so the server records no end.
-                if event.str("reason") == Some("shutdown") {
+                if shutdown {
                     return vec![session(), transcript()];
                 }
                 self.append(
@@ -668,15 +694,22 @@ impl Store {
             return;
         }
         let Some(transcript) = self.transcripts.get_mut(id) else { return };
-        let Some((status, summary)) =
-            transcript.messages.iter_mut().rev().find_map(|message| match &mut message.body {
-                MessageBody::Compaction { status, summary, .. } => Some((status, summary)),
-                _ => None,
-            })
-        else {
+        let text = event.str("text").unwrap_or_default();
+        let running = transcript.messages.iter_mut().rev().find_map(|message| match &mut message.body {
+            MessageBody::Compaction { status, summary, .. } if status == "running" => Some((status, summary)),
+            _ => None,
+        });
+        let Some((status, summary)) = running else {
+            if kind != "compaction.delta" {
+                let body = MessageBody::Compaction {
+                    status: if kind == "compaction.ended" { "completed" } else { "failed" }.into(),
+                    reason: event.str("reason").unwrap_or_default().to_owned(),
+                    summary: text.to_owned(),
+                };
+                self.append(id, event, body);
+            }
             return;
         };
-        let text = event.str("text").unwrap_or_default();
         match kind {
             "compaction.delta" => summary.push_str(text),
             "compaction.ended" => {
@@ -711,6 +744,31 @@ impl Store {
         let items = self.inbox.get_mut(id)?;
         let ix = items.iter().position(|item| *item.id == *inbox)?;
         Some(items.remove(ix))
+    }
+}
+
+fn touches(kind: &str) -> bool {
+    matches!(
+        kind,
+        "archived"
+            | "unarchived"
+            | "renamed"
+            | "metadata.updated"
+            | "agent.selected"
+            | "model.selected"
+            | "inbox.enqueued"
+            | "moved"
+            | "revert.staged"
+            | "revert.cleared"
+            | "revert.committed"
+    )
+}
+
+fn resting(outcome: Option<Outcome>) -> RunState {
+    match outcome {
+        Some(Outcome::Failed) => RunState::Failed,
+        Some(Outcome::Interrupted) => RunState::Interrupted,
+        _ => RunState::Idle,
     }
 }
 

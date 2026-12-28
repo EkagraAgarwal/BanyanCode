@@ -242,6 +242,18 @@ fn queries_on_a_hand_made_graph() {
 }
 
 #[test]
+fn a_new_file_is_not_mistaken_for_one_with_the_same_name() {
+    let files = vec![file("index.ts", 1), file("src/app/main.ts", 1), file("src/util/helpers.ts", 1)];
+    let graph = Graph::layout(files, Vec::new(), 2);
+    assert_eq!(graph.index_of("packages/new/index.ts"), None);
+    assert_eq!(graph.index_of("index.ts"), Some(0));
+    assert_eq!(graph.index_of("./index.ts"), Some(0));
+    assert_eq!(graph.index_of("/home/me/project/index.ts"), Some(0));
+    assert_eq!(graph.index_of("./src/app/main.ts"), Some(1));
+    assert_eq!(graph.index_of("project/src/util/helpers.ts"), Some(2));
+}
+
+#[test]
 fn empty_single_and_degenerate_inputs_do_not_panic() {
     let empty = Graph::layout(Vec::new(), Vec::new(), 2);
     assert!(empty.nodes.is_empty() && empty.clusters.is_empty() && empty.edges.is_empty());
