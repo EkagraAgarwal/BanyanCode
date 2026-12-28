@@ -280,3 +280,46 @@ fn a_moved_session_changes_directory() {
     feed.session("moved", json!({ "location": { "directory": "/other" }, "projectID": "prj" }));
     assert_eq!(feed.store.session("ses_1").unwrap().info.location.directory, "/other");
 }
+
+#[test]
+fn a_step_is_dated_by_its_request_as_the_server_dates_it() {
+    let mut feed = Feed::new();
+    feed.session(
+        "step.started",
+        json!({ "assistantMessageID": "msg_1", "agent": "build", "model": { "id": "m", "providerID": "p" }, "started": 7 }),
+    );
+    assert_eq!(feed.transcript().get("msg_1").unwrap().time.created, 7.0);
+}
+
+#[test]
+fn a_fork_takes_its_project_and_model_from_its_source() {
+    let mut feed = Feed::new();
+    feed.session("model.selected", json!({ "model": { "id": "m", "providerID": "p" } }));
+    feed.send(
+        "session.forked",
+        json!({ "sessionID": "ses_2", "parentID": "ses_1", "boundary": { "type": "through", "messageID": "msg_1" } }),
+    );
+    let fork = &feed.store.session("ses_2").unwrap().info;
+    assert_eq!(fork.parent, None);
+    assert_eq!((fork.project.as_str(), fork.location.directory.as_str()), ("prj", "/repo"));
+    assert_eq!(fork.model.as_ref().unwrap().id, "m");
+}
+
+#[test]
+fn the_default_variant_is_no_variant() {
+    let model: banyan_client::ModelRef =
+        serde_json::from_value(json!({ "id": "m", "providerID": "p", "variant": "default" })).unwrap();
+    assert_eq!(model.variant, None);
+}
+
+#[test]
+fn an_interrupted_step_finishes_as_an_error_as_on_the_server() {
+    let mut feed = Feed::new();
+    feed.start_step("msg_1");
+    let error = json!({ "type": "aborted", "message": "Step interrupted" });
+    feed.step("step.failed", "msg_1", json!({ "error": error }));
+    let Some(MessageBody::Assistant(assistant)) = feed.transcript().get("msg_1").map(|message| &message.body) else {
+        panic!("no assistant message");
+    };
+    assert_eq!(assistant.finish.as_deref(), Some("error"));
+}

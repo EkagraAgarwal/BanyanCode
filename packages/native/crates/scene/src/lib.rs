@@ -11,5 +11,5 @@ pub mod math;
 pub mod timeline;
 pub mod tree;
 
-pub use camera::{Camera, Projected};
+pub use camera::Camera;
 pub use math::{V2, V3, v2, v3};

@@ -1,5 +1,6 @@
 //! Turns scene geometry into flat-coloured shapes on a canvas.
 
+use banyan_scene::math::V2;
 use banyan_scene::tree::{Facet, Role, Tone};
 use gpui_kit::{FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Rgba, Window, point, px};
 
@@ -34,6 +35,20 @@ impl Palette {
     }
 }
 
+/// `share` of the second colour in the first.
+pub fn mix(a: Hsla, b: Hsla, share: f32) -> Hsla {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    let blend = |a: f32, b: f32| a + (b - a) * share;
+    Rgba { r: blend(a.r, b.r), g: blend(a.g, b.g), b: blend(a.b, b.b), a: 1.0 }.into()
+}
+
+/// A colour in more or less light; 1 leaves it as it is.
+pub fn lit(color: Hsla, light: f32) -> Hsla {
+    let color = color.to_rgb();
+    let part = |own: f32| (own * light).min(1.0);
+    Rgba { r: part(color.r), g: part(color.g), b: part(color.b), a: color.a }.into()
+}
+
 /// Collects shapes and paints every run of one colour as a single path.
 pub struct Shapes {
     origin: Point<Pixels>,
@@ -64,7 +79,11 @@ impl Shapes {
 
     /// A cube face. Faces arrive back to front, so their order must hold.
     pub fn facet(&mut self, facet: &Facet) {
-        let mut corners = facet.corners;
+        self.face(facet.corners, self.palette.tone(&facet.tone));
+    }
+
+    /// Four corners in either direction; all faces are painted turning the same way.
+    pub fn face(&mut self, mut corners: [V2; 4], color: Hsla) {
         let turn: f32 = (0..4)
             .map(|ix| {
                 let (a, b) = (corners[ix], corners[(ix + 1) % 4]);
@@ -74,12 +93,16 @@ impl Shapes {
         if turn < 0.0 {
             corners.reverse();
         }
-        let color = self.palette.tone(&facet.tone);
         let points = corners.map(|corner| self.at(corner.x, corner.y));
         let path = self.run(color);
         path.move_to(points[0]);
         points[1..].iter().for_each(|point| path.line_to(*point));
         path.close();
+    }
+
+    pub fn line(&mut self, from: V2, to: V2, width: f32, color: Hsla) {
+        let side = (to - from).perp().normalized() * (width * 0.5);
+        self.face([from + side, to + side, to - side, from - side], color);
     }
 
     pub fn paint(self, window: &mut Window) {

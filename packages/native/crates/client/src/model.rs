@@ -13,8 +13,13 @@ pub struct ModelRef {
     pub id: String,
     #[serde(rename = "providerID")]
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "variant")]
     pub variant: Option<String>,
+}
+
+/// The server stores "no variant" as `default` but leaves it out of events.
+fn variant<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|variant| variant != "default"))
 }
 
 impl ModelRef {

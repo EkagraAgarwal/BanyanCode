@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::{App, Global, WindowBackgroundAppearance};
 use serde::{Deserialize, Serialize};
@@ -74,17 +75,56 @@ pub struct WindowStyle {
     pub backdrop: Backdrop,
     /// How much of the backdrop shows through, 0 to 0.7. More would make text hard to read.
     pub translucency: f32,
+    /// Which areas let the backdrop through.
+    pub see_stage: bool,
+    pub see_chat: bool,
+    pub see_sidebars: bool,
 }
 
 impl Default for WindowStyle {
     fn default() -> Self {
-        Self { backdrop: Backdrop::Off, translucency: 0.25 }
+        Self { backdrop: Backdrop::Off, translucency: 0.25, see_stage: true, see_chat: true, see_sidebars: true }
     }
 }
 
 impl WindowStyle {
     pub fn surface_opacity(self) -> f32 {
         if self.backdrop == Backdrop::Off { 1.0 } else { 1.0 - self.translucency.clamp(0.0, 0.7) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    Compact,
+    #[default]
+    Comfortable,
+}
+
+impl Density {
+    /// A row height designed for comfortable spacing, tightened when asked.
+    pub fn row(self, comfortable: f32) -> f32 {
+        match self {
+            Self::Compact => (comfortable * 0.84).round(),
+            Self::Comfortable => comfortable,
+        }
+    }
+}
+
+/// A colour scheme the user saved: every role, for both modes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomScheme {
+    pub name: String,
+    pub dark: BTreeMap<String, String>,
+    pub light: BTreeMap<String, String>,
+}
+
+impl CustomScheme {
+    pub const PREFIX: &'static str = "own:";
+
+    pub fn id(&self) -> String {
+        format!("{}{}", Self::PREFIX, self.name)
     }
 }
 
@@ -109,6 +149,18 @@ pub struct Settings {
     pub notifications: bool,
     /// Projects opened here, most recent first.
     pub recent: Vec<String>,
+    pub custom_schemes: Vec<CustomScheme>,
+    pub font_size: f32,
+    pub code_font_size: f32,
+    /// Empty means the system font.
+    pub font: String,
+    pub code_font: String,
+    /// Corner radius in pixels.
+    pub radius: f32,
+    pub density: Density,
+    pub group_by_project: bool,
+    /// Palette entries chosen lately, most recent first.
+    pub palette_recent: Vec<String>,
 }
 
 impl Default for Settings {
@@ -127,6 +179,15 @@ impl Default for Settings {
             expand_reasoning: false,
             notifications: true,
             recent: Vec::new(),
+            custom_schemes: Vec::new(),
+            font_size: 14.0,
+            code_font_size: 12.5,
+            font: String::new(),
+            code_font: String::new(),
+            radius: 8.0,
+            density: Density::Comfortable,
+            group_by_project: false,
+            palette_recent: Vec::new(),
         }
     }
 }
@@ -137,7 +198,28 @@ impl Settings {
     /// A missing or damaged file means defaults: settings must never stop the app from opening.
     pub fn load(cx: &mut App) {
         let stored = path().and_then(|path| std::fs::read_to_string(path).ok());
-        cx.set_global(stored.and_then(|text| serde_json::from_str::<Self>(&text).ok()).unwrap_or_default());
+        let reduced = cx.reduce_motion();
+        cx.set_global(Self::parse(stored.as_deref().unwrap_or_default(), reduced));
+        cx.set_global(Unsaved::default());
+        // A change made just before closing would otherwise be lost to the save delay.
+        cx.on_app_quit(|cx| {
+            if cx.global::<Unsaved>().waiting {
+                write(Self::get(cx));
+            }
+            async {}
+        })
+        .detach();
+    }
+
+    /// Reads a settings file. Motion follows the system's "reduce motion" until the user chooses.
+    pub fn parse(text: &str, reduce_motion: bool) -> Self {
+        let value = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+        let chose_motion = value.pointer("/effects/motion").is_some();
+        let mut settings = serde_json::from_value::<Self>(value).unwrap_or_default();
+        if !chose_motion {
+            settings.effects.motion = !reduce_motion;
+        }
+        settings
     }
 
     pub fn overrides(&self, dark: bool) -> &BTreeMap<String, String> {
@@ -155,29 +237,82 @@ impl Settings {
         if next == *Self::get(cx) {
             return;
         }
-        cx.set_global(next.clone());
+        cx.set_global(next);
         cx.refresh_windows();
         if cfg!(test) {
             return;
         }
-        cx.background_executor()
-            .spawn(async move {
-                let Some(path) = path() else { return };
-                let saved = path
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::write(&path, serde_json::to_string_pretty(&next).unwrap_or_default()));
-                if let Err(error) = saved {
-                    tracing::warn!(%error, "settings were not saved");
+        let unsaved = cx.default_global::<Unsaved>();
+        unsaved.generation += 1;
+        unsaved.waiting = true;
+        let generation = unsaved.generation;
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            cx.update(|cx| {
+                if cx.global::<Unsaved>().generation != generation {
+                    return;
                 }
-            })
-            .detach();
+                cx.global_mut::<Unsaved>().waiting = false;
+                let settings = Self::get(cx).clone();
+                cx.background_executor().spawn(async move { write(&settings) }).detach();
+            });
+        })
+        .detach();
     }
 }
 
-fn path() -> Option<PathBuf> {
+/// Long enough that dragging a slider writes the file once.
+const SAVE_AFTER: Duration = Duration::from_millis(400);
+
+#[derive(Default)]
+struct Unsaved {
+    generation: u64,
+    waiting: bool,
+}
+
+impl Global for Unsaved {}
+
+fn write(settings: &Settings) {
+    let Some(path) = path() else { return };
+    let saved = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, serde_json::to_string_pretty(settings).unwrap_or_default()));
+    if let Err(error) = saved {
+        tracing::warn!(%error, "settings were not saved");
+    }
+}
+
+/// Where the settings file lives.
+pub fn path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("BANYANCODE_DESKTOP_SETTINGS") {
         return Some(path.into());
     }
     Some(dirs::config_dir()?.join("banyancode").join("native-desktop.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_a_file_from_an_older_version() {
+        let old = r#"{"appearance":"dark","scheme":"tide","window":{"backdrop":"mica","translucency":0.4},
+            "effects":{"motion":false,"voxel":true,"falling_leaves":false,"foliage":0.4},"recent":["C:\\a"],"gone_setting":true}"#;
+        let settings = Settings::parse(old, false);
+        assert_eq!(settings.scheme, "tide");
+        assert_eq!(settings.window.backdrop, Backdrop::Mica);
+        assert!(settings.window.see_chat);
+        assert!(!settings.effects.motion);
+        assert!(settings.notifications);
+        assert_eq!((settings.font_size, settings.radius), (14.0, 8.0));
+        assert!(settings.custom_schemes.is_empty());
+    }
+
+    #[test]
+    fn motion_follows_the_system_until_chosen() {
+        assert!(!Settings::parse("{}", true).effects.motion);
+        assert!(Settings::parse("not json", false).effects.motion);
+        assert!(Settings::parse(r#"{"effects":{"motion":true}}"#, true).effects.motion);
+    }
 }

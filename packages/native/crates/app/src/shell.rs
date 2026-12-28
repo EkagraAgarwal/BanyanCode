@@ -7,8 +7,8 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, KeyBinding, SharedString, StyleRefinement, Subscription, SystemNotification,
-    Window, actions, div, px,
+    App, Context, Entity, FocusHandle, KeyBinding, Role, SharedString, StyleRefinement, Subscription,
+    SystemNotification, Window, actions, div, px,
 };
 
 use crate::alerts::Alerts;
@@ -45,8 +45,8 @@ macro_rules! main_key {
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new(main_key!("k"), OpenPalette, None),
         KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
+        KeyBinding::new(main_key!("k"), OpenPalette, None),
         KeyBinding::new(main_key!(","), OpenSettings, None),
         KeyBinding::new(main_key!("n"), NewSession, None),
         KeyBinding::new(main_key!("b"), ToggleSessions, None),
@@ -247,6 +247,9 @@ impl Shell {
             let active = stage == current;
             div()
                 .id(label)
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(active)
                 .px_3()
                 .h(px(30.))
                 .flex()
@@ -270,6 +273,7 @@ impl Shell {
         v_flex()
             .size_full()
             .min_w_0()
+            .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
             .child(
                 h_flex().h(px(48.)).px_3().flex_none().child(
                     h_flex()
@@ -347,23 +351,26 @@ impl Render for Shell {
                                 .flex_none()
                                 .border_r_1()
                                 .border_color(p.line)
-                                .bg(Palette::sheer(p.raised, cx))
+                                .bg(if settings.window.see_sidebars { Palette::sheer(p.raised, cx) } else { p.raised })
                                 .child(panel(&self.sessions)),
                         )
                     })
-                    .child(if settings.show_chat {
+                    // Without a zero minimum the split keeps its own width and runs off a small window.
+                    .child(div().flex_1().min_w_0().child(if settings.show_chat {
                         h_resizable("main")
                             .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
                             .child(
-                                resizable_panel()
-                                    .size(px(settings.chat_width))
-                                    .size_range(px(320.)..px(900.))
-                                    .child(panel(&self.chat)),
+                                resizable_panel().size(px(settings.chat_width)).size_range(px(320.)..px(900.)).child(
+                                    div()
+                                        .size_full()
+                                        .when(!settings.window.see_chat, |chat| chat.bg(p.bg))
+                                        .child(panel(&self.chat)),
+                                ),
                             )
                             .into_any_element()
                     } else {
                         stage
-                    }),
+                    })),
             )
     }
 }

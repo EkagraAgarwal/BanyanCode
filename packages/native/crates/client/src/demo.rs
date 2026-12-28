@@ -377,11 +377,11 @@ I traced the current sign-in path. The cookie is created in `src/auth/session.ts
 \n\
 ```typescript\n\
 export function registrationOptions(userId: string) {\n\
-  return {\n\
-    rp: { id: \"harbor.example\", name: \"Harbor\" },\n\
-    user: { id: userId, name: \"Berth owner\" },\n\
-    authenticatorSelection: { residentKey: \"preferred\" },\n\
-  };\n\
+\x20 return {\n\
+\x20   rp: { id: \"harbor.example\", name: \"Harbor\" },\n\
+\x20   user: { id: userId, name: \"Berth owner\" },\n\
+\x20   authenticatorSelection: { residentKey: \"preferred\" },\n\
+\x20 };\n\
 }\n\
 ```\n\
 \n\

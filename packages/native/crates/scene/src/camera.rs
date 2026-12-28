@@ -1,7 +1,7 @@
-//! One camera for flat and 3D views, so switching between them is a move, not a cut.
+//! The camera for everything drawn in 3D: no perspective, so cubes keep their size and shape everywhere.
 
 use crate::anim::Follow;
-use crate::math::{V2, V3, v2};
+use crate::math::{V2, V3, v2, v3};
 
 /// World units are up-positive; screen units are down-positive pixels.
 #[derive(Clone, Debug)]
@@ -12,22 +12,9 @@ pub struct Camera {
     pub yaw: Follow,
     /// Tilt; positive looks down from above.
     pub pitch: Follow,
-    /// Pixels per world unit at the focus.
+    /// Pixels per world unit.
     pub zoom: Follow,
-    /// 0 is a flat drawing, 1 is full perspective.
-    pub depth: Follow,
-    /// Distance from eye to focus in world units, for perspective strength.
-    pub distance: f32,
     pub viewport: V2,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Projected {
-    pub at: V2,
-    /// Pixels per world unit at this point's depth.
-    pub scale: f32,
-    /// Larger is farther. Sort descending to draw back to front.
-    pub depth: f32,
 }
 
 impl Camera {
@@ -37,32 +24,35 @@ impl Camera {
             yaw: Follow::at(0.0),
             pitch: Follow::at(0.0),
             zoom: Follow::at(zoom),
-            depth: Follow::at(0.0),
-            distance: 14.0,
             viewport: v2(1.0, 1.0),
         }
     }
 
-    pub fn project(&self, point: V3) -> Projected {
-        let focus = V3 { x: self.focus[0].value, y: self.focus[1].value, z: self.focus[2].value };
-        let view = (point - focus).rotate_y(self.yaw.value).rotate_x(self.pitch.value);
-        let eye = self.distance.max(0.1);
-        // Points at or behind the eye would flip; hold them just in front of it.
-        let perspective = eye / (eye + view.z).max(eye * 0.05);
-        let scale = self.zoom.value * (1.0 + (perspective - 1.0) * self.depth.value);
-        Projected {
-            at: v2(self.viewport.x * 0.5 + view.x * scale, self.viewport.y * 0.5 - view.y * scale),
-            scale,
-            depth: view.z,
-        }
+    /// A point as seen from the camera: right, up and away, in world units.
+    fn view(&self, point: V3) -> V3 {
+        let focus = v3(self.focus[0].value, self.focus[1].value, self.focus[2].value);
+        (point - focus).rotate_y(self.yaw.value).rotate_x(self.pitch.value)
     }
 
-    /// World point under a screen position, on the plane through the focus.
-    pub fn unproject(&self, at: V2) -> V3 {
-        let zoom = self.zoom.value.max(f32::EPSILON);
-        let flat = V3 { x: (at.x - self.viewport.x * 0.5) / zoom, y: -(at.y - self.viewport.y * 0.5) / zoom, z: 0.0 };
-        let turned = flat.rotate_x(-self.pitch.value).rotate_y(-self.yaw.value);
-        turned + V3 { x: self.focus[0].value, y: self.focus[1].value, z: self.focus[2].value }
+    pub fn project(&self, point: V3) -> V2 {
+        let view = self.view(point);
+        self.viewport * 0.5 + v2(view.x, -view.y) * self.zoom.value
+    }
+
+    /// Larger is farther. Sort descending to draw back to front.
+    pub fn depth(&self, point: V3) -> f32 {
+        self.view(point).z
+    }
+
+    /// The point of the ground, where y is 0, under a screen position. The camera must look down at it.
+    pub fn ground(&self, at: V2) -> V3 {
+        let turn = |point: V3| point.rotate_x(-self.pitch.value).rotate_y(-self.yaw.value);
+        let from = (at - self.viewport * 0.5) * (1.0 / self.zoom.value.max(f32::EPSILON));
+        let away = turn(v3(0.0, 0.0, 1.0));
+        let focus = v3(self.focus[0].value, self.focus[1].value, self.focus[2].value);
+        let on_screen = turn(v3(from.x, -from.y, 0.0)) + focus;
+        let down = if away.y.abs() < 0.01 { -0.01 } else { away.y };
+        on_screen - away * (on_screen.y / down)
     }
 
     pub fn look_at(&mut self, point: V3) {
@@ -71,84 +61,102 @@ impl Camera {
         self.focus[2].target = point.z;
     }
 
-    /// Moves the view with the pointer: `by` is in pixels.
+    /// Moves the ground with the pointer: `by` is in pixels.
     pub fn pan(&mut self, by: V2) {
-        let moved = self.unproject(v2(self.viewport.x * 0.5 - by.x, self.viewport.y * 0.5 - by.y));
-        for (follow, value) in self.focus.iter_mut().zip([moved.x, moved.y, moved.z]) {
-            follow.snap(value);
-        }
+        let centre = self.viewport * 0.5;
+        self.shift(self.ground(centre - by) - self.ground(centre));
     }
 
-    pub fn orbit(&mut self, by: V2) {
+    pub fn orbit(&mut self, by: V2, pitch: (f32, f32)) {
         self.yaw.snap(self.yaw.value + by.x * 0.008);
-        self.pitch.snap((self.pitch.value + by.y * 0.006).clamp(-0.35, 1.35));
+        self.pitch.snap((self.pitch.value + by.y * 0.006).clamp(pitch.0, pitch.1));
     }
 
-    /// Zooms so the world point under `at` stays under it.
+    /// Zooms so the point of the ground under `at` stays under it.
     pub fn zoom_at(&mut self, at: V2, factor: f32, limits: (f32, f32)) {
-        let before = self.unproject(at);
+        let before = self.ground(at);
         self.zoom.snap((self.zoom.value * factor).clamp(limits.0, limits.1));
-        let after = self.unproject(at);
-        for (follow, by) in self.focus.iter_mut().zip([before.x - after.x, before.y - after.y, before.z - after.z]) {
-            follow.snap(follow.value + by);
-        }
+        self.shift(before - self.ground(at));
     }
 
-    /// Frames a box of world points with a margin, keeping the current angle.
-    pub fn fit(&mut self, low: V3, high: V3, margin: f32) {
-        self.look_at((low + high) * 0.5);
-        let width = (high.x - low.x).max(0.001);
-        let height = (high.y - low.y).max(0.001);
-        let room = v2((self.viewport.x - margin * 2.0).max(40.0), (self.viewport.y - margin * 2.0).max(40.0));
-        self.zoom.target = (room.x / width).min(room.y / height);
+    /// Frames points at the angle the camera is turning to.
+    pub fn fit(&mut self, points: impl IntoIterator<Item = V3>, margin: f32) {
+        let mut plain = Self::new(v3(0.0, 0.0, 0.0), 1.0);
+        plain.yaw.snap(self.yaw.target);
+        plain.pitch.snap(self.pitch.target);
+        plain.viewport = v2(0.0, 0.0);
+        let (low, high) =
+            points.into_iter().map(|point| plain.project(point)).fold(
+                (v2(f32::INFINITY, f32::INFINITY), v2(f32::NEG_INFINITY, f32::NEG_INFINITY)),
+                |(low, high), at| (v2(low.x.min(at.x), low.y.min(at.y)), v2(high.x.max(at.x), high.y.max(at.y))),
+            );
+        if low.x > high.x {
+            return;
+        }
+        let room = self.viewport - v2(margin, margin) * 2.0;
+        self.zoom.target =
+            (room.x.max(40.0) / (high.x - low.x).max(0.001)).min(room.y.max(40.0) / (high.y - low.y).max(0.001));
+        self.look_at(plain.ground((low + high) * 0.5));
     }
 
     /// Advances every follower. Returns true while anything still moves.
     pub fn step(&mut self, dt: f32) -> bool {
-        let mut moving = false;
-        for follow in self.focus.iter_mut().chain([&mut self.yaw, &mut self.pitch, &mut self.zoom, &mut self.depth]) {
-            moving |= follow.step(dt, 9.0);
+        let followers = self.focus.iter_mut().chain([&mut self.yaw, &mut self.pitch, &mut self.zoom]);
+        followers.fold(false, |moving, follow| follow.step(dt, 9.0) || moving)
+    }
+
+    fn shift(&mut self, by: V3) {
+        for (follow, by) in self.focus.iter_mut().zip([by.x, by.y, by.z]) {
+            follow.snap(follow.value + by);
         }
-        moving
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::v3;
 
     fn camera() -> Camera {
-        let mut camera = Camera::new(v3(1.0, 2.0, 0.5), 40.0);
+        let mut camera = Camera::new(v3(1.0, 0.0, 0.5), 40.0);
         camera.viewport = v2(800.0, 600.0);
+        camera.yaw.snap(0.7);
+        camera.pitch.snap(0.6);
         camera
     }
 
     #[test]
     fn focus_is_centred_at_any_angle() {
-        let mut camera = camera();
-        camera.yaw.snap(0.7);
-        camera.pitch.snap(0.4);
-        camera.depth.snap(1.0);
-        let centre = camera.project(v3(1.0, 2.0, 0.5));
-        assert!(centre.at.distance(v2(400.0, 300.0)) < 0.01);
+        assert!(camera().project(v3(1.0, 0.0, 0.5)).distance(v2(400.0, 300.0)) < 0.01);
     }
 
     #[test]
-    fn unproject_inverts_project_on_the_focus_plane() {
-        let mut camera = camera();
-        camera.yaw.snap(0.3);
-        camera.pitch.snap(0.2);
-        let point = camera.unproject(v2(520.0, 130.0));
-        assert!(camera.project(point).at.distance(v2(520.0, 130.0)) < 0.05);
+    fn the_ground_under_a_pixel_lands_on_that_pixel() {
+        let camera = camera();
+        let point = camera.ground(v2(520.0, 130.0));
+        assert!(point.y.abs() < 0.001, "{point:?}");
+        assert!(camera.project(point).distance(v2(520.0, 130.0)) < 0.05);
     }
 
     #[test]
-    fn zooming_keeps_the_point_under_the_pointer() {
+    fn moving_and_zooming_keep_the_ground_under_the_pointer() {
         let mut camera = camera();
         let at = v2(610.0, 200.0);
-        let before = camera.unproject(at);
+        let point = camera.ground(at);
         camera.zoom_at(at, 1.7, (1.0, 500.0));
-        assert!(camera.project(before).at.distance(at) < 0.05);
+        assert!(camera.project(point).distance(at) < 0.05);
+        camera.pan(v2(-40.0, 25.0));
+        assert!(camera.project(point).distance(at + v2(-40.0, 25.0)) < 0.05);
+        assert!(camera.focus[1].value.abs() < 0.001);
+    }
+
+    #[test]
+    fn fitting_brings_every_point_into_view() {
+        let mut camera = camera();
+        let points = [v3(-30.0, 0.0, 4.0), v3(12.0, 3.0, 40.0), v3(5.0, 0.0, -20.0)];
+        camera.fit(points, 50.0);
+        camera.step(10.0);
+        for at in points.map(|point| camera.project(point)) {
+            assert!(at.x > 49.0 && at.x < 751.0 && at.y > 49.0 && at.y < 551.0, "{at:?}");
+        }
     }
 }

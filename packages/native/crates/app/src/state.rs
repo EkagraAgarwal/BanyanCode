@@ -63,6 +63,8 @@ pub enum Signal {
     Playhead,
     /// Something failed that the user should read.
     Notice(SharedString),
+    /// The chat input should take over this text.
+    Ask(SharedString),
 }
 
 pub struct AppState {
@@ -79,6 +81,9 @@ pub struct AppState {
     /// The project folder new sessions and tools run in.
     pub directory: String,
     pub demo: Option<Arc<demo::Seed>>,
+    /// Picked in the composer for the next new session. None leaves the server's default.
+    pub new_agent: Option<String>,
+    pub new_model: Option<ModelRef>,
     loading: HashSet<Id>,
     /// The connection to the service; dropping it disconnects.
     _link: Option<Task<()>>,
@@ -102,6 +107,8 @@ impl AppState {
             playhead: None,
             directory: std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default(),
             demo: None,
+            new_agent: None,
+            new_model: None,
             loading: HashSet::new(),
             _link: None,
         };
@@ -190,6 +197,11 @@ impl AppState {
         cx.notify();
     }
 
+    /// Mentions a file in the chat input, ready for a question about it.
+    pub fn ask(&mut self, path: &str, cx: &mut Context<Self>) {
+        cx.emit(Signal::Ask(format!("@{path} ").into()));
+    }
+
     pub fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
         cx.emit(Signal::Stage);
@@ -255,9 +267,14 @@ impl AppState {
             return;
         }
         if let Some(id) = self.shown().cloned() {
-            return self.call("send the message", cx, |api| api.prompt(&id, prompt));
+            return self.deliver(id, prompt, cx);
         }
-        let create = CreateSession { directory: Some(self.directory.clone()), ..Default::default() };
+        let create = CreateSession {
+            directory: Some(self.directory.clone()),
+            agent: self.new_agent.clone(),
+            model: self.new_model.clone(),
+            ..Default::default()
+        };
         self.call_then(
             "start a session",
             cx,
@@ -266,9 +283,21 @@ impl AppState {
                 let id = info.id.clone();
                 state.store.put_session(info);
                 state.open(id.clone(), cx);
-                state.call("send the message", cx, |api| api.prompt(&id, prompt));
+                state.deliver(id, prompt, cx);
             },
         );
+    }
+
+    /// A known `/name` runs that command, everything else is a prompt.
+    fn deliver(&mut self, id: Id, prompt: Prompt, cx: &mut Context<Self>) {
+        let command = prompt.text.strip_prefix('/').and_then(|text| {
+            let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+            self.store.commands.iter().any(|command| command.name == name).then(|| (name.to_owned(), rest.to_owned()))
+        });
+        match command {
+            Some((name, text)) => self.call("run the command", cx, |api| api.run_command(&id, &name, &text)),
+            None => self.call("send the message", cx, |api| api.prompt(&id, prompt)),
+        }
     }
 
     pub fn interrupt(&mut self, id: &Id, cx: &mut Context<Self>) {

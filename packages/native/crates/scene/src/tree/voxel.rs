@@ -698,8 +698,7 @@ impl Voxels {
 
 /// Turns the tree with the pointer. Never from below: the island has no underside worth seeing.
 pub fn orbit(camera: &mut Camera, by: V2) {
-    camera.orbit(by);
-    camera.pitch.snap(camera.pitch.value.clamp(-0.1, 1.2));
+    camera.orbit(by, (-0.1, 1.2));
 }
 
 /// Moves the tree with the pointer.

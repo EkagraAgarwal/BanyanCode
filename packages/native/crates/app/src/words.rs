@@ -1,41 +1,53 @@
 //! Tool calls and times in plain words.
 
 use banyan_client::{ToolKind, ToolPart};
+use serde_json::Value;
 
 /// "Edited login.tsx", or "Editing login.tsx" while it runs.
 pub fn action(part: &ToolPart) -> String {
+    let (verb, target) = describe(&part.name, part.state.input(), part.state.is_live());
     let kind = ToolKind::of(&part.name);
-    let live = part.state.is_live();
-    let say = |now: &str, done: &str| if live { now.to_owned() } else { done.to_owned() };
-    let target = |keys: &[&str]| {
-        let input = part.state.input()?;
-        let found = keys.iter().find_map(|key| input.get(key).and_then(|value| value.as_str()))?;
-        Some(found.trim().lines().next().unwrap_or_default().to_owned()).filter(|text| !text.is_empty())
+    if target.is_empty() {
+        // While the model still writes the call, its target is not known yet.
+        let unknown = match kind {
+            ToolKind::Read | ToolKind::Edit => "a file",
+            ToolKind::Search => "code",
+            ToolKind::Shell => "a command",
+            ToolKind::Web => "a page",
+            ToolKind::Agent => "a task",
+            ToolKind::Verify | ToolKind::Other => "a tool",
+        };
+        return format!("{verb} {unknown}");
+    }
+    let file = matches!(kind, ToolKind::Read | ToolKind::Edit);
+    format!("{verb} {}", if file { file_name(&target) } else { target })
+}
+
+/// Verb and target of a tool call, in the past tense once it has finished.
+pub fn describe(name: &str, input: Option<&Value>, live: bool) -> (String, String) {
+    let pick = |done: &str, running: &str| if live { running } else { done }.to_owned();
+    let field = |keys: &[&str]| {
+        let text = keys.iter().find_map(|key| input?.get(key)?.as_str()).unwrap_or_default();
+        text.trim().lines().next().unwrap_or_default().to_owned()
     };
-    let (verb, object) = match kind {
-        ToolKind::Read => (say("Reading", "Read"), target(&["path", "filePath", "file_path"]).map(|p| file_name(&p))),
-        ToolKind::Search => (say("Searching for", "Searched for"), target(&["pattern", "query", "name", "symbol"])),
-        ToolKind::Edit => {
-            (say("Editing", "Edited"), target(&["path", "filePath", "file_path", "file"]).map(|p| file_name(&p)))
-        }
-        ToolKind::Shell => (say("Running", "Ran"), target(&["description", "command"])),
+    let path = || field(&["path", "filePath", "file_path", "file"]);
+    match ToolKind::of(name) {
+        ToolKind::Read => (pick("Read", "Reading"), path()),
+        ToolKind::Search => (pick("Searched for", "Searching for"), field(&["pattern", "query", "symbol", "name"])),
+        ToolKind::Edit if name == "write" => (pick("Wrote", "Writing"), path()),
+        ToolKind::Edit => (pick("Edited", "Editing"), path()),
+        ToolKind::Shell => (pick("Ran", "Running"), field(&["command", "code"])),
         ToolKind::Verify => {
-            (say("Checking", "Checked"), target(&["kind", "check", "path"]).or(Some("the code".into())))
+            let what = field(&["command", "kind", "check", "path"]);
+            (pick("Checked", "Checking"), if what.is_empty() { "the code".into() } else { what })
         }
-        ToolKind::Web => (say("Looking up", "Looked up"), target(&["query", "url"])),
-        ToolKind::Agent => (say("Working with", "Got an answer from"), target(&["description", "agent"])),
-        ToolKind::Other => (say("Using", "Used"), Some(part.name.replace('_', " "))),
-    };
-    // While the model still writes the call, its target is not known yet.
-    let unknown = match kind {
-        ToolKind::Read | ToolKind::Edit => "a file",
-        ToolKind::Search => "code",
-        ToolKind::Shell => "a command",
-        ToolKind::Web => "a page",
-        ToolKind::Agent => "a subagent",
-        ToolKind::Verify | ToolKind::Other => "a tool",
-    };
-    format!("{verb} {}", object.unwrap_or_else(|| unknown.into()))
+        ToolKind::Web => (pick("Looked up", "Looking up"), field(&["url", "query"])),
+        ToolKind::Agent => (pick("Delegated", "Delegating"), field(&["title", "description"])),
+        ToolKind::Other => {
+            let detail = field(&["path", "title", "description", "name", "query"]);
+            (pick("Used", "Using"), format!("{} {detail}", name.replace('_', " ")).trim_end().to_owned())
+        }
+    }
 }
 
 pub fn file_name(path: &str) -> String {

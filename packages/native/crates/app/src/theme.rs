@@ -1,10 +1,12 @@
 //! Colours by role, and how they map onto the component kit's theme.
 
-use banyan_client::{RunState, ToolKind};
-use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Rgba, Window, px, rgb};
+use std::collections::BTreeMap;
 
-use crate::settings::{Appearance, Settings};
+use banyan_client::{RunState, ToolKind};
+use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
+use gpui_kit::{App, Global, Hsla, Rgba, SharedString, Window, px, rgb};
+
+use crate::settings::{Appearance, CustomScheme, Settings};
 
 /// Declares the palette once, so settings can list and edit every role by name.
 macro_rules! palette {
@@ -62,9 +64,7 @@ palette! {
     coral: "Errors",
     bark: "Commands",
     wood: "Wood",
-    wood_light: "Wood, lit side",
     foliage: "Leaves",
-    ground: "Ground line",
     grass: "Grass",
     soil: "Soil",
     added: "Added lines",
@@ -160,9 +160,7 @@ impl Scheme {
             coral,
             bark: if dark { bark } else { mix(bark, text, 0.35) },
             wood: mix(bark, bg, if dark { 0.3 } else { 0.0 }),
-            wood_light: mix(bark, if dark { text } else { bg }, 0.15),
             foliage: mix(leaf, bg, if dark { 0.42 } else { 0.25 }),
-            ground: mix(bg, text, 0.19),
             grass: mix(leaf, bg, 0.52),
             soil: mix(bark, bg, if dark { 0.55 } else { 0.2 }),
             added: mix(bg, leaf, 0.16),
@@ -222,6 +220,68 @@ pub fn to_hex(color: Hsla) -> String {
     format!("#{:02x}{:02x}{:02x}", byte(color.r), byte(color.g), byte(color.b))
 }
 
+/// A scheme's colours for one mode, without the user's per-role edits. Unknown ids give the default.
+pub fn scheme_palette(settings: &Settings, id: &str, dark: bool) -> Palette {
+    let Some(own) = settings.custom_schemes.iter().find(|own| own.id() == id) else {
+        return Scheme::find(id).palette(dark);
+    };
+    painted(SCHEMES[0].palette(dark), if dark { &own.dark } else { &own.light })
+}
+
+/// What the app shows: the scheme with the user's edits for this mode on top.
+pub fn effective(settings: &Settings, id: &str, dark: bool) -> Palette {
+    painted(scheme_palette(settings, id, dark), settings.overrides(dark))
+}
+
+fn painted(mut palette: Palette, colors: &BTreeMap<String, String>) -> Palette {
+    for (role, hex) in colors {
+        if let Some(color) = parse_hex(hex) {
+            palette.set(role, color);
+        }
+    }
+    palette
+}
+
+/// The current colours of both modes under a new name.
+pub fn snapshot(settings: &Settings, name: &str) -> CustomScheme {
+    let colors = |dark: bool| {
+        let palette = effective(settings, &settings.scheme, dark);
+        ROLES.iter().filter_map(|(role, _)| Some(((*role).to_owned(), to_hex(palette.get(role)?)))).collect()
+    };
+    CustomScheme { name: name.to_owned(), dark: colors(true), light: colors(false) }
+}
+
+/// WCAG contrast between two solid colours, from 1 to 21.
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |color: Hsla| {
+        let color = color.to_rgb();
+        let linear = |part: f32| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A scheme being tried out. It is shown but never saved.
+#[derive(Default)]
+struct Preview(Option<String>);
+
+impl Global for Preview {}
+
+pub fn preview(scheme: Option<String>, window: &mut Window, cx: &mut App) {
+    if cx.default_global::<Preview>().0 == scheme {
+        return;
+    }
+    cx.set_global(Preview(scheme));
+    install(window, cx);
+}
+
+/// The kit's own fonts, so "System font" can be chosen again after another one.
+#[derive(Clone)]
+struct KitFonts(SharedString, SharedString);
+
+impl Global for KitFonts {}
+
 /// Applies the user's colours and window effect to the window and every kit component.
 pub fn install(window: &mut Window, cx: &mut App) {
     let settings = Settings::get(cx).clone();
@@ -231,19 +291,23 @@ pub fn install(window: &mut Window, cx: &mut App) {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
     };
-    let mut p = Scheme::find(&settings.scheme).palette(mode.is_dark());
-    for (role, hex) in settings.overrides(mode.is_dark()) {
-        if let Some(color) = parse_hex(hex) {
-            p.set(role, color);
-        }
+    let scheme = cx.try_global::<Preview>().and_then(|preview| preview.0.clone()).unwrap_or(settings.scheme.clone());
+    let p = effective(&settings, &scheme, mode.is_dark());
+    if !cx.has_global::<KitFonts>() {
+        let theme = Theme::global(cx);
+        cx.set_global(KitFonts(theme.font_family.clone(), theme.mono_font_family.clone()));
     }
+    let fonts = cx.global::<KitFonts>().clone();
+    let family = |chosen: &str, kit: SharedString| if chosen.is_empty() { kit } else { chosen.to_owned().into() };
     cx.set_global(Active(p));
     Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
-        theme.font_size = px(14.);
-        theme.mono_font_size = px(12.5);
-        theme.radius = px(8.);
-        theme.radius_lg = px(12.);
+        theme.font_size = px(settings.font_size.clamp(11.0, 20.0));
+        theme.mono_font_size = px(settings.code_font_size.clamp(10.0, 20.0));
+        theme.font_family = family(&settings.font, fonts.0.clone());
+        theme.mono_font_family = family(&settings.code_font, fonts.1.clone());
+        theme.radius = px(settings.radius.clamp(0.0, 16.0));
+        theme.radius_lg = px(settings.radius.clamp(0.0, 16.0) * 1.5);
         theme.shadow = false;
         let c = &mut theme.colors;
         c.background = p.bg;
@@ -308,6 +372,50 @@ pub fn install(window: &mut Window, cx: &mut App) {
         c.scrollbar_thumb_hover = p.faint;
         c.window_border = p.line;
         c.drag_border = p.lime;
+        // Dialogs and a few other parts read this second copy.
+        theme.tokens = ThemeTokens::from(&theme.colors);
     });
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_round_trips_and_rejects_junk() {
+        assert_eq!(parse_hex(" #1A2b3c ").map(to_hex).as_deref(), Some("#1a2b3c"));
+        assert_eq!(parse_hex("ffffff").map(to_hex).as_deref(), Some("#ffffff"));
+        for junk in ["", "#fff", "#gggggg", "+12345", "#1234567", "rgb(0,0,0)"] {
+            assert!(parse_hex(junk).is_none(), "{junk}");
+        }
+    }
+
+    #[test]
+    fn contrast_matches_the_standard() {
+        let (black, white) = (parse_hex("#000000").unwrap(), parse_hex("#ffffff").unwrap());
+        assert!((contrast(black, white) - 21.0).abs() < 0.01);
+        assert!((contrast(white, white) - 1.0).abs() < 0.01);
+        for scheme in SCHEMES {
+            for dark in [true, false] {
+                let palette = scheme.palette(dark);
+                assert!(contrast(palette.text, palette.bg) >= 4.5, "{}", scheme.id);
+            }
+        }
+    }
+
+    #[test]
+    fn edits_sit_on_top_of_saved_and_built_in_schemes() {
+        let mut settings = Settings::default();
+        settings.dark_colors.insert("accent".into(), "#112233".into());
+        settings.dark_colors.insert("no_such_role".into(), "#112233".into());
+        let edited = effective(&settings, "neutral", true);
+        assert_eq!(to_hex(edited.accent), "#112233");
+        assert_eq!(effective(&settings, "neutral", false), SCHEMES[0].palette(false));
+
+        settings.custom_schemes.push(snapshot(&settings, "Mine"));
+        settings.dark_colors.clear();
+        assert_eq!(to_hex(effective(&settings, "own:Mine", true).accent), "#112233");
+        assert_eq!(effective(&settings, "own:Gone", true), SCHEMES[0].palette(true));
+    }
 }
