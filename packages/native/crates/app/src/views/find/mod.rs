@@ -34,7 +34,7 @@ mod bookmarks;
 //
 mod jump;
 //
-// goto
+mod goto;
 //
 mod find;
 //
@@ -77,7 +77,7 @@ pub const FEATURES: &[Feature] = &[
     //
     jump::FEATURE,
     //
-    // goto
+    goto::FEATURE,
     //
     find::FEATURE,
     //
