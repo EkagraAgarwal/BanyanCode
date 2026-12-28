@@ -24,6 +24,29 @@ use crate::theme::Palette;
 /// The widest a line of reading text gets.
 const MEASURE: f32 = 760.;
 
+#[derive(Default)]
+struct Top {
+    seen: bool,
+    asked: Option<String>,
+}
+
+impl Top {
+    fn frame(&mut self) {
+        if !std::mem::take(&mut self.seen) {
+            self.asked = None;
+        }
+    }
+
+    fn ask(&mut self, cursor: &str) -> bool {
+        self.seen = true;
+        if self.asked.as_deref() == Some(cursor) {
+            return false;
+        }
+        self.asked = Some(cursor.to_owned());
+        true
+    }
+}
+
 pub struct Chat {
     state: Entity<AppState>,
     scroller: Entity<MessageScrollerState>,
@@ -38,6 +61,7 @@ pub struct Chat {
     whole: FxHashSet<SharedString>,
     /// Events arrive faster than frames, so rows are rebuilt once per frame.
     dirty: bool,
+    top: Top,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,6 +102,7 @@ impl Chat {
             toggled: FxHashSet::default(),
             whole: FxHashSet::default(),
             dirty: true,
+            top: Top::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -95,6 +120,7 @@ impl Chat {
             self.rows.clear();
             self.toggled.clear();
             self.whole.clear();
+            self.top = Top::default();
             self.scroller.update(cx, |scroller, cx| scroller.reset(0, cx));
         }
         let state = self.state.read(cx);
@@ -105,7 +131,7 @@ impl Chat {
                     .and_then(|id| state.store.session(id))
                     .and_then(|session| session.info.revert.as_ref())
                     .map(|revert| revert.message.as_str());
-                self.builder.rows(&known.messages, state.playhead, revert)
+                self.builder.rows(&known.messages, known.older.is_some(), state.playhead, revert)
             }
             None => Vec::new(),
         };
@@ -282,6 +308,7 @@ impl Chat {
 impl Render for Chat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
+        self.top.frame();
         let p = Palette::of(cx);
         let state = self.state.read(cx);
         if state.active.is_none() {
@@ -313,5 +340,22 @@ impl Render for Chat {
             .child(self.asks.clone())
             .child(self.composer.clone())
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Top;
+
+    #[test]
+    fn older_messages_are_asked_for_once_per_visit_to_the_top() {
+        let mut top = Top::default();
+        assert!(top.ask("a"));
+        top.frame();
+        assert!(!top.ask("a"), "a failure must not repeat on every frame");
+        assert!(top.ask("b"));
+        top.frame();
+        top.frame();
+        assert!(top.ask("b"), "coming back tries again");
     }
 }

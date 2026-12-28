@@ -1,5 +1,7 @@
 //! What the agents are waiting on the user for: permissions and questions.
 
+use std::time::{Duration, Instant};
+
 use banyan_client::{Change, FormField, FormInfo, PermissionReply, PermissionRequest};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
@@ -18,6 +20,8 @@ use crate::theme::Palette;
 /// A form field's place: the form and the field's key.
 type Slot = (String, String);
 
+const SETTLE: Duration = Duration::from_millis(400);
+
 pub struct Asks {
     state: Entity<AppState>,
     reason: Entity<InputState>,
@@ -25,6 +29,7 @@ pub struct Asks {
     denying: Option<String>,
     chosen: FxHashMap<Slot, Vec<String>>,
     typed: FxHashMap<Slot, Entity<InputState>>,
+    pressed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,11 +51,22 @@ impl Asks {
             denying: None,
             chosen: FxHashMap::default(),
             typed: FxHashMap::default(),
+            pressed: None,
             _subscriptions: subscriptions,
         }
     }
 
+    fn again(&mut self) -> bool {
+        let now = Instant::now();
+        let again = self.pressed.is_some_and(|last| now.duration_since(last) < SETTLE);
+        self.pressed = Some(now);
+        again
+    }
+
     fn answer(&mut self, request: &PermissionRequest, reply: PermissionReply, cx: &mut Context<Self>) {
+        if self.again() {
+            return;
+        }
         let reason = (reply == PermissionReply::Reject && self.denying.as_ref() == Some(&request.id))
             .then(|| self.reason.read(cx).value().trim().to_owned())
             .filter(|reason| !reason.is_empty());
@@ -100,11 +116,11 @@ impl Asks {
                             .label("Allow once")
                             .on_click(cx.listener(move |this, _, _, cx| this.answer(&once, PermissionReply::Once, cx))),
                     )
-                    .child(
-                        button("always").label("Always allow").on_click(
+                    .when(request.save.as_ref().is_some_and(|save| !save.is_empty()), |row| {
+                        row.child(button("always").label("Always allow").on_click(
                             cx.listener(move |this, _, _, cx| this.answer(&always, PermissionReply::Always, cx)),
-                        ),
-                    )
+                        ))
+                    })
                     .child(div().flex_1())
                     .when(!denying, |row| {
                         row.child(button("why").ghost().label("Deny with a reason").on_click(cx.listener(
@@ -139,7 +155,11 @@ impl Asks {
     /// The answers as the server wants them, or the first thing still missing.
     fn collect(&self, form: &FormInfo, cx: &Context<Self>) -> Result<IndexMap<String, Value>, String> {
         let mut answers = IndexMap::new();
-        for field in form.fields.iter().filter(|field| !field.hidden && field.kind != "external") {
+        for field in &form.fields {
+            if field.hidden || field.kind == "external" {
+                answers.extend(preset(field).map(|value| (field.key.clone(), value)));
+                continue;
+            }
             let slot = (form.id.clone(), field.key.clone());
             let typed = self.typed.get(&slot).map(|input| input.read(cx).value().trim().to_owned()).unwrap_or_default();
             match answer(field, self.choices(&slot, field), &typed)? {
@@ -192,7 +212,21 @@ impl Asks {
                 rows = rows.child(div().text_xs().text_color(p.muted).child(description.clone()));
             }
             if let Some(url) = &field.url {
-                rows = rows.child(mono(div(), cx).text_xs().child(url.clone()));
+                let link = url.clone();
+                rows = rows.child(mono(div(), cx).text_xs().child(url.clone())).when(
+                    url.starts_with("https://") || url.starts_with("http://"),
+                    |rows| {
+                        rows.child(
+                            h_flex().child(
+                                Button::new(SharedString::from(format!("{}:{}:open", form.id, field.key)))
+                                    .small()
+                                    .outline()
+                                    .label("Open link")
+                                    .on_click(move |_, _, cx| cx.open_url(&link)),
+                            ),
+                        )
+                    },
+                );
             }
             for (value, text, description) in options {
                 let on = chosen.contains(&value);
@@ -240,6 +274,9 @@ impl Asks {
                             .small()
                             .label("Submit")
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.again() {
+                                    return;
+                                }
                                 let answers = this.collect(&submit, cx);
                                 let (session, id) = (submit.session.clone(), submit.id.clone());
                                 this.state.update(cx, |state, cx| match answers {
@@ -253,6 +290,9 @@ impl Asks {
                     .child(
                         Button::new(SharedString::from(format!("{id}:skip"))).ghost().small().label("Skip").on_click(
                             cx.listener(move |this, _, _, cx| {
+                                if this.again() {
+                                    return;
+                                }
                                 let (session, id) = (session.clone(), id.clone());
                                 this.state.update(cx, |state, cx| {
                                     state.call("skip the question", cx, |api| api.cancel_form(&session, &id))
@@ -327,6 +367,10 @@ fn describe(action: &str) -> String {
     }
 }
 
+fn preset(field: &FormField) -> Option<Value> {
+    if field.kind == "external" { Some(Value::Bool(true)) } else { field.default.clone() }
+}
+
 /// One field's answer in the type the server expects, or `None` when left empty.
 fn answer(field: &FormField, chosen: Vec<String>, typed: &str) -> Result<Option<Value>, String> {
     let own = (!typed.is_empty()).then(|| typed.to_owned());
@@ -368,5 +412,13 @@ mod tests {
         assert_eq!(answer(&field("string"), vec!["x".into()], "mine"), Ok(Some(json!("mine"))));
         assert_eq!(answer(&field("multiselect"), vec!["x".into()], "y"), Ok(Some(json!(["x", "y"]))));
         assert_eq!(answer(&field("string"), Vec::new(), ""), Ok(None));
+    }
+
+    #[test]
+    fn fields_nobody_fills_in_are_still_answered() {
+        assert_eq!(preset(&field("external")), Some(json!(true)));
+        let hidden = FormField { hidden: true, default: Some(json!("us")), ..field("string") };
+        assert_eq!(preset(&hidden), Some(json!("us")));
+        assert_eq!(preset(&field("string")), None);
     }
 }

@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use banyan_client::{Id, Millis, ToolKind, ToolState};
+use banyan_client::{Id, Millis, RunState, ToolKind, ToolState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::spinner::Spinner;
@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, ElementId, Hsla, SharedString, Stateful, Window, div, px, relative,
 };
 
-use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_text, group_label};
+use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_lines, diff_text, group_label, ran_later};
 use super::{Chat, MEASURE};
 use crate::settings::Settings;
 use crate::theme::Palette;
@@ -70,10 +70,14 @@ impl Chat {
             .into_any_element()
     }
 
-    fn load_older(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_older(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let Some(id) = state.shown().cloned() else { return };
-        if state.playhead.is_some() || state.store.transcript(&id).is_none_or(|known| known.older.is_none()) {
+        if state.playhead.is_some() {
+            return;
+        }
+        let Some(cursor) = state.store.transcript(&id).and_then(|known| known.older.clone()) else { return };
+        if !self.top.ask(&cursor) {
             return;
         }
         let state = self.state.clone();
@@ -90,16 +94,18 @@ impl Chat {
                     .items_end()
                     .gap_1()
                     .pt_2()
-                    .child(
-                        div()
-                            .max_w(relative(0.88))
-                            .px_3()
-                            .py_2()
-                            .rounded(px(12.))
-                            .bg(p.lifted)
-                            .line_height(relative(1.55))
-                            .child(TextView::markdown(ElementId::from(key.clone()), text.clone())),
-                    )
+                    .when(!text.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .max_w(relative(0.88))
+                                .px_3()
+                                .py_2()
+                                .rounded(px(12.))
+                                .bg(p.lifted)
+                                .line_height(relative(1.55))
+                                .child(text.clone()),
+                        )
+                    })
                     .when(!files.is_empty(), |card| {
                         card.child(
                             h_flex().flex_wrap().gap_1().children(files.iter().map(|file| chip(file.clone(), p))),
@@ -354,8 +360,7 @@ impl Chat {
         };
         let mut body = v_flex().pl_5().pt_1().gap_1();
         if let Some(diff) = diff {
-            let lines: Vec<&str> =
-                diff.lines().filter(|line| !line.starts_with("---") && !line.starts_with("+++")).collect();
+            let lines = diff_lines(&diff);
             cut |= lines.len() > DIFF_LINES && !whole;
             body =
                 body.child(mono(block(), cx).px_0().children(lines.into_iter().take(limit(DIFF_LINES)).map(|line| {
@@ -435,14 +440,7 @@ impl Chat {
         let child = delegation.child.as_deref().and_then(|id| state.store.session(id));
         let at = state.playhead;
         let run = child.filter(|_| at.is_none()).map(|child| child.run);
-        let status = match run {
-            _ if delegation.call.failed.is_some() => "Could not start",
-            Some(run) if run.is_live() => "Working",
-            Some(banyan_client::RunState::Failed) => "Failed",
-            Some(banyan_client::RunState::Interrupted) => "Stopped",
-            Some(_) => "Finished",
-            None => "",
-        };
+        let status = status(delegation.call.failed.is_some(), child.is_some(), run);
         let last = delegation
             .child
             .as_deref()
@@ -452,8 +450,11 @@ impl Chat {
                     banyan_client::MessageBody::Assistant(assistant) => {
                         assistant.content.iter().rev().find_map(|part| match part {
                             banyan_client::Part::Tool(tool) if at.is_none_or(|at| tool.time.created <= at) => {
-                                let (verb, target) =
-                                    words::describe(&tool.name, tool.state.input(), tool.state.is_live());
+                                let (verb, target) = words::describe(
+                                    &tool.name,
+                                    tool.state.input(),
+                                    ran_later(tool, at) || tool.state.is_live(),
+                                );
                                 Some(if target.is_empty() {
                                     format!("{verb} {}", tool.name)
                                 } else {
@@ -510,6 +511,18 @@ impl Chat {
                     }))
             })
             .into_any_element()
+    }
+}
+
+fn status(failed: bool, started: bool, run: Option<RunState>) -> &'static str {
+    match run {
+        _ if failed && !started => "Could not start",
+        Some(run) if run.is_live() => "Working",
+        Some(RunState::Interrupted) => "Stopped",
+        Some(RunState::Failed) => "Failed",
+        _ if failed => "Failed",
+        Some(_) => "Finished",
+        None => "",
     }
 }
 
@@ -600,21 +613,30 @@ fn offset_seconds(at: Millis) -> i64 {
     struct Tm {
         fields: [i32; 9],
         offset: core::ffi::c_long,
-        zone: *const u8,
+        zone: *const core::ffi::c_char,
     }
     unsafe extern "C" {
-        fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
+        fn localtime_r(time: *const core::ffi::c_long, out: *mut Tm) -> *mut Tm;
     }
     let time = (at / 1000.0) as i64;
     let mut out = Tm { fields: [0; 9], offset: 0, zone: std::ptr::null() };
     // SAFETY: `Tm` matches the layout of `struct tm` on Linux and macOS.
     let filled = unsafe { localtime_r(&time, &mut out) };
-    if filled.is_null() { 0 } else { out.offset.into() }
+    if filled.is_null() { 0 } else { out.offset }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::capped;
+    use super::{RunState, capped, status};
+
+    #[test]
+    fn a_subagent_that_ran_did_start() {
+        assert_eq!(status(true, false, None), "Could not start");
+        assert_eq!(status(true, true, Some(RunState::Interrupted)), "Stopped");
+        assert_eq!(status(true, true, Some(RunState::Idle)), "Failed");
+        assert_eq!(status(true, true, None), "Failed");
+        assert_eq!(status(false, true, Some(RunState::Idle)), "Finished");
+    }
 
     #[test]
     fn long_output_is_cut_by_lines_and_length() {

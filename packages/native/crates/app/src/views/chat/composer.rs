@@ -18,6 +18,8 @@ use gpui_kit::{
     Point, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
+use rustc_hash::FxHashMap;
+
 use super::MEASURE;
 use crate::state::{AppState, Signal};
 use crate::theme::Palette;
@@ -50,9 +52,37 @@ struct Entry {
     pick: Pick,
 }
 
+#[derive(Clone)]
 struct Attached {
     label: SharedString,
     file: PromptFile,
+}
+
+#[derive(Clone, Default)]
+struct Draft {
+    text: String,
+    attached: Vec<Attached>,
+}
+
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.attached.is_empty()
+    }
+
+    fn then(mut self, later: Draft) -> Draft {
+        if !self.text.is_empty() && !later.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&later.text);
+        self.attached.extend(later.attached);
+        self
+    }
+}
+
+struct Sent {
+    session: Option<Id>,
+    command: bool,
+    draft: Draft,
 }
 
 pub struct Composer {
@@ -66,6 +96,9 @@ pub struct Composer {
     selected: usize,
     scroll: UniformListScrollHandle,
     attached: Vec<Attached>,
+    shown: Option<Id>,
+    drafts: FxHashMap<Option<Id>, Draft>,
+    sent: Vec<Sent>,
     queue: bool,
     found: Vec<String>,
     finding: Option<Task<()>>,
@@ -92,12 +125,16 @@ impl Composer {
                 Signal::Active | Signal::Focus => {
                     this.menu = None;
                     this.queue = false;
+                    this.switch(window, cx);
                     this.focus(window, cx);
                     cx.notify();
                 }
-                Signal::Store(Change::Session(_) | Change::Sessions | Change::Inbox(_) | Change::Catalog) => {
-                    cx.notify()
+                Signal::Store(Change::Inbox(session)) => {
+                    this.arrived(session, cx);
+                    cx.notify();
                 }
+                Signal::Store(Change::Session(_) | Change::Sessions | Change::Catalog) => cx.notify(),
+                Signal::Notice(text) => this.failed(text, window, cx),
                 Signal::Ask(text) => {
                     this.input.update(cx, |input, cx| input.insert(text.clone(), window, cx));
                     this.focus(window, cx);
@@ -106,6 +143,7 @@ impl Composer {
             }),
         ];
         input.update(cx, |input, cx| input.focus(window, cx));
+        let shown = state.read(cx).shown().cloned();
         Self {
             state,
             input,
@@ -116,6 +154,9 @@ impl Composer {
             selected: 0,
             scroll: UniformListScrollHandle::new(),
             attached: Vec::new(),
+            shown,
+            drafts: FxHashMap::default(),
+            sent: Vec::new(),
             queue: false,
             found: Vec::new(),
             finding: None,
@@ -136,19 +177,93 @@ impl Composer {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
-        if text.is_empty() && self.attached.is_empty() {
+        if text.is_empty() && self.attached.is_empty() || self.shown.is_none() && self.starting() {
             return;
         }
         let running = self.running(cx).is_some();
+        let draft = Draft { text: text.clone(), attached: std::mem::take(&mut self.attached) };
+        let files = draft.attached.iter().map(|attached| attached.file.clone()).collect();
+        let command = {
+            let state = self.state.read(cx);
+            let name = text.strip_prefix('/').and_then(|text| text.split(char::is_whitespace).next());
+            name.is_some_and(|name| state.store.commands.iter().any(|command| command.name == name))
+        };
+        if command {
+            self.sent.retain(|sent| !sent.command);
+        }
+        if self.state.read(cx).demo.is_none() {
+            self.sent.push(Sent { session: self.shown.clone(), command, draft });
+        }
         let prompt = Prompt {
             text,
-            files: self.attached.drain(..).map(|attached| attached.file).collect(),
+            files,
             delivery: running.then_some(if self.queue { Delivery::Queue } else { Delivery::Steer }),
             ..Default::default()
         };
         self.menu = None;
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         self.state.update(cx, |state, cx| state.send(prompt, cx));
+        cx.notify();
+    }
+
+    fn starting(&self) -> bool {
+        self.sent.iter().any(|sent| sent.session.is_none())
+    }
+
+    fn switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.state.read(cx).shown().cloned();
+        if next == self.shown {
+            return;
+        }
+        let last = std::mem::replace(&mut self.shown, next.clone());
+        let store = &self.state.read(cx).store;
+        let created = next
+            .as_ref()
+            .and_then(|id| store.transcript(id))
+            .is_some_and(|known| known.loaded && known.messages.is_empty());
+        if created && self.starting() {
+            for sent in self.sent.iter_mut().filter(|sent| sent.session.is_none()) {
+                sent.session = next.clone();
+            }
+            if last.is_none() {
+                return;
+            }
+        }
+        let left =
+            Draft { text: self.input.read(cx).value().to_string(), attached: std::mem::take(&mut self.attached) };
+        if !left.is_empty() {
+            self.drafts.insert(last, left);
+        }
+        let draft = self.drafts.remove(&next).unwrap_or_default();
+        self.attached = draft.attached;
+        self.write(draft.text, window, cx);
+    }
+
+    fn arrived(&mut self, session: &Id, cx: &App) {
+        let Some(items) = self.state.read(cx).store.inbox.get(session) else { return };
+        let known = |sent: &Sent| {
+            !sent.command
+                && sent.session.as_ref() == Some(session)
+                && items.iter().any(|item| item.text() == sent.draft.text)
+        };
+        if let Some(ix) = self.sent.iter().position(known) {
+            self.sent.remove(ix);
+        }
+    }
+
+    fn failed(&mut self, notice: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.sent.iter().position(|sent| lost(sent, notice)) else { return };
+        let sent = self.sent.remove(ix);
+        if sent.session != self.shown {
+            let later = self.drafts.remove(&sent.session).unwrap_or_default();
+            self.drafts.insert(sent.session, sent.draft.then(later));
+            return;
+        }
+        let later =
+            Draft { text: self.input.read(cx).value().to_string(), attached: std::mem::take(&mut self.attached) };
+        let draft = sent.draft.then(later);
+        self.attached = draft.attached;
+        self.write(draft.text, window, cx);
         cx.notify();
     }
 
@@ -244,13 +359,15 @@ impl Composer {
 
     /// Lists what the open menu offers.
     fn fill(&mut self, cx: &mut Context<Self>) {
-        let value = self.input.read(cx).value();
+        let input = self.input.read(cx);
+        let value = input.value();
+        let before = &value[..input.cursor().min(value.len())];
         let state = self.state.read(cx);
         let entry = |label: String, hint: String, pick: Pick| Entry { label: label.into(), hint: hint.into(), pick };
         let entries: Vec<Entry> = match self.menu {
             None => Vec::new(),
             Some(Menu::Commands) => {
-                let query = command_query(&value).unwrap_or_default().to_lowercase();
+                let query = command_query(before).unwrap_or_default().to_lowercase();
                 state
                     .store
                     .commands
@@ -361,7 +478,11 @@ impl Composer {
         let Some(entry) = self.entries.get(ix).cloned() else { return };
         match entry.pick {
             Pick::Heading => return,
-            Pick::Command(name) => self.write(format!("/{name} "), window, cx),
+            Pick::Command(name) => {
+                let input = self.input.read(cx);
+                let text = with_command(&name, &input.value(), input.cursor());
+                self.write(text, window, cx);
+            }
             Pick::File(path) => {
                 let value = self.input.read(cx).value();
                 let cursor = self.input.read(cx).cursor().min(value.len());
@@ -598,47 +719,53 @@ impl Render for Composer {
             ))
         };
         let controls = h_flex()
+            .flex_wrap()
             .gap_1()
             .child(picker("pick-model", model_name, Menu::Models, cx).tooltip("Model"))
             .when_some(variant, |row, variant| {
                 row.child(picker("pick-variant", variant, Menu::Variants, cx).tooltip("Model variant"))
             })
             .child(picker("pick-agent", agent_name, Menu::Agents, cx).tooltip("Agent"))
-            .child(div().flex_1())
-            .when(running, |row| {
-                row.child(
-                    Button::new("queue")
-                        .ghost()
-                        .xsmall()
-                        .label("Queue for after")
-                        .selected(self.queue)
-                        .tooltip("Send after the agent finishes, instead of steering it now")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.queue = !this.queue;
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(if running && empty {
-                Button::new("stop")
-                    .small()
-                    .label("Stop")
-                    .tooltip("Stop the agent (Esc)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(id) = this.running(cx) {
-                            this.state.update(cx, |state, cx| state.interrupt(&id, cx));
-                        }
-                    }))
-                    .into_any_element()
-            } else {
-                Button::new("send")
-                    .primary()
-                    .small()
-                    .icon(IconName::ArrowUp)
-                    .tooltip("Send (Enter)")
-                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-                    .into_any_element()
-            });
+            .child(
+                h_flex()
+                    .flex_none()
+                    .ml_auto()
+                    .gap_1()
+                    .when(running, |row| {
+                        row.child(
+                            Button::new("queue")
+                                .ghost()
+                                .xsmall()
+                                .label("Queue for after")
+                                .selected(self.queue)
+                                .tooltip("Send after the agent finishes, instead of steering it now")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.queue = !this.queue;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(if running && empty {
+                        Button::new("stop")
+                            .small()
+                            .label("Stop")
+                            .tooltip("Stop the agent (Esc)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(id) = this.running(cx) {
+                                    this.state.update(cx, |state, cx| state.interrupt(&id, cx));
+                                }
+                            }))
+                            .into_any_element()
+                    } else {
+                        Button::new("send")
+                            .primary()
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .tooltip("Send (Enter)")
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                            .into_any_element()
+                    }),
+            );
         let queued = self.queued(p, cx);
         let attached = h_flex().flex_wrap().gap_1().children(self.attached.iter().enumerate().map(|(ix, attached)| {
             h_flex()
@@ -707,6 +834,19 @@ fn command_query(before: &str) -> Option<&str> {
     before.strip_prefix('/').filter(|query| !query.contains(char::is_whitespace))
 }
 
+fn with_command(name: &str, value: &str, cursor: usize) -> String {
+    format!("/{name} {}", value.get(cursor..).unwrap_or_default().trim_start())
+}
+
+fn lost(sent: &Sent, notice: &str) -> bool {
+    let what = match (&sent.session, sent.command) {
+        (None, _) => "Could not start a session",
+        (Some(_), true) => "Could not run the command",
+        (Some(_), false) => "Could not send the message",
+    };
+    notice.starts_with(what)
+}
+
 /// The file being named: an `@word` that ends the text before the cursor.
 fn file_query(before: &str) -> Option<&str> {
     let word = before.rsplit(char::is_whitespace).next()?;
@@ -714,8 +854,13 @@ fn file_query(before: &str) -> Option<&str> {
 }
 
 fn file_uri(path: &Path) -> String {
-    let path = path.to_string_lossy().replace('\\', "/");
+    let path = path.to_string_lossy();
+    let shared = path.starts_with(r"\\");
+    let path = path.replace('\\', "/");
     let escaped = path.replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
+    if shared {
+        return format!("file:{escaped}");
+    }
     let slash = if escaped.starts_with('/') { "" } else { "/" };
     format!("file://{slash}{escaped}")
 }
@@ -735,8 +880,35 @@ mod tests {
     }
 
     #[test]
+    fn picking_a_command_keeps_what_follows_it() {
+        assert_eq!(with_command("review", "/rev", 4), "/review ");
+        assert_eq!(with_command("review", "/rev the login page", 4), "/review the login page");
+        assert_eq!(with_command("review", "/revthe login page", 4), "/review the login page");
+    }
+
+    #[test]
+    fn unsent_text_goes_in_front_of_what_was_typed_since() {
+        let draft = |text: &str| Draft { text: text.into(), attached: Vec::new() };
+        assert_eq!(draft("one").then(draft("")).text, "one");
+        assert_eq!(draft("").then(draft("two")).text, "two");
+        assert_eq!(draft("one").then(draft("two")).text, "one\n\ntwo");
+    }
+
+    #[test]
+    fn a_failure_is_matched_to_the_message_it_lost() {
+        let sent =
+            |session: Option<&str>, command| Sent { session: session.map(Id::from), command, draft: Draft::default() };
+        assert!(lost(&sent(None, false), "Could not start a session: no"));
+        assert!(lost(&sent(Some("a"), false), "Could not send the message: no"));
+        assert!(lost(&sent(Some("a"), true), "Could not run the command: no"));
+        assert!(!lost(&sent(Some("a"), false), "Could not load the session: no"));
+        assert!(!lost(&sent(Some("a"), false), "Could not run the command: no"));
+    }
+
+    #[test]
     fn paths_become_file_links() {
         assert_eq!(file_uri(Path::new("C:\\my code\\a#1.rs")), "file:///C:/my%20code/a%231.rs");
         assert_eq!(file_uri(Path::new("/srv/a.rs")), "file:///srv/a.rs");
+        assert_eq!(file_uri(Path::new(r"\\wsl$\Ubuntu\home\a b.rs")), "file://wsl$/Ubuntu/home/a%20b.rs");
     }
 }

@@ -116,10 +116,16 @@ impl Builder {
     }
 
     /// `until` is the moment being looked at. `revert` hides that message and everything after.
-    pub fn rows(&mut self, messages: &[Message], until: Option<Millis>, revert: Option<&str>) -> Vec<Row> {
+    pub fn rows(
+        &mut self,
+        messages: &[Message],
+        partial: bool,
+        until: Option<Millis>,
+        revert: Option<&str>,
+    ) -> Vec<Row> {
         let mut rows: Vec<Row> = Vec::with_capacity(messages.len() * 2);
         let mut group: Vec<(SharedString, Rc<Item>)> = Vec::new();
-        let mut turn = Turn::default();
+        let mut turn = Turn { partial, ..Default::default() };
         for message in messages {
             if revert.is_some_and(|id| id == &*message.id) {
                 break;
@@ -155,6 +161,7 @@ impl Builder {
 
 #[derive(Default)]
 struct Turn {
+    partial: bool,
     start: Option<Millis>,
     cost: f64,
     files: Vec<SharedString>,
@@ -185,6 +192,7 @@ impl Turn {
 
     fn end(&mut self, message: &Message, outcome: Option<Outcome>, error: Option<&str>) -> Row {
         let turn = std::mem::take(self);
+        let turn = if turn.partial { Turn::default() } else { turn };
         let seconds = turn.start.map(|start| (message.time.created - start) / 1000.0);
         let tone = match outcome {
             Some(Outcome::Failed) => Tone::Error,
@@ -277,6 +285,7 @@ pub fn group_label(items: &[Rc<Item>]) -> String {
 /// so checking 5,000 messages costs next to nothing.
 fn fingerprint(message: &Message, until: Option<Millis>) -> u64 {
     let mut hash = DefaultHasher::new();
+    ended(message, until).hash(&mut hash);
     match &message.body {
         MessageBody::Assistant(assistant) => {
             let shown = visible(assistant, until);
@@ -334,8 +343,12 @@ fn visible(assistant: &Assistant, until: Option<Millis>) -> usize {
         .unwrap_or(assistant.content.len())
 }
 
+fn ended(message: &Message, until: Option<Millis>) -> bool {
+    message.time.completed.is_some_and(|done| until.is_none_or(|at| done <= at))
+}
+
 /// The call had not finished yet at the moment looked at.
-fn ran_later(tool: &ToolPart, until: Option<Millis>) -> bool {
+pub fn ran_later(tool: &ToolPart, until: Option<Millis>) -> bool {
     until.is_some_and(|at| tool.time.completed.is_some_and(|done| done > at))
 }
 
@@ -364,15 +377,16 @@ fn build(message: &Message, until: Option<Millis>) -> Vec<(SharedString, Rc<Item
         }
         MessageBody::Skill { name } => note(format!("Loaded the {name} skill"), None, Tone::Quiet),
         MessageBody::Shell { command, status, exit, output, shell } => {
-            let failed = exit.is_some_and(|code| code != 0.0);
+            let live = status == "running" || (message.time.completed.is_some() && !ended(message, until));
+            let failed = !live && exit.is_some_and(|code| code != 0.0);
             one(Item::Tool(Call {
                 message: message.id.clone(),
                 id: shell.clone(),
                 kind: ToolKind::Shell,
-                verb: if status == "running" { "Running" } else { "Ran" }.into(),
+                verb: if live { "Running" } else { "Ran" }.into(),
                 target: first_line(command).into(),
                 stats: None,
-                live: status == "running",
+                live,
                 failed: failed.then(|| {
                     output
                         .as_ref()
@@ -413,7 +427,7 @@ fn build_assistant(message: &Message, assistant: &Assistant, until: Option<Milli
                     Item::Thought {
                         text: text.clone().into(),
                         seconds: time.zip(done).map(|(time, done)| (done - time.created) / 1000.0),
-                        live: done.is_none() && message.time.completed.is_none(),
+                        live: done.is_none() && !ended(message, until),
                     }
                 }
                 Part::Tool(tool) => tool_item(&message.id, tool, ran_later(tool, until)),
@@ -500,11 +514,25 @@ pub fn diff_text(input: Option<&Value>, metadata: Option<&Value>) -> Option<Stri
     )
 }
 
+pub fn diff_lines(diff: &str) -> Vec<&str> {
+    let lines: Vec<&str> = diff.lines().collect();
+    let header = |ix: usize| {
+        let starts = |ix: usize, with: &str| lines.get(ix).is_some_and(|line| line.starts_with(with));
+        starts(ix, "--- ") && starts(ix + 1, "+++ ") && lines.get(ix + 2).is_none_or(|line| line.starts_with("@@"))
+    };
+    let hidden =
+        |ix: usize| header(ix) || (ix > 0 && header(ix - 1)) || (lines[ix].starts_with("=====") && header(ix + 1));
+    (0..lines.len()).filter(|&ix| !hidden(ix)).map(|ix| lines[ix]).collect()
+}
+
 fn tool_item(message: &Id, tool: &ToolPart, running_then: bool) -> Item {
     let input = tool.state.input();
     let live = running_then || tool.state.is_live();
     let kind = ToolKind::of(&tool.name);
-    let (verb, target) = words::describe(&tool.name, input, live);
+    let (verb, mut target) = words::describe(&tool.name, input, live);
+    if target.is_empty() && kind == ToolKind::Edit && !running_then {
+        target = words::changed(tool.state.metadata());
+    }
     let failed = match &tool.state {
         ToolState::Error { error, .. } if !running_then => Some(first_line(&error.message)),
         // A command that exits with an error completes as a tool call but failed for the reader.
@@ -586,7 +614,7 @@ mod tests {
                 ],
             ),
         ];
-        let rows = Builder::default().rows(&messages, None, None);
+        let rows = Builder::default().rows(&messages, false, None, None);
         assert_eq!(rows.len(), 2);
         let Kind::Group(items) = &rows[0].kind else { panic!("expected a group") };
         assert_eq!(group_label(items), "Read 2 files, searched once");
@@ -607,12 +635,12 @@ mod tests {
             assistant("m2", 90.0, vec![Part::Text { text: "later".into() }]),
         ];
         let mut builder = Builder::default();
-        let rows = builder.rows(&messages, Some(15.0), None);
+        let rows = builder.rows(&messages, false, Some(15.0), None);
         assert_eq!(rows.len(), 1);
         let Kind::One(item) = &rows[0].kind else { panic!("expected one") };
         let Item::Tool(call) = &**item else { panic!("expected a tool") };
         assert!(call.live, "it had not finished at that moment");
-        assert_eq!(builder.rows(&messages, None, None).len(), 3);
+        assert_eq!(builder.rows(&messages, false, None, None).len(), 3);
     }
 
     #[test]
@@ -622,9 +650,9 @@ mod tests {
             assistant("m2", 2.0, vec![Part::Text { text: "two".into() }]),
         ];
         let mut builder = Builder::default();
-        let before = builder.rows(&messages, None, None);
+        let before = builder.rows(&messages, false, None, None);
         messages[1] = assistant("m2", 2.0, vec![Part::Text { text: "two more".into() }]);
-        let after = builder.rows(&messages, None, None);
+        let after = builder.rows(&messages, false, None, None);
         assert!(before[0].same(&after[0]));
         assert!(!before[1].same(&after[1]));
     }
@@ -637,10 +665,22 @@ mod tests {
             assistant("m2", 3_000.0, Vec::new()),
             message("i", 135_000.0, MessageBody::Idle { outcome: Some(Outcome::Succeeded), error: None }),
         ];
-        let rows = Builder::default().rows(&messages, None, None);
+        let rows = Builder::default().rows(&messages, false, None, None);
         let Some(Kind::End { text, files, .. }) = rows.last().map(|row| &row.kind) else { panic!("no end") };
         assert_eq!(&**text, "Done · 2m 14s · $0.50 · 1 file changed");
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn a_turn_that_began_on_an_older_page_gives_no_totals() {
+        let idle = message("i", 9_000.0, MessageBody::Idle { outcome: Some(Outcome::Succeeded), error: None });
+        let messages = [assistant("m80", 3_000.0, Vec::new()), idle];
+        let end = |rows: Vec<Row>| match &rows.last().map(|row| &row.kind) {
+            Some(Kind::End { text, .. }) => text.to_string(),
+            _ => panic!("no end"),
+        };
+        assert_eq!(end(Builder::default().rows(&messages, true, None, None)), "Done");
+        assert_eq!(end(Builder::default().rows(&messages, false, None, None)), "Done · 6s · $0.25 · 1 file changed");
     }
 
     #[test]
@@ -658,9 +698,9 @@ mod tests {
             })
             .collect();
         let mut builder = Builder::default();
-        assert_eq!(builder.rows(&messages, None, None).len(), 10_000);
+        assert_eq!(builder.rows(&messages, false, None, None).len(), 10_000);
         let started = std::time::Instant::now();
-        assert_eq!(builder.rows(&messages, None, None).len(), 10_000);
+        assert_eq!(builder.rows(&messages, false, None, None).len(), 10_000);
         assert!(started.elapsed().as_millis() < 100, "{:?}", started.elapsed());
     }
 
@@ -670,5 +710,71 @@ mod tests {
         assert_eq!(diff_text(None, Some(&patch)).as_deref(), Some("@@\n-a\n+b"));
         let input = json!({"oldString": "a", "newString": "b"});
         assert_eq!(diff_text(Some(&input), None).as_deref(), Some("-a\n+b"));
+    }
+
+    #[test]
+    fn a_removed_comment_stays_in_the_diff() {
+        let patch = "--- a.sql\n+++ a.sql\n@@ -1,2 +1,2 @@\n--- old note\n+++ new note\n select 1;";
+        assert_eq!(diff_lines(patch), ["@@ -1,2 +1,2 @@", "--- old note", "+++ new note", " select 1;"]);
+        assert_eq!(diff_lines("--- old note\n+select 1;"), ["--- old note", "+select 1;"]);
+        let two = "--- a\n+++ a\n@@ -1 +1 @@\n-a\n+b\n--- c\n+++ c\n@@ -1 +1 @@\n-c\n+d";
+        let named = "=====\n--- a\n+++ a\n@@ -1 +1 @@\n-a";
+        assert_eq!(diff_lines(named), ["@@ -1 +1 @@", "-a"]);
+        assert_eq!(diff_lines(two), ["@@ -1 +1 @@", "-a", "+b", "@@ -1 +1 @@", "-c", "+d"]);
+    }
+
+    #[test]
+    fn a_failure_shows_once_the_moment_reaches_it() {
+        let mut failed = assistant("m1", 10.0, vec![Part::Text { text: "one".into() }]);
+        failed.time.completed = Some(50.0);
+        let MessageBody::Assistant(body) = &mut failed.body else { unreachable!() };
+        body.error = Some(banyan_client::StructuredError { message: "overloaded".into(), ..Default::default() });
+        let messages = [failed];
+        let mut builder = Builder::default();
+        assert_eq!(builder.rows(&messages, false, Some(20.0), None).len(), 1);
+        assert_eq!(builder.rows(&messages, false, Some(60.0), None).len(), 2);
+        assert_eq!(builder.rows(&messages, false, None, None).len(), 2);
+    }
+
+    #[test]
+    fn thinking_ends_with_its_step() {
+        let thought =
+            Part::Reasoning { text: "hm".into(), time: Some(PartTime { created: 10.0, ..Default::default() }) };
+        let mut messages = [assistant("m1", 10.0, vec![thought])];
+        let live = |rows: &[Row]| {
+            let Kind::One(item) = &rows[0].kind else { panic!("expected one") };
+            matches!(&**item, Item::Thought { live: true, .. })
+        };
+        let mut builder = Builder::default();
+        assert!(live(&builder.rows(&messages, false, None, None)));
+        messages[0].time.completed = Some(40.0);
+        assert!(!live(&builder.rows(&messages, false, None, None)));
+        assert!(live(&builder.rows(&messages, false, Some(20.0), None)));
+        assert!(!live(&builder.rows(&messages, false, Some(45.0), None)));
+    }
+
+    #[test]
+    fn a_command_of_the_user_is_still_running_in_the_past() {
+        let mut shell = message(
+            "s1",
+            10.0,
+            MessageBody::Shell {
+                command: "bun test".into(),
+                status: "exited".into(),
+                exit: Some(1.0),
+                output: None,
+                shell: "1".into(),
+            },
+        );
+        shell.time.completed = Some(50.0);
+        let messages = [shell];
+        let mut builder = Builder::default();
+        let call = |rows: &[Row]| {
+            let Kind::One(item) = &rows[0].kind else { panic!("expected one") };
+            let Item::Tool(call) = &**item else { panic!("expected a tool") };
+            (call.live, call.failed.is_some())
+        };
+        assert_eq!(call(&builder.rows(&messages, false, None, None)), (false, true));
+        assert_eq!(call(&builder.rows(&messages, false, Some(20.0), None)), (true, false));
     }
 }
