@@ -7,6 +7,7 @@ mod gantt;
 pub mod kit;
 mod receipts;
 pub mod study;
+mod versus;
 mod waste;
 mod why;
 
@@ -45,5 +46,11 @@ pub const LENSES: &[Lens] = &[
         name: "Critical path",
         about: "Every agent over time, the chain of work that set the finish, and what could have gone faster.",
         build: gantt::build,
+    },
+    Lens {
+        id: "versus",
+        name: "Side by side",
+        about: "Two sessions compared: the numbers, where they went different ways, and what each did to the same files.",
+        build: versus::build,
     },
 ];
