@@ -1,12 +1,14 @@
 //! Colours by role, and how they map onto the component kit's theme.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use banyan_client::{RunState, ToolKind};
 use gpui_kit::base::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
 use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, Window, px, rgb};
 
+use crate::readable::{self, Readable};
 use crate::settings::{Appearance, CustomScheme, Settings};
 
 /// Declares the palette once, so settings can list and edit every role by name.
@@ -302,6 +304,9 @@ pub fn install(window: &mut Window, cx: &mut App) {
     };
     let scheme = cx.try_global::<Preview>().and_then(|preview| preview.0.clone()).unwrap_or(settings.scheme.clone());
     let p = effective(&settings, &scheme, mode.is_dark());
+    let clear = settings.access.readable_colors;
+    let Readable { palette: p, selection } =
+        if clear { readable::readable(p) } else { Readable { palette: p, selection: 0.3 } };
     if !cx.has_global::<KitFonts>() {
         let theme = Theme::global(cx);
         cx.set_global(KitFonts(theme.font_family.clone(), theme.mono_font_family.clone()));
@@ -326,7 +331,7 @@ pub fn install(window: &mut Window, cx: &mut App) {
         c.input = p.line_strong;
         c.ring = p.lime;
         c.caret = p.text;
-        c.selection = p.lime.opacity(0.3);
+        c.selection = p.lime.opacity(selection);
         c.muted = p.lifted;
         c.muted_foreground = p.faint;
         c.accent = p.lifted;
@@ -383,6 +388,15 @@ pub fn install(window: &mut Window, cx: &mut App) {
         c.window_border = p.line;
         c.drag_border = p.lime;
         // Dialogs and a few other parts read this second copy.
+        if clear {
+            // The kit has its own red for dangerous buttons and grey for table heads, and a pressed button
+            // wears the border colour.
+            c.table_head_foreground = p.faint;
+            (c.danger_foreground, c.button_danger_foreground) = (p.bg, p.bg);
+            (c.button_danger, c.button_danger_hover, c.button_danger_active) = (p.coral, p.coral, p.coral);
+            (c.secondary_active, c.button_active, c.button_secondary_active) = (p.line, p.line, p.line);
+            theme.highlight_theme = Arc::new(readable::syntax(&theme.highlight_theme, &p));
+        }
         theme.tokens = ThemeTokens::from(&theme.colors);
     });
     cx.refresh_windows();

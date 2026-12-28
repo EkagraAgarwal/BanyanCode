@@ -35,6 +35,14 @@ impl Default for Effects {
     }
 }
 
+/// Help for people who see less well. Everything is off or neutral until asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Access {
+    /// Moves the lightness of colours that are hard to read just far enough, in any scheme.
+    pub readable_colors: bool,
+}
+
 /// What shows through the window. The Windows 11 materials fall back to solid elsewhere.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -140,6 +148,7 @@ pub struct Settings {
     pub light_colors: BTreeMap<String, String>,
     pub window: WindowStyle,
     pub effects: Effects,
+    pub access: Access,
     pub show_sessions: bool,
     pub show_chat: bool,
     pub show_timeline: bool,
@@ -176,6 +185,7 @@ impl Default for Settings {
             light_colors: BTreeMap::new(),
             window: WindowStyle::default(),
             effects: Effects::default(),
+            access: Access::default(),
             show_sessions: true,
             show_chat: true,
             show_timeline: true,
