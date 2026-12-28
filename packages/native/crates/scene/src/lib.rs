@@ -8,6 +8,7 @@ pub mod anim;
 pub mod camera;
 pub mod graph;
 pub mod math;
+pub mod sketch;
 pub mod timeline;
 pub mod tree;
 
