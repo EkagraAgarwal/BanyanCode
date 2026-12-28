@@ -7,12 +7,14 @@
 //! * [`events`]: the reconnecting server event stream.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`demo`]: a scripted session that needs no server and no model.
+//! * [`practice`]: a scripted server for learning, which the app talks to like the real one.
 
 pub mod api;
 pub mod demo;
 pub mod discovery;
 pub mod events;
 pub mod model;
+pub mod practice;
 pub mod pty;
 pub mod runtime;
 pub mod store;
