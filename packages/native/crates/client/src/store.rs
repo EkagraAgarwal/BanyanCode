@@ -293,6 +293,9 @@ impl Store {
         let seen = messages.iter().map(last_moment).fold(0.0, f64::max);
         let mut transcript = Transcript { messages, older, loaded: true, seen, ..Default::default() };
         transcript.reindex();
+        if let Some(items) = self.inbox.get_mut(session) {
+            items.retain(|item| transcript.get(&item.id).is_none());
+        }
         let mut copy = Store::default();
         copy.transcripts.insert(session.clone(), transcript);
         for (event, item) in self.recent.get(session).into_iter().flatten().filter(|(event, _)| event.created >= seen) {

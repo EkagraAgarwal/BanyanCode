@@ -501,6 +501,16 @@ fn an_event_the_loaded_copy_already_holds_adds_nothing() {
 }
 
 #[test]
+fn a_queued_message_delivered_while_away_is_no_longer_queued() {
+    let mut feed = Feed::new();
+    feed.enqueue("msg_1", "one", "queue");
+    feed.enqueue("msg_2", "two", "queue");
+    feed.store.set_messages(&"ses_1".into(), vec![user("msg_1", 9.0)], None);
+    let queued: Vec<_> = feed.store.inbox["ses_1"].iter().map(|item| &*item.id).collect();
+    assert_eq!(queued, ["msg_2"]);
+}
+
+#[test]
 fn an_older_step_still_on_its_way_does_not_end_the_running_one() {
     let mut feed = Feed::new();
     let step = json!({ "id": "msg_b", "type": "assistant", "agent": "build", "time": { "created": 9.0 },
