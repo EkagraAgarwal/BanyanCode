@@ -44,7 +44,7 @@ fn main() {
         shell::bind_keys(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
-            window_min_size: Some(size(px(760.), px(520.))),
+            window_min_size: Some(size(px(860.), px(520.))),
             app_id: Some("banyancode-desktop".into()),
             ..TitleBar::window_options()
         };

@@ -286,8 +286,10 @@ impl Shell {
             .min_w_0()
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
             .child(
-                h_flex().h(px(48.)).px_3().flex_none().child(
+                h_flex().min_h(px(48.)).py(px(5.)).px_3().flex_none().child(
                     h_flex()
+                        .min_w_0()
+                        .flex_wrap()
                         .p(px(3.))
                         .gap(px(2.))
                         .rounded(px(10.))
