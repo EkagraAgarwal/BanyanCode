@@ -7,6 +7,8 @@ The server stays the source of truth.
 The app calls the API and waits for the event that answers it.
 It never edits session data itself.
 
+New here? Read [the guide](docs/guide.md).
+
 ## What it shows
 
 - **Grove:** the open session as a voxel tree. The lead agent is the trunk and every subagent is a limb.
