@@ -15,7 +15,7 @@ use crate::alerts::Alerts;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{chat, fleet, grove, map, palette, performance, review, sessions, settings, terminal, timeline};
 
 actions!(
     banyan,
@@ -26,6 +26,7 @@ actions!(
         ToggleSessions,
         ToggleChat,
         ToggleTimeline,
+        TogglePerformance,
         ShowGrove,
         ShowMap,
         ShowFleet,
@@ -52,6 +53,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("b"), ToggleSessions, None),
         KeyBinding::new(main_key!("j"), ToggleChat, None),
         KeyBinding::new(main_key!("shift-t"), ToggleTimeline, None),
+        KeyBinding::new(main_key!("shift-f12"), TogglePerformance, None),
         KeyBinding::new(main_key!("1"), ShowGrove, None),
         KeyBinding::new(main_key!("2"), ShowMap, None),
         KeyBinding::new(main_key!("3"), ShowFleet, None),
@@ -110,6 +112,7 @@ pub struct Shell {
     terminal: Entity<terminal::Terminal>,
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
+    performance: Entity<performance::Performance>,
     alerts: Alerts,
     _subscriptions: Vec<Subscription>,
 }
@@ -158,6 +161,7 @@ impl Shell {
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
+            performance: cx.new(|cx| performance::Performance::new(state.clone(), window, cx)),
             outline: Outline::of(state.read(cx)),
             alerting: false,
             state,
@@ -352,9 +356,14 @@ impl Render for Shell {
         let settings = Settings::get(cx);
         let (show_sessions, show_chat, chat_width) = (settings.show_sessions, settings.show_chat, settings.chat_width);
         let (see_sidebars, see_chat) = (settings.window.see_sidebars, settings.window.see_chat);
+        let performance = settings.show_performance.then(|| self.performance.clone());
+        if let Some(panel) = &performance {
+            panel.read(cx).begin();
+        }
         let stage = self.stage(p, cx).into_any_element();
         v_flex()
             .id("shell")
+            .relative()
             .track_focus(&self.focus)
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
@@ -365,6 +374,9 @@ impl Render for Shell {
             .on_action(|_: &ToggleSessions, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions))
             .on_action(|_: &ToggleChat, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat))
             .on_action(|_: &ToggleTimeline, _, cx| Settings::change(cx, |s| s.show_timeline = !s.show_timeline))
+            .on_action(|_: &TogglePerformance, _, cx| {
+                Settings::change(cx, |s| s.show_performance = !s.show_performance)
+            })
             .on_action(cx.listener(|this, _: &ShowGrove, _, cx| this.show(Stage::Grove, cx)))
             .on_action(cx.listener(|this, _: &ShowMap, _, cx| this.show(Stage::Map, cx)))
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
@@ -408,6 +420,7 @@ impl Render for Shell {
                         stage
                     })),
             )
+            .children(performance)
     }
 }
 

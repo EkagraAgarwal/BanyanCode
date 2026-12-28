@@ -90,6 +90,8 @@ pub struct AppState {
     /// Picked in the composer for the next new session. None leaves the server's default.
     pub new_agent: Option<String>,
     pub new_model: Option<ModelRef>,
+    /// Events applied since the start.
+    pub events: u64,
     loading: HashSet<Id>,
     /// The connection to the service; dropping it disconnects.
     _link: Option<Task<()>>,
@@ -115,6 +117,7 @@ impl AppState {
             demo: None,
             new_agent: None,
             new_model: None,
+            events: 0,
             loading: HashSet::new(),
             _link: None,
         };
@@ -451,6 +454,7 @@ impl AppState {
 
     /// Folds one event into the store and notes what changed, each equal change once.
     fn absorb(&mut self, event: &Event, changes: &mut Vec<Change>, cx: &mut Context<Self>) {
+        self.events += 1;
         let new = self.store.apply(event);
         if event.kind == "session.deleted" {
             self.tell(changes, cx);
