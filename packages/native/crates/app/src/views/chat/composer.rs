@@ -244,13 +244,15 @@ impl Composer {
 
     /// Lists what the open menu offers.
     fn fill(&mut self, cx: &mut Context<Self>) {
-        let value = self.input.read(cx).value();
+        let input = self.input.read(cx);
+        let value = input.value();
+        let before = &value[..input.cursor().min(value.len())];
         let state = self.state.read(cx);
         let entry = |label: String, hint: String, pick: Pick| Entry { label: label.into(), hint: hint.into(), pick };
         let entries: Vec<Entry> = match self.menu {
             None => Vec::new(),
             Some(Menu::Commands) => {
-                let query = command_query(&value).unwrap_or_default().to_lowercase();
+                let query = command_query(before).unwrap_or_default().to_lowercase();
                 state
                     .store
                     .commands
@@ -361,7 +363,11 @@ impl Composer {
         let Some(entry) = self.entries.get(ix).cloned() else { return };
         match entry.pick {
             Pick::Heading => return,
-            Pick::Command(name) => self.write(format!("/{name} "), window, cx),
+            Pick::Command(name) => {
+                let input = self.input.read(cx);
+                let text = with_command(&name, &input.value(), input.cursor());
+                self.write(text, window, cx);
+            }
             Pick::File(path) => {
                 let value = self.input.read(cx).value();
                 let cursor = self.input.read(cx).cursor().min(value.len());
@@ -707,6 +713,10 @@ fn command_query(before: &str) -> Option<&str> {
     before.strip_prefix('/').filter(|query| !query.contains(char::is_whitespace))
 }
 
+fn with_command(name: &str, value: &str, cursor: usize) -> String {
+    format!("/{name} {}", value.get(cursor..).unwrap_or_default().trim_start())
+}
+
 /// The file being named: an `@word` that ends the text before the cursor.
 fn file_query(before: &str) -> Option<&str> {
     let word = before.rsplit(char::is_whitespace).next()?;
@@ -732,6 +742,13 @@ mod tests {
         assert_eq!(file_query("look at @src/au"), Some("src/au"));
         assert_eq!(file_query("mail a@b.com"), None);
         assert_eq!(file_query("@a done"), None);
+    }
+
+    #[test]
+    fn picking_a_command_keeps_what_follows_it() {
+        assert_eq!(with_command("review", "/rev", 4), "/review ");
+        assert_eq!(with_command("review", "/rev the login page", 4), "/review the login page");
+        assert_eq!(with_command("review", "/revthe login page", 4), "/review the login page");
     }
 
     #[test]
