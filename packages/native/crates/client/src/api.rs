@@ -917,7 +917,12 @@ fn prompt_body(prompt: Prompt) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
+
     use super::*;
+    use crate::fake_server::{FakeServer, Peer};
+
+    type Answer = Pin<Box<dyn Future<Output = ()> + Send>>;
 
     fn api() -> Api {
         Api::new(Endpoint {
@@ -936,6 +941,42 @@ mod tests {
         assert_eq!(error.kind, "SessionNotFoundError");
         let bare = ApiError::response(500, br#"{"weird":{"nested":1}}"#);
         assert_eq!(bare.to_string(), "The BanyanCode service returned status 500.");
+    }
+
+    fn asked(answer: impl Fn(Peer) -> Answer + Send + 'static) -> ApiError {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = FakeServer::start(move |_, peer| answer(peer)).await;
+            server.api.probe(Duration::from_millis(300)).await.unwrap_err()
+        })
+    }
+
+    #[test]
+    fn a_service_that_accepts_and_never_answers_times_out() {
+        const SLOW: &str = "The BanyanCode service took too long to answer.";
+        assert_eq!(asked(|peer| Box::pin(peer.hang())).to_string(), SLOW);
+        let stalled = asked(|mut peer| {
+            Box::pin(async move {
+                peer.raw("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{\"version\":").await;
+                peer.hang().await;
+            })
+        });
+        assert_eq!((stalled.kind.as_str(), stalled.message.as_str()), ("Timeout", SLOW));
+    }
+
+    #[test]
+    fn answers_that_are_not_the_services_are_errors() {
+        let page = asked(|peer| Box::pin(peer.reply("200 OK", "text/html", "<html></html>")));
+        assert_eq!(page.kind, "Decode");
+        let cut = asked(|peer| Box::pin(peer.reply("200 OK", "application/json", "{\"version\":")));
+        assert_eq!(cut, page);
+        let locked = asked(|peer| Box::pin(peer.reply("401 Unauthorized", "text/html", "<html></html>")));
+        assert_eq!(locked.message, "The BanyanCode service did not accept the password.");
+        let half = asked(|mut peer| {
+            Box::pin(async move {
+                peer.raw("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{\"version\":").await;
+            })
+        });
+        assert_eq!(half.message, "Could not reach the BanyanCode service.");
     }
 
     #[test]
