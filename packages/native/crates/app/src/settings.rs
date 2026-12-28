@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use gpui_kit::base::{ReduceMotionPreference, apply_system_reduce_motion, set_reduce_motion_preference};
 use gpui_kit::{App, Global, WindowBackgroundAppearance};
 use serde::{Deserialize, Serialize};
 
@@ -161,6 +162,9 @@ pub struct Settings {
     pub group_by_project: bool,
     /// Palette entries chosen lately, most recent first.
     pub palette_recent: Vec<String>,
+    /// The user picked the motion switch, so it no longer follows the system.
+    #[serde(skip)]
+    pub motion_chosen: bool,
 }
 
 impl Default for Settings {
@@ -188,6 +192,7 @@ impl Default for Settings {
             density: Density::Comfortable,
             group_by_project: false,
             palette_recent: Vec::new(),
+            motion_chosen: false,
         }
     }
 }
@@ -216,10 +221,51 @@ impl Settings {
         let value = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
         let chose_motion = value.pointer("/effects/motion").is_some();
         let mut settings = serde_json::from_value::<Self>(value).unwrap_or_default();
+        settings.motion_chosen = chose_motion;
         if !chose_motion {
             settings.effects.motion = !reduce_motion;
         }
         settings
+    }
+
+    /// The file's text. Motion is left out while it follows the system, or the first save would freeze it.
+    fn to_json(&self) -> String {
+        let mut value = serde_json::to_value(self).unwrap_or_default();
+        if !self.motion_chosen
+            && let Some(effects) = value.get_mut("effects").and_then(|effects| effects.as_object_mut())
+        {
+            effects.remove("motion");
+        }
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    }
+
+    /// Hands the motion switch to the component kit, whose dialogs, notes and menus read their own flag.
+    pub fn apply_motion(cx: &mut App) {
+        let settings = Self::get(cx);
+        let still = settings.motion_chosen && !settings.effects.motion;
+        let preference = if still { ReduceMotionPreference::Reduce } else { ReduceMotionPreference::System };
+        set_reduce_motion_preference(preference, cx);
+    }
+
+    /// The system's "reduce motion" changed and the user never touched the switch here.
+    pub fn motion_is_stale(cx: &App) -> bool {
+        let settings = Self::get(cx);
+        !settings.motion_chosen && settings.effects.motion == cx.reduce_motion()
+    }
+
+    pub fn follow_motion(cx: &mut App) {
+        if Self::motion_is_stale(cx) {
+            let mut next = Self::get(cx).clone();
+            next.effects.motion = !cx.reduce_motion();
+            cx.set_global(next);
+            cx.refresh_windows();
+        }
+    }
+
+    /// Windows and macOS tell nobody about a change, so it is asked for when the window comes back.
+    pub fn ask_motion(cx: &mut App) {
+        apply_system_reduce_motion(cx);
+        Self::follow_motion(cx);
     }
 
     pub fn overrides(&self, dark: bool) -> &BTreeMap<String, String> {
@@ -237,6 +283,7 @@ impl Settings {
         if next == *Self::get(cx) {
             return;
         }
+        next.motion_chosen |= next.effects.motion != Self::get(cx).effects.motion;
         cx.set_global(next);
         cx.refresh_windows();
         if cfg!(test) {
@@ -274,10 +321,8 @@ impl Global for Unsaved {}
 
 fn write(settings: &Settings) {
     let Some(path) = path() else { return };
-    let saved = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&path, serde_json::to_string_pretty(settings).unwrap_or_default()));
+    let saved =
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, settings.to_json()));
     if let Err(error) = saved {
         tracing::warn!(%error, "settings were not saved");
     }
@@ -314,5 +359,14 @@ mod tests {
         assert!(!Settings::parse("{}", true).effects.motion);
         assert!(Settings::parse("not json", false).effects.motion);
         assert!(Settings::parse(r#"{"effects":{"motion":true}}"#, true).effects.motion);
+    }
+    #[test]
+    fn saving_does_not_choose_motion_for_the_user() {
+        let saved = Settings::parse("{}", true).to_json();
+        assert!(Settings::parse(&saved, false).effects.motion);
+        let mut chosen = Settings::parse(&saved, true);
+        chosen.effects.motion = true;
+        chosen.motion_chosen = true;
+        assert!(Settings::parse(&chosen.to_json(), true).effects.motion);
     }
 }

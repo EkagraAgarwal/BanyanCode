@@ -89,6 +89,11 @@ impl Shell {
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, window, cx| theme::install(window, cx)),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    Settings::ask_motion(cx);
+                }
+            }),
         ];
         // Clicking a notification brings the window back with that session open.
         let (weak, handle) = (state.downgrade(), window.window_handle());
@@ -309,6 +314,9 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if Settings::motion_is_stale(cx) {
+            cx.defer(Settings::follow_motion);
+        }
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
         let stage = self.stage(p, cx).into_any_element();

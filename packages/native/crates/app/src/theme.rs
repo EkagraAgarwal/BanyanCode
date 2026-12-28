@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use banyan_client::{RunState, ToolKind};
+use gpui_kit::base::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
 use gpui_kit::{App, Global, Hsla, Rgba, SharedString, Window, px, rgb};
 
@@ -285,6 +286,7 @@ impl Global for KitFonts {}
 
 /// Applies the user's colours and window effect to the window and every kit component.
 pub fn install(window: &mut Window, cx: &mut App) {
+    Settings::apply_motion(cx);
     let settings = Settings::get(cx).clone();
     window.set_background_appearance(settings.window.backdrop.into());
     let mode = match settings.appearance {
@@ -310,6 +312,7 @@ pub fn install(window: &mut Window, cx: &mut App) {
         theme.radius = px(settings.radius.clamp(0.0, 16.0));
         theme.radius_lg = px(settings.radius.clamp(0.0, 16.0) * 1.5);
         theme.shadow = false;
+        theme.cursor_blink = if settings.effects.motion { CursorBlink::default() } else { CursorBlink::steady() };
         let c = &mut theme.colors;
         c.background = p.bg;
         c.foreground = p.text;

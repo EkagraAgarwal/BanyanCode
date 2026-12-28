@@ -6,6 +6,8 @@ mod paint;
 mod settings;
 mod shell;
 mod state;
+#[cfg(all(test, feature = "driver"))]
+mod still;
 mod theme;
 mod views;
 mod words;
