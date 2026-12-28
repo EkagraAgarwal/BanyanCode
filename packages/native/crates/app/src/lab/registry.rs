@@ -7,3 +7,4 @@ pub const FEATURES: &[Feature] = &[
 ];
 pub const FEATURES: &[Feature] = &[super::pulse::FEATURE];
 pub const FEATURES: &[Feature] = &[super::claims::FEATURE];
+pub const FEATURES: &[Feature] = &[super::board::FEATURE];
