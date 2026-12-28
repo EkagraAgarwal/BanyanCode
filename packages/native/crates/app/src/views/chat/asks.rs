@@ -139,7 +139,11 @@ impl Asks {
     /// The answers as the server wants them, or the first thing still missing.
     fn collect(&self, form: &FormInfo, cx: &Context<Self>) -> Result<IndexMap<String, Value>, String> {
         let mut answers = IndexMap::new();
-        for field in form.fields.iter().filter(|field| !field.hidden && field.kind != "external") {
+        for field in &form.fields {
+            if field.hidden || field.kind == "external" {
+                answers.extend(preset(field).map(|value| (field.key.clone(), value)));
+                continue;
+            }
             let slot = (form.id.clone(), field.key.clone());
             let typed = self.typed.get(&slot).map(|input| input.read(cx).value().trim().to_owned()).unwrap_or_default();
             match answer(field, self.choices(&slot, field), &typed)? {
@@ -192,7 +196,21 @@ impl Asks {
                 rows = rows.child(div().text_xs().text_color(p.muted).child(description.clone()));
             }
             if let Some(url) = &field.url {
-                rows = rows.child(mono(div(), cx).text_xs().child(url.clone()));
+                let link = url.clone();
+                rows = rows.child(mono(div(), cx).text_xs().child(url.clone())).when(
+                    url.starts_with("https://") || url.starts_with("http://"),
+                    |rows| {
+                        rows.child(
+                            h_flex().child(
+                                Button::new(SharedString::from(format!("{}:{}:open", form.id, field.key)))
+                                    .small()
+                                    .outline()
+                                    .label("Open link")
+                                    .on_click(move |_, _, cx| cx.open_url(&link)),
+                            ),
+                        )
+                    },
+                );
             }
             for (value, text, description) in options {
                 let on = chosen.contains(&value);
@@ -327,6 +345,10 @@ fn describe(action: &str) -> String {
     }
 }
 
+fn preset(field: &FormField) -> Option<Value> {
+    if field.kind == "external" { Some(Value::Bool(true)) } else { field.default.clone() }
+}
+
 /// One field's answer in the type the server expects, or `None` when left empty.
 fn answer(field: &FormField, chosen: Vec<String>, typed: &str) -> Result<Option<Value>, String> {
     let own = (!typed.is_empty()).then(|| typed.to_owned());
@@ -368,5 +390,13 @@ mod tests {
         assert_eq!(answer(&field("string"), vec!["x".into()], "mine"), Ok(Some(json!("mine"))));
         assert_eq!(answer(&field("multiselect"), vec!["x".into()], "y"), Ok(Some(json!(["x", "y"]))));
         assert_eq!(answer(&field("string"), Vec::new(), ""), Ok(None));
+    }
+
+    #[test]
+    fn fields_nobody_fills_in_are_still_answered() {
+        assert_eq!(preset(&field("external")), Some(json!(true)));
+        let hidden = FormField { hidden: true, default: Some(json!("us")), ..field("string") };
+        assert_eq!(preset(&hidden), Some(json!("us")));
+        assert_eq!(preset(&field("string")), None);
     }
 }
