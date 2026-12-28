@@ -6,6 +6,7 @@
 //! * [`api`]: typed HTTP calls and BanyanCode RPCs.
 //! * [`events`]: the reconnecting server event stream.
 //! * [`pty`]: terminal sessions over WebSocket.
+//! * [`page`]: a session as one web page to hand to someone else.
 //! * [`demo`]: a scripted session that needs no server and no model.
 //! * [`practice`]: a scripted server for learning, which the app talks to like the real one.
 
@@ -17,6 +18,7 @@ pub mod events;
 pub mod model;
 pub mod practice;
 pub mod playback;
+pub mod page;
 pub mod pty;
 pub mod recording;
 pub mod runtime;
