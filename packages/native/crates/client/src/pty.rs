@@ -10,7 +10,7 @@ use futures::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -182,22 +182,35 @@ async fn receive(mut stream: SplitStream<Socket>, events: async_channel::Sender<
 }
 
 async fn transmit(mut sink: SplitSink<Socket, Message>, mut commands: mpsc::UnboundedReceiver<Input>, remote: Remote) {
-    let mut pending = Vec::new();
-    while let Some(command) = commands.recv().await {
-        match command {
-            Input::Write(bytes) => {
-                pending.extend(bytes);
-                let text = take_text(&mut pending);
-                if !text.is_empty() && sink.send(Message::text(text)).await.is_err() {
-                    tracing::debug!("terminal input was not delivered");
-                }
+    let (size, mut sizes) = watch::channel((0, 0));
+    let resizing = async {
+        while sizes.changed().await.is_ok() {
+            let (cols, rows) = *sizes.borrow_and_update();
+            if let Err(error) = remote.resize(cols, rows).await {
+                tracing::debug!(%error, "could not resize a terminal");
             }
-            Input::Resize { cols, rows } => {
-                if let Err(error) = remote.resize(cols, rows).await {
-                    tracing::debug!(%error, "could not resize a terminal");
+        }
+    };
+    let typing = async {
+        let mut pending = Vec::new();
+        while let Some(command) = commands.recv().await {
+            match command {
+                Input::Write(bytes) => {
+                    pending.extend(bytes);
+                    let text = take_text(&mut pending);
+                    if !text.is_empty() && sink.send(Message::text(text)).await.is_err() {
+                        tracing::debug!("terminal input was not delivered");
+                    }
+                }
+                Input::Resize { cols, rows } => {
+                    let _ = size.send((cols, rows));
                 }
             }
         }
+    };
+    tokio::select! {
+        () = typing => {}
+        () = resizing => {}
     }
     remote.remove().await;
     let _ = sink.close().await;
