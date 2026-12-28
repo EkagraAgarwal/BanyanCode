@@ -2,6 +2,8 @@
 //! taken one at a time. `.gitattributes` lets git keep both sides when two tools add theirs.
 #![allow(dead_code, reason = "a build may carry any set of tools")]
 
+pub mod conflicts;
+
 use gpui_kit::{AnyView, App, Entity, Window};
 
 use super::Desk;
@@ -17,4 +19,5 @@ pub struct Tool {
 
 #[rustfmt::skip]
 pub const TOOLS: &[&Tool] = &[
+    &conflicts::TOOL,
 ];
