@@ -1,11 +1,12 @@
 //! The server event stream.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::Sender;
 use futures::StreamExt;
 use reqwest::Method;
+use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -13,10 +14,29 @@ use crate::api::{Api, ApiError};
 use crate::model::Millis;
 use crate::runtime;
 
-/// The server sends a keepalive every 15 seconds.
-const SILENCE: Duration = Duration::from_secs(45);
-const FIRST_RETRY: Duration = Duration::from_millis(250);
-const LAST_RETRY: Duration = Duration::from_secs(5);
+/// Far above any real event, yet small enough that a stream without line ends cannot exhaust memory.
+const MAX_EVENT: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Limits {
+    /// The server sends a keepalive every 15 seconds.
+    silence: Duration,
+    first_retry: Duration,
+    last_retry: Duration,
+    /// Bytes one unfinished event may hold.
+    event: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            silence: Duration::from_secs(45),
+            first_retry: Duration::from_millis(250),
+            last_retry: Duration::from_secs(5),
+            event: MAX_EVENT,
+        }
+    }
+}
 
 /// One event as the server frames it. The payload stays raw: the store reads only the fields it needs.
 #[derive(Clone, Debug, Deserialize)]
@@ -62,24 +82,28 @@ pub enum StreamItem {
 
 /// Follows the server's events until the receiver is dropped, reconnecting as needed.
 pub fn subscribe(api: Api) -> async_channel::Receiver<StreamItem> {
+    subscribe_within(api, Limits::default())
+}
+
+fn subscribe_within(api: Api, limits: Limits) -> async_channel::Receiver<StreamItem> {
     let (sender, receiver) = async_channel::bounded(4096);
     drop(runtime::spawn(async move {
         tokio::select! {
-            () = follow(api, sender.clone()) => {}
+            () = follow(api, sender.clone(), limits) => {}
             () = sender.closed() => {}
         }
     }));
     receiver
 }
 
-async fn follow(api: Api, sender: Sender<StreamItem>) {
-    let mut delay = FIRST_RETRY;
+async fn follow(api: Api, sender: Sender<StreamItem>, limits: Limits) {
+    let mut delay = limits.first_retry;
     let mut reported = false;
     loop {
         let mut connected = false;
-        let reason = read(&api, &sender, &mut connected).await;
+        let reason = read(&api, &sender, &mut connected, limits).await;
         if connected {
-            delay = FIRST_RETRY;
+            delay = limits.first_retry;
             reported = false;
         }
         if !reported {
@@ -89,32 +113,47 @@ async fn follow(api: Api, sender: Sender<StreamItem>) {
             }
         }
         tokio::time::sleep(jittered(delay)).await;
-        delay = (delay * 2).min(LAST_RETRY);
+        delay = (delay * 2).min(limits.last_retry);
     }
 }
 
 /// Reads one connection to its end and says why it ended.
-async fn read(api: &Api, sender: &Sender<StreamItem>, connected: &mut bool) -> String {
+async fn read(api: &Api, sender: &Sender<StreamItem>, connected: &mut bool, limits: Limits) -> String {
     const SILENT: &str = "The BanyanCode service stopped responding.";
+    const FOREIGN: &str = "Something other than the BanyanCode service answered. Check the server address.";
+    const UNREADABLE: &str =
+        "This app could not read what the BanyanCode service sent. Update both to the same version.";
+    const TOO_LARGE: &str = "The BanyanCode service sent an event that is too large to show.";
+    let opened = Instant::now();
     let request = api.request(Method::GET, &["api", "event"]).send();
-    let response = match tokio::time::timeout(SILENCE, request).await {
+    let response = match tokio::time::timeout(limits.silence, request).await {
         Err(_) => return SILENT.into(),
         Ok(Err(error)) => return ApiError::network(&error).message,
         Ok(Ok(response)) => response,
     };
     if !response.status().is_success() {
-        return format!("The BanyanCode service returned status {}.", response.status().as_u16());
+        return ApiError::response(response.status().as_u16(), &[]).message;
+    }
+    let kind = response.headers().get(CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    if !kind.trim_start().to_ascii_lowercase().starts_with("text/event-stream") {
+        return FOREIGN.into();
     }
     let mut stream = response.bytes_stream();
     let mut parser = Parser::default();
     loop {
-        let chunk = match tokio::time::timeout(SILENCE, stream.next()).await {
+        // Keepalives alone do not make a connection: the first event has to arrive in time too.
+        let patience = if *connected { limits.silence } else { limits.silence.saturating_sub(opened.elapsed()) };
+        let chunk = match tokio::time::timeout(patience, stream.next()).await {
             Err(_) => return SILENT.into(),
             Ok(None) => return "The BanyanCode service closed the connection.".into(),
             Ok(Some(Err(error))) => return ApiError::network(&error).message,
             Ok(Some(Ok(chunk))) => chunk,
         };
-        let events = parser.push(&chunk).iter().filter_map(|data| event(data)).collect();
+        let frames = parser.push(&chunk);
+        let events: Vec<_> = frames.iter().filter_map(|data| event(data)).collect();
+        if !*connected && events.is_empty() && !frames.is_empty() {
+            return UNREADABLE.into();
+        }
         for event in coalesce(events) {
             if !*connected {
                 *connected = true;
@@ -128,6 +167,9 @@ async fn read(api: &Api, sender: &Sender<StreamItem>, connected: &mut bool) -> S
             if sender.send(StreamItem::Event(event)).await.is_err() {
                 return String::new();
             }
+        }
+        if parser.held() > limits.event {
+            return TOO_LARGE.into();
         }
     }
 }
@@ -151,6 +193,11 @@ struct Parser {
 }
 
 impl Parser {
+    /// Bytes kept for the event that is still arriving.
+    fn held(&self) -> usize {
+        self.line.len() + self.data.as_ref().map_or(0, String::len)
+    }
+
     /// The data of every event the chunk completes.
     fn push(&mut self, chunk: &[u8]) -> Vec<String> {
         let mut events = Vec::new();
@@ -211,6 +258,9 @@ fn continues(last: &Event, next: &Event) -> bool {
             .iter()
             .all(|key| last.data.get(key) == next.data.get(key))
 }
+
+#[cfg(test)]
+mod stream_tests;
 
 #[cfg(test)]
 mod tests {

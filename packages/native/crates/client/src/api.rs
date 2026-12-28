@@ -63,7 +63,7 @@ impl ApiError {
         Self::new("Network", "Could not reach the BanyanCode service.")
     }
 
-    fn response(status: u16, body: &[u8]) -> Self {
+    pub(crate) fn response(status: u16, body: &[u8]) -> Self {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let text = |key: &str| body.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
         Self {

@@ -12,6 +12,8 @@ pub mod api;
 pub mod demo;
 pub mod discovery;
 pub mod events;
+#[cfg(test)]
+mod fake_server;
 pub mod model;
 pub mod pty;
 pub mod runtime;
