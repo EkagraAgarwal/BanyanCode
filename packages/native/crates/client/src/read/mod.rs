@@ -10,3 +10,4 @@ pub mod test_map;
 pub mod split;
 pub mod reader;
 pub mod copies;
+pub mod functions;
