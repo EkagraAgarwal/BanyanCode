@@ -2,6 +2,9 @@
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
 pub mod hub;
+pub mod looks;
+pub mod macros;
+pub mod people;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -20,6 +23,8 @@ pub struct Feature {
     pub line: &'static str,
     /// Offered in the command palette, and to shortcuts, while the feature is on.
     pub commands: &'static [Command],
+    /// More commands, made from the user's own options. Keep each one for good: it is not freed.
+    pub dynamic: Option<fn(&Settings) -> Vec<&'static Command>>,
     /// Its own screen, opened from the settings page.
     pub open: Option<Run>,
     /// Runs once when the window opens, on or off. Observe [`Settings`] here to follow the switch.
@@ -43,8 +48,17 @@ pub struct Command {
 
 impl Feature {
     #[allow(dead_code)]
-    pub const EMPTY: Self =
-        Self { key: "", name: "", line: "", commands: &[], open: None, start: None, overlay: None, footer: None };
+    pub const EMPTY: Self = Self {
+        key: "",
+        name: "",
+        line: "",
+        commands: &[],
+        dynamic: None,
+        open: None,
+        start: None,
+        overlay: None,
+        footer: None,
+    };
 }
 
 pub const FEATURES: &[Feature] = &[
@@ -65,9 +79,12 @@ pub const FEATURES: &[Feature] = &[
     // Project settings
     // Tree look
     // Whole looks
+    looks::FEATURE,
     // Names and colours
+    people::FEATURE,
     // Layout rules
     // Macros
+    macros::FEATURE,
 ];
 
 /// Runs a feature's command by its id, so a shortcut can be bound to it.
@@ -105,7 +122,10 @@ fn run(id: &str, state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
 
 /// The commands of every feature that is on.
 pub fn commands(settings: &Settings) -> impl Iterator<Item = &'static Command> {
-    FEATURES.iter().filter(|feature| is_on(settings, feature.key)).flat_map(|feature| feature.commands)
+    FEATURES.iter().filter(|feature| is_on(settings, feature.key)).flat_map(|feature| {
+        let own = feature.dynamic.map(|list| list(settings)).unwrap_or_default();
+        feature.commands.iter().chain(own)
+    })
 }
 
 pub fn overlays(state: &Entity<AppState>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {

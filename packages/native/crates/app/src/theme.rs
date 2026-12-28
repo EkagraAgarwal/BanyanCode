@@ -76,8 +76,8 @@ palette! {
 pub struct Scheme {
     pub id: &'static str,
     pub name: &'static str,
-    dark: [u32; 10],
-    light: [u32; 10],
+    pub(crate) dark: [u32; 10],
+    pub(crate) light: [u32; 10],
 }
 
 pub const SCHEMES: &[Scheme] = &[

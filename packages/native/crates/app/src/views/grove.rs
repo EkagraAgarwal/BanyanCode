@@ -19,6 +19,7 @@ use gpui_kit::{
     SharedString, Subscription, Window, canvas, div, px,
 };
 
+use crate::own::people;
 use crate::paint::Shapes;
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
@@ -59,6 +60,7 @@ pub struct Grove {
 /// What a limb's label says.
 struct LimbNote {
     id: Id,
+    agent: Option<String>,
     name: SharedString,
     status: SharedString,
     state: Growth,
@@ -177,6 +179,7 @@ impl Grove {
             };
             notes.push(LimbNote {
                 id: id.clone(),
+                agent: session.info.agent.clone(),
                 name: name.unwrap_or_else(|| "Agent".into()).into(),
                 status: status.into(),
                 state: work.growth,
@@ -364,9 +367,13 @@ impl Grove {
                     .cursor_pointer()
                     .hover(|tag| tag.bg(p.lifted))
                     .child(
-                        h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
-                            div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),
-                        ),
+                        h_flex()
+                            .gap_1p5()
+                            .child(div().size(px(6.)).flex_none().rounded_full().bg(dot))
+                            .children(limb.agent.as_deref().and_then(|agent| people::badge(agent, cx)))
+                            .child(
+                                div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),
+                            ),
                     )
                     .child(div().truncate().text_xs().text_color(p.muted).child(limb.status.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
