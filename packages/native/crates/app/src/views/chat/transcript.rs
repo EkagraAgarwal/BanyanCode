@@ -500,6 +500,17 @@ pub fn diff_text(input: Option<&Value>, metadata: Option<&Value>) -> Option<Stri
     )
 }
 
+pub fn diff_lines(diff: &str) -> Vec<&str> {
+    let lines: Vec<&str> = diff.lines().collect();
+    let header = |ix: usize| {
+        let starts = |ix: usize, with: &str| lines.get(ix).is_some_and(|line| line.starts_with(with));
+        starts(ix, "--- ") && starts(ix + 1, "+++ ") && lines.get(ix + 2).is_none_or(|line| line.starts_with("@@"))
+    };
+    let hidden =
+        |ix: usize| header(ix) || (ix > 0 && header(ix - 1)) || (lines[ix].starts_with("=====") && header(ix + 1));
+    (0..lines.len()).filter(|&ix| !hidden(ix)).map(|ix| lines[ix]).collect()
+}
+
 fn tool_item(message: &Id, tool: &ToolPart, running_then: bool) -> Item {
     let input = tool.state.input();
     let live = running_then || tool.state.is_live();
@@ -670,5 +681,16 @@ mod tests {
         assert_eq!(diff_text(None, Some(&patch)).as_deref(), Some("@@\n-a\n+b"));
         let input = json!({"oldString": "a", "newString": "b"});
         assert_eq!(diff_text(Some(&input), None).as_deref(), Some("-a\n+b"));
+    }
+
+    #[test]
+    fn a_removed_comment_stays_in_the_diff() {
+        let patch = "--- a.sql\n+++ a.sql\n@@ -1,2 +1,2 @@\n--- old note\n+++ new note\n select 1;";
+        assert_eq!(diff_lines(patch), ["@@ -1,2 +1,2 @@", "--- old note", "+++ new note", " select 1;"]);
+        assert_eq!(diff_lines("--- old note\n+select 1;"), ["--- old note", "+select 1;"]);
+        let two = "--- a\n+++ a\n@@ -1 +1 @@\n-a\n+b\n--- c\n+++ c\n@@ -1 +1 @@\n-c\n+d";
+        let named = "=====\n--- a\n+++ a\n@@ -1 +1 @@\n-a";
+        assert_eq!(diff_lines(named), ["@@ -1 +1 @@", "-a"]);
+        assert_eq!(diff_lines(two), ["@@ -1 +1 @@", "-a", "+b", "@@ -1 +1 @@", "-c", "+d"]);
     }
 }

@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, ElementId, Hsla, SharedString, Stateful, Window, div, px, relative,
 };
 
-use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_text, group_label};
+use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_lines, diff_text, group_label};
 use super::{Chat, MEASURE};
 use crate::settings::Settings;
 use crate::theme::Palette;
@@ -354,8 +354,7 @@ impl Chat {
         };
         let mut body = v_flex().pl_5().pt_1().gap_1();
         if let Some(diff) = diff {
-            let lines: Vec<&str> =
-                diff.lines().filter(|line| !line.starts_with("---") && !line.starts_with("+++")).collect();
+            let lines = diff_lines(&diff);
             cut |= lines.len() > DIFF_LINES && !whole;
             body =
                 body.child(mono(block(), cx).px_0().children(lines.into_iter().take(limit(DIFF_LINES)).map(|line| {
