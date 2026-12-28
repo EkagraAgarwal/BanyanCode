@@ -32,6 +32,21 @@ describe("decide", () => {
     expect(decide(BUILTIN_PROFILES["observe"]!, "/root", ask("shell", "*"))).toBe("deny")
   })
 
+  // These rules come after the agent's own and the last match wins, so a tool the
+  // profile leaves out falls to its `*: ask` and stops a scout nobody is watching.
+  test("every profile allows the read-only code tools", () => {
+    for (const name of ["observe", "supervised", "trusted"]) {
+      for (const action of ["repo", "code_find", "codegraph", "change_check"]) {
+        expect([name, action, decide(BUILTIN_PROFILES[name]!, "/root", ask(action, "**/*test*"))]).toEqual([
+          name,
+          action,
+          "allow",
+        ])
+      }
+      expect(decide(BUILTIN_PROFILES[name]!, "/root", ask("safe_rename", "*"))).toBe("ask")
+    }
+  })
+
   test("supervised allows reads but asks for edits", () => {
     expect(decide(BUILTIN_PROFILES["supervised"]!, "/root", ask("read", "a.ts"))).toBe("allow")
     expect(decide(BUILTIN_PROFILES["supervised"]!, "/root", ask("edit", "a.ts"))).toBe("ask")

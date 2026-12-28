@@ -20,6 +20,14 @@ export type ProfileRule = { action: string; resource: string; effect: AutonomyEf
 // config can scope writes without hardcoding absolute paths.
 export const ROOT_PLACEHOLDER = "{root}"
 
+// BanyanCode's own read-only code tools. `glob` can be answered by `repo`, so a
+// profile that allows only the host's reads still stops at a scout's first search.
+const CODE_READS: AutonomyRule[] = ["repo", "code_find", "codegraph", "change_check"].map((action) => ({
+  action,
+  resource: "*",
+  effect: "allow",
+}))
+
 export const BUILTIN_PROFILES: Record<string, AutonomyProfile> = {
   observe: {
     description: "Read-only: analysis and review work that must not touch the checkout.",
@@ -30,6 +38,7 @@ export const BUILTIN_PROFILES: Record<string, AutonomyProfile> = {
       { action: "glob", resource: "*", effect: "allow" },
       { action: "list", resource: "*", effect: "allow" },
       { action: "lsp", resource: "*", effect: "allow" },
+      ...CODE_READS,
       { action: "webfetch", resource: "*", effect: "allow" },
       { action: "websearch", resource: "*", effect: "allow" },
       { action: "question", resource: "*", effect: "allow" },
@@ -48,6 +57,7 @@ export const BUILTIN_PROFILES: Record<string, AutonomyProfile> = {
       { action: "glob", resource: "*", effect: "allow" },
       { action: "list", resource: "*", effect: "allow" },
       { action: "lsp", resource: "*", effect: "allow" },
+      ...CODE_READS,
       { action: "webfetch", resource: "*", effect: "allow" },
       { action: "websearch", resource: "*", effect: "allow" },
       { action: "question", resource: "*", effect: "allow" },
@@ -63,6 +73,7 @@ export const BUILTIN_PROFILES: Record<string, AutonomyProfile> = {
       { action: "glob", resource: "*", effect: "allow" },
       { action: "list", resource: "*", effect: "allow" },
       { action: "lsp", resource: "*", effect: "allow" },
+      ...CODE_READS,
       { action: "webfetch", resource: "*", effect: "allow" },
       { action: "websearch", resource: "*", effect: "allow" },
       { action: "question", resource: "*", effect: "allow" },
