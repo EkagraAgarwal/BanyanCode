@@ -281,6 +281,20 @@ pub fn preview(scheme: Option<String>, window: &mut Window, cx: &mut App) {
     install(window, cx);
 }
 
+/// A scheme and mode shown in place of the user's own, which stay in the settings.
+#[derive(Default)]
+struct Cover(Option<(String, Appearance)>);
+
+impl Global for Cover {}
+
+pub fn cover(look: Option<(String, Appearance)>, window: &mut Window, cx: &mut App) {
+    if cx.default_global::<Cover>().0 == look {
+        return;
+    }
+    cx.set_global(Cover(look));
+    install(window, cx);
+}
+
 /// The kit's own fonts, so "System font" can be chosen again after another one.
 #[derive(Clone)]
 struct KitFonts(SharedString, SharedString);
@@ -289,7 +303,10 @@ impl Global for KitFonts {}
 
 /// Applies the user's colours and window effect to the window and every kit component.
 pub fn install(window: &mut Window, cx: &mut App) {
-    let settings = Settings::get(cx).clone();
+    let mut settings = Settings::get(cx).clone();
+    if let Some((scheme, appearance)) = cx.try_global::<Cover>().and_then(|cover| cover.0.clone()) {
+        (settings.scheme, settings.appearance) = (scheme, appearance);
+    }
     window.set_background_appearance(settings.window.backdrop.into());
     let mode = match settings.appearance {
         Appearance::System => ThemeMode::from(window.appearance()),

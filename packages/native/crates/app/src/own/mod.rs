@@ -1,6 +1,7 @@
 //! Optional ways to make the app your own. Each one is a [`Feature`] with a switch under
 //! Settings, Make it yours. All of them are off until the user turns them on.
 
+pub mod daylight;
 pub mod hub;
 pub mod studio;
 
@@ -53,6 +54,7 @@ pub const FEATURES: &[Feature] = &[
     studio::FEATURE,
     // Scheme gallery
     // Schemes by time of day
+    daylight::FEATURE,
     // Editor themes
     // Shortcuts
     // Shortcut hints
