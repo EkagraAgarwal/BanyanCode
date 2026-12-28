@@ -95,6 +95,10 @@ fn env(name: &str) -> Option<String> {
 async fn probe(endpoint: Endpoint) -> Option<Endpoint> {
     let api = crate::Api::new(endpoint.clone()).ok()?;
     let info: ServerInfo = api.probe(PROBE_TIMEOUT).await.ok()?;
+    // Another program may have taken the port of a service that is gone, and any JSON object reads as empty info.
+    if info.version.is_empty() && info.pid == 0 {
+        return None;
+    }
     Some(Endpoint {
         version: Some(info.version).filter(|version| !version.is_empty()).or(endpoint.version),
         ..endpoint
@@ -155,6 +159,7 @@ fn executable(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_server::FakeServer;
 
     #[test]
     fn debug_hides_the_password() {
@@ -165,6 +170,20 @@ mod tests {
             version: None,
         };
         assert!(!format!("{endpoint:?}").contains("sesame"));
+    }
+
+    #[test]
+    fn a_program_that_took_over_the_port_is_not_the_service() {
+        let found = |body: &'static str| {
+            tokio::runtime::Runtime::new().unwrap().block_on(async move {
+                let server = FakeServer::start(move |_, peer| peer.reply("200 OK", "application/json", body)).await;
+                probe(server.api.endpoint().clone()).await
+            })
+        };
+        assert!(found("{}").is_none());
+        assert!(found(r#"{"status":"ok"}"#).is_none());
+        assert!(found("<html></html>").is_none());
+        assert_eq!(found(r#"{"version":"1.2.3","pid":7}"#).unwrap().version.as_deref(), Some("1.2.3"));
     }
 
     #[test]
