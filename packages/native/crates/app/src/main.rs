@@ -1,7 +1,10 @@
 //! BanyanCode as a native desktop app: a client of the background service.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access;
 mod alerts;
+#[cfg(all(test, feature = "driver"))]
+mod keyboard_tests;
 mod paint;
 mod settings;
 mod shell;

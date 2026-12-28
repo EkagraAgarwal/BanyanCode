@@ -7,15 +7,17 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, KeyBinding, Role, SharedString, StyleRefinement, Subscription,
-    SystemNotification, Window, actions, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement,
+    Subscription, SystemNotification, TestSupportExt, WeakFocusHandle, Window, actions, div, px,
 };
 
+use crate::access::{self, Access};
 use crate::alerts::Alerts;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
 use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+use crate::words;
 
 actions!(
     banyan,
@@ -32,7 +34,9 @@ actions!(
         ShowReview,
         ShowTerminal,
         StopAgent,
-        GoLive
+        GoLive,
+        NextPlace,
+        PreviousPlace
     ]
 );
 
@@ -59,12 +63,41 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("5"), ShowTerminal, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
+        KeyBinding::new("f6", NextPlace, None),
+        KeyBinding::new("shift-f6", PreviousPlace, None),
     ]);
+}
+
+/// The parts of the window that F6 goes through, in the order they are drawn: id, landmark and name.
+const PLACES: [(&str, Role, &str); 4] = [
+    ("sessions-place", Role::Navigation, "Sessions"),
+    ("stage-place", Role::Main, "Stage"),
+    ("time-place", Role::Region, "Time bar"),
+    ("chat-place", Role::Complementary, "Chat"),
+];
+const SESSIONS: usize = 0;
+const STAGE: usize = 1;
+const TIME: usize = 2;
+const CHAT: usize = 3;
+
+struct Place {
+    focus: FocusHandle,
+    /// What had the focus when F6 left, to come back to.
+    last: Option<WeakFocusHandle>,
+}
+
+/// The next shown place. Without one to start from, F6 begins at the first and Shift-F6 at the last.
+fn next_place(now: Option<usize>, back: bool, shown: [bool; PLACES.len()]) -> usize {
+    let len = shown.len();
+    let from = now.unwrap_or(if back { 0 } else { len - 1 });
+    (1..=len).map(|by| if back { from + len - by } else { from + by } % len).find(|ix| shown[*ix]).unwrap_or(STAGE)
 }
 
 pub struct Shell {
     state: Entity<AppState>,
     focus: FocusHandle,
+    places: [Place; PLACES.len()],
+    tabs: [FocusHandle; Stage::ALL.len()],
     sessions: Entity<sessions::Sessions>,
     grove: Entity<grove::Grove>,
     map: Entity<map::CodeMap>,
@@ -89,6 +122,12 @@ impl Shell {
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, window, cx| theme::install(window, cx)),
+            // Hiding a panel takes the focus away with it, and without a focus no shortcut arrives here.
+            cx.on_focus_lost(window, |shell, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    shell.focus.focus(window, cx);
+                }
+            }),
         ];
         // Clicking a notification brings the window back with that session open.
         let (weak, handle) = (state.downgrade(), window.window_handle());
@@ -101,6 +140,8 @@ impl Shell {
         focus.focus(window, cx);
         Self {
             focus,
+            places: PLACES.map(|_| Place { focus: cx.focus_handle(), last: None }),
+            tabs: Stage::ALL.map(|_| cx.focus_handle()),
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
             map: cx.new(|cx| map::CodeMap::new(state.clone(), window, cx)),
@@ -135,6 +176,52 @@ impl Shell {
 
     fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| state.show(stage, cx));
+    }
+
+    /// Moves the focus to another part of the window: to where it was there before, or to the first control.
+    fn jump(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = Settings::get(cx);
+        let mut shown = [true; PLACES.len()];
+        shown[SESSIONS] = settings.show_sessions;
+        shown[TIME] = settings.show_timeline;
+        shown[CHAT] = settings.show_chat;
+        let now = self.places.iter().position(|place| place.focus.contains_focused(window, cx));
+        if let Some(now) = now {
+            self.places[now].last = window.focused(cx).map(|focus| focus.downgrade());
+        }
+        let place = &self.places[next_place(now, back, shown)];
+        let last = place.last.as_ref().and_then(WeakFocusHandle::upgrade);
+        if let Some(last) = last.filter(|last| *last != place.focus && place.focus.contains(last, window)) {
+            return last.focus(window, cx);
+        }
+        place.focus.focus(window, cx);
+        window.focus_next(cx);
+        if !place.focus.contains_focused(window, cx) {
+            place.focus.focus(window, cx);
+        }
+    }
+
+    /// A part of the window that a screen reader lists and F6 reaches.
+    fn place(&self, ix: usize, content: AnyElement, p: Palette, window: &Window) -> impl IntoElement + Styled + use<> {
+        let (id, landmark, name) = PLACES[ix];
+        let focus = &self.places[ix].focus;
+        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        div()
+            .id(id)
+            .test_support()
+            .track_focus(focus)
+            .says(landmark, name)
+            .relative()
+            .child(content)
+            .when(focused, |place| place.child(access::ring(p)))
+    }
+
+    fn tab_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.tabs.iter().position(|tab| tab.is_focused(window)) else { return };
+        let Some(next) = access::step(&event.keystroke, at, self.tabs.len()) else { return };
+        cx.stop_propagation();
+        // Only the focus moves. Showing a stage can take the focus into it, so that waits for Enter.
+        self.tabs[next].focus(window, cx);
     }
 
     fn title_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -173,12 +260,46 @@ impl Shell {
                         .tooltip("Sessions")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
                 )
-                .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
-                .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
-                .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
-                .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
+                .child(
+                    div()
+                        .id("run-state")
+                        .test_support()
+                        .says(Role::Image, words::run(run))
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(p.run(run)),
+                )
+                .child(
+                    div()
+                        .id("session-title")
+                        .test_support()
+                        .says(Role::Heading, title.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_medium()
+                        .child(title),
+                )
+                .child(
+                    h_flex()
+                        .id("status")
+                        .test_support()
+                        .says(Role::Status, note.clone())
+                        .announced(false)
+                        .gap_2()
+                        .text_sm()
+                        .text_color(tone)
+                        .child(note),
+                )
+                .when(cost > 0.0, |bar| {
+                    let cost = format!("${cost:.2}");
+                    let said = div().id("cost").test_support().says(Role::Label, format!("Cost {cost}"));
+                    bar.child(said.text_sm().text_color(p.muted).child(cost))
+                })
                 .when_some(context, |bar, used| {
-                    bar.child(div().text_sm().text_color(p.muted).child(format!("{:.0}% of context", used * 100.0)))
+                    let used = format!("{:.0}% of context", used * 100.0);
+                    let said = div().id("context").test_support().says(Role::Label, used.clone());
+                    bar.child(said.text_sm().text_color(p.muted).child(used))
                 })
                 .child(
                     Button::new("open-palette")
@@ -210,7 +331,7 @@ impl Shell {
 
     /// Tells the user in words when the service is away, with a way back.
     fn connection(&self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (tone, text, retry) = match &self.state.read(cx).connection {
+        let (tone, text, retry): (_, SharedString, _) = match &self.state.read(cx).connection {
             Connection::Live | Connection::Demo => return None,
             Connection::Starting(step) => (p.muted, step.clone(), false),
             Connection::Lost(_) => {
@@ -220,6 +341,10 @@ impl Shell {
         };
         Some(
             h_flex()
+                .id("connection")
+                .test_support()
+                .says(if retry { Role::Alert } else { Role::Status }, text.clone())
+                .announced(retry)
                 .flex_none()
                 .min_h(px(36.))
                 .px_4()
@@ -241,16 +366,27 @@ impl Shell {
         )
     }
 
-    fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn stage(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let current = self.state.read(cx).stage;
-        let tabs = Stage::ALL.map(|(stage, label)| {
+        let shown = Stage::ALL.iter().position(|(stage, _)| *stage == current).unwrap_or_default();
+        let tabs = Stage::ALL.iter().enumerate().map(|(ix, &(stage, label))| {
             let active = stage == current;
+            let main = if cfg!(target_os = "macos") { "Meta" } else { "Control" };
             div()
                 .id(label)
+                .test_support()
+                // The row is one tab stop, the shown tab; arrow keys go along it.
+                .track_focus(&self.tabs[ix].clone().tab_index(0).tab_stop(active))
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
-                .px_3()
+                .aria_position_in_set(ix + 1)
+                .aria_size_of_set(Stage::ALL.len())
+                .aria_keyshortcuts(format!("{main}+{}", ix + 1))
+                .border_2()
+                .border_color(gpui_kit::transparent_black())
+                .focus_border(p)
+                .px(px(10.))
                 .h(px(30.))
                 .flex()
                 .items_center()
@@ -270,13 +406,15 @@ impl Shell {
             Stage::Review => panel(&self.review).into_any_element(),
             Stage::Terminal => panel(&self.terminal).into_any_element(),
         };
-        v_flex()
+        let main = v_flex()
             .size_full()
-            .min_w_0()
-            .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
             .child(
                 h_flex().h(px(48.)).px_3().flex_none().child(
                     h_flex()
+                        .id("stages")
+                        .test_support()
+                        .says(Role::TabList, "Stage")
+                        .on_key_down(cx.listener(Self::tab_key))
                         .p(px(3.))
                         .gap(px(2.))
                         .rounded(px(10.))
@@ -286,16 +424,28 @@ impl Shell {
                         .children(tabs),
                 ),
             )
-            .child(div().flex_1().min_h_0().child(view))
+            .child(
+                div()
+                    .id("stage-view")
+                    .test_support()
+                    .says(Role::TabPanel, Stage::ALL[shown].1)
+                    .flex_1()
+                    .min_h_0()
+                    .child(view),
+            );
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
+            .child(self.place(STAGE, main.into_any_element(), p, window).flex_1().min_h_0())
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
-                    div()
+                    self.place(TIME, panel(&self.timeline).into_any_element(), p, window)
                         .h(px(116.))
                         .flex_none()
                         .border_t_1()
                         .border_color(p.line)
-                        .bg(Palette::sheer(p.raised, cx))
-                        .child(panel(&self.timeline)),
+                        .bg(Palette::sheer(p.raised, cx)),
                 )
             })
     }
@@ -308,16 +458,18 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
-        let stage = self.stage(p, cx).into_any_element();
+        let stage = self.stage(p, window, cx).into_any_element();
         v_flex()
             .id("shell")
             .track_focus(&self.focus)
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
             .text_color(p.text)
+            .on_action(cx.listener(|this, _: &NextPlace, window, cx| this.jump(false, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousPlace, window, cx| this.jump(true, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| palette::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| settings::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| this.state.update(cx, |state, cx| state.close(cx))))
@@ -346,13 +498,12 @@ impl Render for Shell {
                     .items_stretch()
                     .when(settings.show_sessions, |row| {
                         row.child(
-                            div()
+                            self.place(SESSIONS, panel(&self.sessions).into_any_element(), p, window)
                                 .w(px(250.))
                                 .flex_none()
                                 .border_r_1()
                                 .border_color(p.line)
-                                .bg(if settings.window.see_sidebars { Palette::sheer(p.raised, cx) } else { p.raised })
-                                .child(panel(&self.sessions)),
+                                .bg(if settings.window.see_sidebars { Palette::sheer(p.raised, cx) } else { p.raised }),
                         )
                     })
                     // Without a zero minimum the split keeps its own width and runs off a small window.
@@ -361,10 +512,9 @@ impl Render for Shell {
                             .child(resizable_panel().size_range(px(280.)..px(4000.)).child(stage))
                             .child(
                                 resizable_panel().size(px(settings.chat_width)).size_range(px(320.)..px(900.)).child(
-                                    div()
+                                    self.place(CHAT, panel(&self.chat).into_any_element(), p, window)
                                         .size_full()
-                                        .when(!settings.window.see_chat, |chat| chat.bg(p.bg))
-                                        .child(panel(&self.chat)),
+                                        .when(!settings.window.see_chat, |chat| chat.bg(p.bg)),
                                 ),
                             )
                             .into_any_element()
@@ -372,5 +522,28 @@ impl Render for Shell {
                         stage
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f6_goes_around_the_shown_places() {
+        let all = [true; PLACES.len()];
+        assert_eq!(next_place(Some(SESSIONS), false, all), STAGE);
+        assert_eq!(next_place(Some(CHAT), false, all), SESSIONS);
+        assert_eq!(next_place(Some(SESSIONS), true, all), CHAT);
+        assert_eq!(next_place(None, false, all), SESSIONS);
+        assert_eq!(next_place(None, true, all), CHAT);
+    }
+
+    #[test]
+    fn f6_skips_hidden_places() {
+        let bare = [false, true, false, false];
+        assert_eq!(next_place(Some(STAGE), false, bare), STAGE);
+        assert_eq!(next_place(None, true, bare), STAGE);
+        assert_eq!(next_place(Some(STAGE), false, [true, true, false, true]), CHAT);
     }
 }

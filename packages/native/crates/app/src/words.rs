@@ -1,7 +1,20 @@
 //! Tool calls and times in plain words.
 
-use banyan_client::{ToolKind, ToolPart};
+use banyan_client::{RunState, ToolKind, ToolPart};
 use serde_json::Value;
+
+/// What the coloured dot of a session means.
+pub fn run(run: RunState) -> &'static str {
+    match run {
+        RunState::Idle => "Idle",
+        RunState::Thinking => "Thinking",
+        RunState::Writing => "Writing",
+        RunState::Working => "Working",
+        RunState::Retrying => "Trying again",
+        RunState::Failed => "Failed",
+        RunState::Interrupted => "Stopped",
+    }
+}
 
 /// "Edited login.tsx", or "Editing login.tsx" while it runs.
 pub fn action(part: &ToolPart) -> String {
