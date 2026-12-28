@@ -47,12 +47,16 @@ fn spread(tags: &mut [Tag]) {
     const ROW: f32 = 50.0;
     tags.sort_by(|a, b| (a.side, a.anchor.y).partial_cmp(&(b.side, b.anchor.y)).unwrap_or(std::cmp::Ordering::Equal));
     for ix in 1..tags.len() {
-        let (before, after) = tags.split_at_mut(ix);
-        let (above, tag) = (&before[ix - 1], &mut after[0]);
-        let near = (above.anchor.x - tag.anchor.x).abs() < 190.0;
-        if above.side == tag.side && near && tag.anchor.y - above.anchor.y < ROW {
-            tag.anchor.y = above.anchor.y + ROW;
+        let (placed, rest) = tags.split_at_mut(ix);
+        let tag = &mut rest[0];
+        for above in placed.iter() {
+            let near = (above.anchor.x - tag.anchor.x).abs() < 190.0;
+            if above.side == tag.side && near && (tag.anchor.y - above.anchor.y).abs() < ROW {
+                tag.anchor.y = above.anchor.y + ROW;
+            }
         }
+        let slot = placed.partition_point(|above| (above.side, above.anchor.y) <= (tag.side, tag.anchor.y));
+        tags[slot..=ix].rotate_right(1);
     }
 }
 

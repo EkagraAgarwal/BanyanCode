@@ -79,11 +79,13 @@ fn every_agent_but_the_lead_has_a_name_once_its_limb_grew() {
 
 #[test]
 fn names_on_one_side_do_not_cover_each_other() {
-    let tags = tags(11, 60.0);
-    for (ix, first) in tags.iter().enumerate() {
-        for second in &tags[ix + 1..] {
-            let close = (first.anchor.x - second.anchor.x).abs() < 190.0 && first.side == second.side;
-            assert!(!close || (first.anchor.y - second.anchor.y).abs() >= 30.0, "{first:?} covers {second:?}");
+    for count in [11, 40, 200] {
+        let tags = tags(count, 60.0);
+        for (ix, first) in tags.iter().enumerate() {
+            for second in &tags[ix + 1..] {
+                let close = (first.anchor.x - second.anchor.x).abs() < 190.0 && first.side == second.side;
+                assert!(!close || (first.anchor.y - second.anchor.y).abs() >= 49.0, "{first:?} covers {second:?}");
+            }
         }
     }
 }
