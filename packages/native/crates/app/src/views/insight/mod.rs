@@ -6,6 +6,7 @@ mod desk;
 mod gantt;
 pub mod kit;
 mod receipts;
+mod story;
 pub mod study;
 mod versus;
 mod waste;
@@ -52,5 +53,11 @@ pub const LENSES: &[Lens] = &[
         name: "Side by side",
         about: "Two sessions compared: the numbers, where they went different ways, and what each did to the same files.",
         build: versus::build,
+    },
+    Lens {
+        id: "story",
+        name: "Story",
+        about: "The session told in chapters, with quotes from the agents. Can be saved as a web page.",
+        build: story::build,
     },
 ];
