@@ -1,0 +1,37 @@
+# BanyanCode native desktop (`packages/native`)
+
+A Rust desktop client for the BanyanCode background service. GPUI 0.3 draws everything on the GPU; there is no web view.
+
+## Layout
+
+| Crate | Holds | Must not contain |
+| --- | --- | --- |
+| `crates/client` | wire types, the live `Store`, HTTP, events, PTY, demo script | any UI or GPUI type |
+| `crates/scene` | pure geometry and animation: the banyan tree, graph layout, timeline, camera | I/O, GPUI types, clocks (time is a parameter) |
+| `crates/app` | GPUI views, theme, settings, input | blocking calls on the UI thread, wire decoding |
+
+The server stays the source of truth. The app never edits session data itself: it calls the API and waits for the event.
+
+## Rules
+
+- Rust 2024, toolchain pinned in `rust-toolchain.toml`. Build output goes to `CARGO_TARGET_DIR` when set.
+- Only depend on crates already in the crate's `Cargo.toml`. Ask before adding one.
+- Never block or do heavy work in `render`. Compute on `cx.background_executor()`, cache the result, repaint with `cx.notify()`.
+- An idle app draws no frames. Request an animation frame only while something visibly moves.
+- Take every colour from `theme::Palette` by role. No literal colours in views.
+- Every effect (glow, particles, 3D, motion) reads its switch in `settings::Effects` and has a still version. "Reduce motion" turns all motion off.
+- Lists that can grow are virtualized.
+- Every clickable thing has a stable `id`, a hover state and, when it is an icon, a tooltip. Keyboard users can reach it.
+- Copy: short plain sentences, sentence case, no exclamation marks, no em dashes.
+- No `unwrap` or `expect` on data from the server, disk or user. Show failures in the UI in words the user can act on.
+- Comments say why, never what. No banner comments. Prefer early returns over `else`.
+- Tests cover logic (reducers, layout, parsing) with real implementations, not mocks.
+
+## Commands (run in `packages/native`)
+
+```sh
+cargo check -p banyan-app
+cargo test -p banyan-client -p banyan-scene
+cargo clippy --workspace -- -D warnings
+cargo run -p banyan-app -- --demo       # scripted session: no server, no model
+```
