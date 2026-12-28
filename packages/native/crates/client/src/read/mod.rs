@@ -5,3 +5,4 @@ pub mod history;
 pub mod places;
 pub mod conflicts;
 pub mod order;
+pub mod spots;
