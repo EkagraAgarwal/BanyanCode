@@ -42,7 +42,7 @@ mod jump;
 //
 // outline
 //
-// links
+pub mod links;
 //
 // crumbs
 //
@@ -85,7 +85,7 @@ pub const FEATURES: &[Feature] = &[
     //
     // outline
     //
-    // links
+    links::FEATURE,
     //
     // crumbs
     //

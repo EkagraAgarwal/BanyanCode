@@ -35,14 +35,16 @@ fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .with_writer(std::io::stderr)
         .init();
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments = views::find::links::take(std::env::args().skip(1).collect());
     let demo = arguments.iter().any(|argument| argument == "--demo");
     let directory = arguments
         .iter()
         .find(|argument| !argument.starts_with("--"))
         .map(|argument| std::path::absolute(argument).unwrap_or_else(|_| argument.into()).display().to_string());
 
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    app.on_open_urls(views::find::links::receive);
+    app.run(move |cx| {
         gpui_kit::init(cx);
         // Windows shows no notification from an app without an identity.
         cx.set_app_identity("BanyanCode.Native", "BanyanCode Native");

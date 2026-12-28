@@ -5,6 +5,7 @@
 //! * [`discovery`]: finds (or starts) the background service.
 //! * [`api`]: typed HTTP calls and BanyanCode RPCs.
 //! * [`events`]: the reconnecting server event stream.
+//! * [`link`]: a place as a link, and back.
 //! * [`place`]: somewhere in the app to go back to.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`demo`]: a scripted session that needs no server and no model.
@@ -14,6 +15,7 @@ pub mod demo;
 pub mod discovery;
 pub mod events;
 pub mod index;
+pub mod link;
 pub mod model;
 pub mod place;
 pub mod pty;
