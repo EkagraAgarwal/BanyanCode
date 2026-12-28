@@ -586,6 +586,16 @@ fn an_older_step_still_on_its_way_does_not_end_the_running_one() {
 }
 
 #[test]
+fn a_new_or_renamed_project_is_known_at_once() {
+    let mut feed = Feed::new();
+    let project = |name: &str| json!({ "id": "prj", "canonical": "/repo", "name": name, "sandboxes": [] });
+    assert_eq!(feed.send("project.updated", project("One")), [Change::Catalog]);
+    feed.send("project.updated", project("Two"));
+    let names: Vec<_> = feed.store.projects.iter().map(|project| project.label()).collect();
+    assert_eq!(names, ["Two"]);
+}
+
+#[test]
 fn a_list_read_before_an_event_does_not_undo_it() {
     let mut feed = Feed::new();
     let listed = feed.store.session("ses_1").unwrap().info.clone();

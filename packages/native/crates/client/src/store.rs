@@ -387,6 +387,14 @@ impl Store {
                 self.heard.insert(id.into());
                 vec![Change::Forms]
             }
+            "project.updated" => {
+                let Some(project) = decode::<Project>((*event.data).clone()) else { return Vec::new() };
+                match self.projects.iter_mut().find(|known| known.id == project.id) {
+                    Some(known) => *known = project,
+                    None => self.projects.push(project),
+                }
+                vec![Change::Catalog]
+            }
             kind if kind.starts_with("filesystem.") || kind.starts_with("vcs.") || kind.starts_with("worktree.") => {
                 vec![Change::Files]
             }
