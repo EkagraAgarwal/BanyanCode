@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use banyan_client::{Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart};
 use banyan_scene::Camera;
@@ -37,6 +37,8 @@ use crate::words;
 /// How long a touched file stays lit, in milliseconds.
 const TOUCH_MS: Millis = 8_000.0;
 const MAX_HITS: usize = 8;
+/// How often to ask whether the service is done building.
+const BUILD_POLL: Duration = Duration::from_millis(700);
 /// The camera at rest: over a corner, high enough to read the plan.
 const YAW: f32 = 0.62;
 const PITCH: f32 = 0.78;
@@ -58,6 +60,10 @@ pub struct CodeMap {
     /// How many files use the most used one.
     most_used: u32,
     task: Option<Task<()>>,
+    /// The folder the map was loaded for.
+    directory: String,
+    /// The service built the graph again since it was loaded.
+    outdated: bool,
     /// The project folder whose files the map shows; they are named from here.
     root: String,
     fitted: bool,
@@ -169,7 +175,12 @@ impl CodeMap {
         let subscriptions = vec![
             cx.subscribe(&state, |this, _, signal, cx| match signal {
                 Signal::Store(Change::Inbox(_) | Change::Catalog) => {}
-                Signal::Store(_) | Signal::Active | Signal::Playhead | Signal::Focus => {
+                Signal::Store(change) => {
+                    this.outdated |= matches!(change, Change::Rpc { name, data } if this.rebuilt(name, data));
+                    this.stale = true;
+                    cx.notify();
+                }
+                Signal::Active | Signal::Playhead | Signal::Focus => {
                     this.stale = true;
                     cx.notify();
                 }
@@ -198,6 +209,8 @@ impl CodeMap {
             symbols: Vec::new(),
             most_used: 0,
             task: None,
+            directory: String::new(),
+            outdated: false,
             root: String::new(),
             fitted: false,
             was_map: false,
@@ -251,28 +264,60 @@ impl CodeMap {
             .await;
         this.update(cx, |this, cx| {
             this.most_used = graph.nodes.iter().map(|node| node.degree_in).max().unwrap_or(0);
+            let kept = this.graph.as_ref().zip(this.selected).map(|(old, ix)| old.nodes[ix as usize].path.clone());
+            let kept = kept.and_then(|path| graph.index_of(&path));
+            this.fitted &= this.graph.is_some();
             this.graph = Some(Rc::new(graph));
             this.symbols = symbols;
             this.root = root;
             this.load = Load::Ready;
-            (this.fitted, this.stale, this.detail_key) = (false, true, None);
-            this.select(None, cx);
+            (this.stale, this.detail_key, this.hover) = (true, None, None);
+            this.blocks.clear();
+            this.select(kept, cx);
+            this.refresh_hits(cx);
         })
         .ok();
     }
 
-    /// Loads the graph from the service, building it first when `build` is set.
+    /// Whether an event says that the service finished building this folder's graph.
+    fn rebuilt(&self, name: &str, data: &serde_json::Value) -> bool {
+        let root = data["root"].as_str().unwrap_or(&self.directory);
+        name == "banyancode.codegraph.build"
+            && data["status"] == "completed"
+            && (paths::holds(root, &self.directory) || paths::holds(root, &self.root))
+    }
+
+    /// Takes everything off the map, for another folder.
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.graph = None;
+        self.picture = Rc::default();
+        self.blocks.clear();
+        self.labels.clear();
+        self.agents.clear();
+        self.touches.clear();
+        self.edited.clear();
+        self.notes.clear();
+        self.break_seeds.clear();
+        self.break_dist.clear();
+        self.break_counts = [0; 4];
+        self.hits.clear();
+        self.hover = None;
+        self.select(None, cx);
+    }
+
+    /// Loads the graph of the open folder from the service, building it first when `build` is set.
     fn start_fetch(&mut self, cx: &mut Context<Self>, build: bool) {
         let state = self.state.read(cx);
         let Some(api) = state.api.clone() else { return };
         let dir = state.directory.clone();
+        if self.directory != dir {
+            self.clear(cx);
+            self.directory = dir.clone();
+        }
+        self.outdated = false;
         self.load = Load::Loading;
         self.task = Some(cx.spawn(async move |this, cx| {
-            let built = if build { api.graph_build(&dir).await } else { Ok(()) };
-            let fetched = match built {
-                Ok(()) => fetch_inputs(&api, &dir).await,
-                Err(error) => Err(Fetch::Failed(error.to_string())),
-            };
+            let fetched = fetch_inputs(&api, &dir, build, cx).await;
             let failed = match fetched {
                 Ok(inputs) => return Self::arrange(this, inputs, cx).await,
                 Err(Fetch::Empty) => Load::Empty,
@@ -292,12 +337,13 @@ impl CodeMap {
         let effects = Settings::get(cx).effects;
         let state = self.state.read(cx);
         let (moment, is_map, live) = (state.moment(), state.stage == Stage::Map, state.is_live());
+        let other = self.load == Load::Idle || self.directory != state.directory;
         let connected = state.api.is_some();
         if is_map && !self.was_map {
             self.focus.focus(window, cx);
         }
         self.was_map = is_map;
-        if is_map && self.load == Load::Idle && connected {
+        if is_map && connected && (other || (self.outdated && self.load != Load::Loading)) {
             self.start_fetch(cx, false);
         }
         if std::mem::take(&mut self.stale) {
@@ -1156,18 +1202,50 @@ enum Fetch {
 /// Reads files, symbols and symbol edges from the service. An empty folder
 /// of files, or a service that answers status but has no graph yet, both
 /// mean there is nothing to show until the user builds the map.
-async fn fetch_inputs(api: &Api, dir: &str) -> Result<Inputs, Fetch> {
-    match api.graph_files(dir).await {
-        Ok(files) if !files.is_empty() => {
-            let nodes = api.graph_nodes(dir, usize::MAX).await.unwrap_or_default();
-            let edges = api.graph_edges(dir, usize::MAX).await.unwrap_or_default();
-            Ok(inputs_from(dir, files, nodes, edges))
+async fn fetch_inputs(api: &Api, dir: &str, build: bool, cx: &AsyncApp) -> Result<Inputs, Fetch> {
+    if build {
+        api.graph_build(dir).await.map_err(|error| Fetch::Failed(error.to_string()))?;
+        built(api, dir, cx).await?;
+    }
+    let mut files = match api.graph_files(dir).await {
+        Ok(files) => files,
+        Err(error) => {
+            let reached = api.graph_status(dir).await.is_ok();
+            return Err(if reached { Fetch::Empty } else { Fetch::Failed(error.to_string()) });
         }
-        Ok(_) => Err(Fetch::Empty),
-        Err(error) => match api.graph_status(dir).await {
-            Ok(_) => Err(Fetch::Empty),
-            Err(_) => Err(Fetch::Failed(error.to_string())),
-        },
+    };
+    if files.is_empty() && !build {
+        // The service builds a new folder's graph by itself, so it may be at work already.
+        built(api, dir, cx).await.map_err(|_| Fetch::Empty)?;
+        files = api.graph_files(dir).await.unwrap_or_default();
+    }
+    if files.is_empty() {
+        return Err(Fetch::Empty);
+    }
+    let nodes = api.graph_nodes(dir, usize::MAX).await.unwrap_or_default();
+    let edges = api.graph_edges(dir, usize::MAX).await.unwrap_or_default();
+    let dir = dir.to_owned();
+    Ok(cx.background_executor().spawn(async move { inputs_from(&dir, files, nodes, edges) }).await)
+}
+
+/// Waits until the service is done building; it answers a build request before it starts.
+async fn built(api: &Api, dir: &str, cx: &AsyncApp) -> Result<(), Fetch> {
+    loop {
+        let status = api.graph_status(dir).await.map_err(|error| Fetch::Failed(error.to_string()))?;
+        if let Some(outcome) = build_outcome(&status) {
+            return outcome.map_err(Fetch::Failed);
+        }
+        cx.background_executor().timer(BUILD_POLL).await;
+    }
+}
+
+/// How the last build ended, or None while it runs.
+fn build_outcome(status: &serde_json::Value) -> Option<Result<(), String>> {
+    let build = &status["build"];
+    match build["status"].as_str() {
+        Some("running") => None,
+        Some("failed") => Some(Err(build["error"].as_str().unwrap_or("The build failed.").to_owned())),
+        _ => Some(Ok(())),
     }
 }
 
@@ -1515,6 +1593,15 @@ mod tests {
         assert_eq!(name("C:\\work\\harbor\\src\\new\\index.ts", folder), None);
         assert_eq!(name("C:\\other\\index.ts", folder), None);
         assert_eq!(name("lib/src/auth/session.ts", folder), None);
+    }
+
+    #[test]
+    fn a_build_is_over_only_when_it_stops_running() {
+        let outcome = |build: serde_json::Value| build_outcome(&serde_json::json!({ "build": build }));
+        assert_eq!(outcome(serde_json::json!({ "status": "running", "phase": "indexing" })), None);
+        assert_eq!(outcome(serde_json::json!({ "status": "completed" })), Some(Ok(())));
+        let failed = serde_json::json!({ "status": "failed", "error": "No space left" });
+        assert_eq!(outcome(failed), Some(Err("No space left".to_owned())));
     }
 
     #[test]

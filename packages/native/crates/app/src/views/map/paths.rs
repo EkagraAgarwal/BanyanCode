@@ -45,6 +45,11 @@ pub fn within(path: &str, folder: &str) -> Option<String> {
     Some(rest.to_owned())
 }
 
+/// Whether `path` is `folder` or lies in it.
+pub fn holds(folder: &str, path: &str) -> bool {
+    clean(folder) == clean(path) || within(path, folder).is_some()
+}
+
 /// The project folder that files are in: `directory` or the closest folder above it that holds them all.
 /// A worktree lies elsewhere, and then it is the deepest folder the files share.
 pub fn root_of<'a>(directory: &str, files: impl Iterator<Item = &'a str>) -> String {
