@@ -1,6 +1,6 @@
 //! What the user chose, kept in one small JSON file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -161,6 +161,10 @@ pub struct Settings {
     pub group_by_project: bool,
     /// Palette entries chosen lately, most recent first.
     pub palette_recent: Vec<String>,
+    /// Ids of the optional features that are on, see `lab::FEATURES`.
+    pub lab: BTreeSet<String>,
+    /// What each optional feature remembers, by its id.
+    pub lab_options: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -188,6 +192,8 @@ impl Default for Settings {
             density: Density::Comfortable,
             group_by_project: false,
             palette_recent: Vec::new(),
+            lab: BTreeSet::new(),
+            lab_options: BTreeMap::new(),
         }
     }
 }

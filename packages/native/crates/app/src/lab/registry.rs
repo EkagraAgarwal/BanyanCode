@@ -1,0 +1,5 @@
+//! Every optional feature, one entry each. Merged by union, so features land in any order.
+
+use super::Feature;
+
+pub const FEATURES: &[Feature] = &[];

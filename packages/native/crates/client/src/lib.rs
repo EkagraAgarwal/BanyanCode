@@ -14,6 +14,7 @@ pub mod busy;
 pub mod demo;
 pub mod discovery;
 pub mod events;
+pub mod lab;
 pub mod model;
 pub mod pty;
 pub mod runtime;

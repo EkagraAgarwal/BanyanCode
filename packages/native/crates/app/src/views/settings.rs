@@ -30,17 +30,19 @@ enum Section {
     Motion,
     Behaviour,
     Shortcuts,
+    Lab,
     About,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str); 7] = [
+    const ALL: [(Self, &'static str); 8] = [
         (Self::Appearance, "Appearance"),
         (Self::Window, "Window"),
         (Self::Text, "Text and shape"),
         (Self::Motion, "Tree and motion"),
         (Self::Behaviour, "Behaviour"),
         (Self::Shortcuts, "Shortcuts"),
+        (Self::Lab, "Lab"),
         (Self::About, "About"),
     ];
 }
@@ -639,6 +641,7 @@ impl Render for SettingsView {
             Section::Motion => self.motion_page(p, cx).into_any_element(),
             Section::Behaviour => self.behaviour_page(p, cx).into_any_element(),
             Section::Shortcuts => self.shortcuts_page(p, window).into_any_element(),
+            Section::Lab => crate::lab::settings_page(p, cx).into_any_element(),
             Section::About => self.about_page(p, cx).into_any_element(),
         };
         h_flex()

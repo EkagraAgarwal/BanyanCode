@@ -1,0 +1,3 @@
+crates/app/src/lab/registry.rs merge=union
+crates/app/src/lab/mod.rs merge=union
+crates/client/src/lab/mod.rs merge=union

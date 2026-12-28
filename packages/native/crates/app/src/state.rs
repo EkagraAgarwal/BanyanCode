@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
-use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, store::Store};
+use banyan_client::{
+    Api, Change, Event, Id, Millis, StreamItem, busy, demo, discovery, events, model::*, store::Store,
+};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 
 /// Messages fetched per page. Older ones load when the user scrolls up.
@@ -15,8 +17,13 @@ const SESSIONS: u32 = 200;
 const SUBAGENTS: usize = 24;
 
 pub enum Source {
-    Demo,
-    Service { directory: Option<String> },
+    /// `busy` plays many sessions in several projects, with trouble in most of them.
+    Demo {
+        busy: bool,
+    },
+    Service {
+        directory: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,7 +120,7 @@ impl AppState {
             _link: None,
         };
         match source {
-            Source::Demo => state.start_demo(cx),
+            Source::Demo { busy } => state.start_demo(busy, cx),
             Source::Service { directory } => {
                 if let Some(directory) = directory {
                     state.directory = directory;
@@ -331,6 +338,11 @@ impl AppState {
         );
     }
 
+    /// Loads a session's transcript once, so its events are kept even when it is not open.
+    pub fn watch(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.load(id, cx);
+    }
+
     fn load(&mut self, id: Id, cx: &mut Context<Self>) {
         if self.demo.is_some() || self.store.transcript(&id).is_some_and(|known| known.loaded) {
             return;
@@ -394,7 +406,7 @@ impl AppState {
         cx.notify();
     }
 
-    fn play(&mut self, beats: Vec<demo::Beat>, cx: &mut Context<Self>) {
+    pub fn play(&mut self, beats: Vec<demo::Beat>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             for beat in beats {
                 if beat.after > 0 {
@@ -408,9 +420,9 @@ impl AppState {
         .detach();
     }
 
-    fn start_demo(&mut self, cx: &mut Context<Self>) {
+    fn start_demo(&mut self, busy: bool, cx: &mut Context<Self>) {
         let at = now();
-        let seed = demo::seed(at);
+        let (seed, script) = if busy { (busy::seed(at), busy::script(at)) } else { (demo::seed(at), demo::script(at)) };
         self.store.set_sessions(seed.sessions.clone());
         for (id, messages) in &seed.messages {
             self.store.set_messages(id, messages.clone(), None);
@@ -425,7 +437,7 @@ impl AppState {
         let active = seed.active.clone();
         self.demo = Some(Arc::new(seed));
         self.open(active, cx);
-        self.play(demo::script(at), cx);
+        self.play(script, cx);
     }
 
     /// Fetches everything that is not tied to one open session.

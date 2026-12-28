@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alerts;
+mod lab;
 mod paint;
 mod settings;
 mod shell;
@@ -27,7 +28,8 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let demo = arguments.iter().any(|argument| argument == "--demo");
+    let busy = arguments.iter().any(|argument| argument == "--busy");
+    let demo = busy || arguments.iter().any(|argument| argument == "--demo");
     let directory = arguments
         .iter()
         .find(|argument| !argument.starts_with("--"))
@@ -39,13 +41,14 @@ fn main() {
         cx.set_app_identity("BanyanCode.Native", "BanyanCode Native");
         Settings::load(cx);
         shell::bind_keys(cx);
+        lab::bind_keys(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
             window_min_size: Some(size(px(760.), px(520.))),
             app_id: Some("banyancode-desktop".into()),
             ..TitleBar::window_options()
         };
-        let source = if demo { Source::Demo } else { Source::Service { directory } };
+        let source = if demo { Source::Demo { busy } } else { Source::Service { directory } };
         gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("BanyanCode");
             theme::install(window, cx);

@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::lab::{self, Lab, OpenLab};
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -74,12 +75,15 @@ pub struct Shell {
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
+    lab: Entity<Lab>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let lab = cx.new(|cx| Lab::new(state.clone(), window, cx));
         let subscriptions = vec![
+            cx.observe(&lab, |_, _, cx| cx.notify()),
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
                 Signal::Notice(text) => window.push_notification(Notification::warning(text.clone()), cx),
@@ -111,6 +115,7 @@ impl Shell {
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
             alerts: Alerts::default(),
+            lab,
             _subscriptions: subscriptions,
         }
     }
@@ -244,7 +249,7 @@ impl Shell {
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
         let tabs = Stage::ALL.map(|(stage, label)| {
-            let active = stage == current;
+            let active = stage == current && !self.lab.read(cx).is_open();
             div()
                 .id(label)
                 .role(Role::Tab)
@@ -286,7 +291,15 @@ impl Shell {
                         .children(tabs),
                 ),
             )
-            .child(div().flex_1().min_h_0().child(view))
+            .children(lab::nudges(&self.lab, p, cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .children(lab::rail(&self.lab, p, cx))
+                    .child(div().flex_1().min_w_0().h_full().child(lab::stage(&self.lab, cx).unwrap_or(view))),
+            )
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
                     div()
@@ -329,6 +342,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
+            .on_action(cx.listener(|this, open: &OpenLab, window, cx| {
+                if !this.lab.update(cx, |lab, cx| lab.toggle(open.0, window, cx)) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &GoLive, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))))
             .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
                 this.state.update(cx, |state, cx| {
