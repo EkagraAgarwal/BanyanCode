@@ -11,3 +11,4 @@ pub mod scores;
 pub mod fuel;
 pub mod lessons;
 pub mod tripwires;
+pub mod rollcall;

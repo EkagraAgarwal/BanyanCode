@@ -19,6 +19,7 @@ mod lessons;
 mod registry;
 mod scores;
 mod tripwires;
+mod rollcall;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
