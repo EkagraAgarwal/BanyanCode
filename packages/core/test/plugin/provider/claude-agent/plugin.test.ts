@@ -186,15 +186,71 @@ describe("ClaudeAgentPlugin models", () => {
         priceSource: "amazon-bedrock",
         models: [{ id: opus, name: "Opus", efforts: ["high"], contextWindow: 1_000_000, resolvedModel: opus }],
       })
+      yield* store.set("checked", Date.now())
       yield* listPrice(Provider.ID.amazonBedrock, "us.anthropic.claude-opus-4-6-v1")
       yield* connect
       const claude = FakeClaude.make([])
       yield* addPlugin(FakeIO.make({ claude }))
       const models = yield* claudeModels
       expect(models.map((model) => String(model.id))).toEqual([opus])
+      expect(find(models, opus).name).toBe("Opus 4.6")
       expect(find(models, opus).limit.context).toBe(1_000_000)
       expect(find(models, opus).cost).toEqual(price)
       expect(claude.runs).toHaveLength(0)
+    }),
+  )
+
+  it.live("checks a saved list again after a day, so models added by a Claude Code update appear", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      yield* store.set("models", {
+        models: [
+          { id: "opus", name: "Opus 5", efforts: [], resolvedModel: "claude-opus-5" },
+          { id: "claude-opus-4-1", name: "Opus 4.1", efforts: [], resolvedModel: "claude-opus-4-1" },
+        ],
+      })
+      const before = Date.now()
+      yield* store.set("checked", before - 25 * 60 * 60 * 1000)
+      yield* connect
+      const atStart = FakeClaude.expectStartup()
+      const claude = FakeClaude.make([atStart])
+      yield* addPlugin(FakeIO.make({ claude }))
+      expect(find(yield* claudeModels, "opus").name).toBe("Opus 5")
+
+      yield* Effect.promise(() => claude.reached(atStart))
+      const models = yield* eventually(claudeModels, (models) => models.some((model) => model.id === "sonnet"))
+      expect(find(models, "opus").name).toBe("Opus 5.5")
+      // Claude Code stopped listing it
+      expect(models.map((model) => String(model.id))).not.toContain("claude-opus-4-1")
+      expect(yield* store.get("checked")).toBeGreaterThanOrEqual(before)
+      claude.check()
+    }),
+  )
+
+  it.live("a logged-out check names the aliases by version, keeps the other saved models and checks again", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      yield* store.set("models", {
+        models: [
+          { id: "opus", name: "Opus 5", efforts: [], resolvedModel: "claude-opus-5" },
+          { id: "claude-opus-4-8", name: "Opus 4.8", efforts: [], resolvedModel: "claude-opus-4-8" },
+        ],
+      })
+      yield* connect
+      const atStart = FakeClaude.expectStartup({ recording: "startup-logged-out" })
+      const claude = FakeClaude.make([atStart])
+      yield* addPlugin(FakeIO.make({ claude }))
+      yield* Effect.promise(() => claude.reached(atStart))
+      const models = yield* eventually(claudeModels, (models) => models.some((model) => model.id === "sonnet"))
+      expect(models.map((model) => model.name).toSorted()).toEqual([
+        "Fable 5.1",
+        "Haiku 5.5",
+        "Opus 4.8",
+        "Opus 5.5",
+        "Sonnet 5.5",
+      ])
+      expect(yield* store.get("checked")).toBeUndefined()
+      claude.check()
     }),
   )
 
@@ -244,6 +300,7 @@ describe("ClaudeAgentPlugin models", () => {
     Effect.gen(function* () {
       const store = yield* storage
       yield* store.set("models", { models: [{ id: "haiku", name: "Haiku", efforts: [], contextWindow: 123_456 }] })
+      yield* store.set("checked", Date.now())
       yield* connect
       const claude = FakeClaude.make([
         FakeClaude.expectStartup(),
