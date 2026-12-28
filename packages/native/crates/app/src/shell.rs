@@ -259,6 +259,7 @@ impl Shell {
                     .px_3()
                     .h(px(30.))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .rounded(px(7.))
                     .text_sm()
@@ -284,6 +285,9 @@ impl Shell {
             .child(
                 h_flex().h(px(48.)).px_3().flex_none().child(
                     h_flex()
+                        .id("stages")
+                        .max_w_full()
+                        .overflow_x_scroll()
                         .p(px(3.))
                         .gap(px(2.))
                         .rounded(px(10.))

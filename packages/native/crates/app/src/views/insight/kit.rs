@@ -11,9 +11,10 @@ use gpui_kit::{App, Div, Entity, FontWeight, Hsla, SharedString, Stateful, div, 
 use crate::state::AppState;
 use crate::theme::Palette;
 
-/// The scrolling page a lens lives on.
+/// The scrolling page a lens lives on. A grid, because a flex column would squash charts and bars
+/// instead of scrolling.
 pub fn page(id: &'static str) -> Stateful<Div> {
-    v_flex().id(id).size_full().overflow_y_scroll().p_4().gap_4()
+    div().id(id).size_full().overflow_y_scroll().grid().grid_cols(1).content_start().p_4().gap_4()
 }
 
 pub fn title(text: impl Into<SharedString>, p: Palette) -> Div {
