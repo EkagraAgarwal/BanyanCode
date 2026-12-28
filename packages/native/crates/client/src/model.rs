@@ -498,6 +498,8 @@ pub struct InboxItem {
     pub payload: Value,
     #[serde(default)]
     pub delivery: String,
+    #[serde(default)]
+    pub time: MessageTime,
 }
 
 impl InboxItem {

@@ -488,6 +488,7 @@ impl Store {
                 if let Value::Object(map) = &mut item {
                     map.insert("id".into(), event.payload("inboxID"));
                     map.insert("sessionID".into(), Value::from(&*id));
+                    map.insert("time".into(), serde_json::json!({ "created": event.created }));
                 }
                 if let Some(item) = decode::<InboxItem>(item) {
                     self.inbox.entry(id.clone()).or_default().push(item);
@@ -632,13 +633,26 @@ impl Store {
             "revert.committed" => {
                 self.update(&id, |known| known.info.revert = None);
                 let to = event.str("to").unwrap_or_default();
-                if let Some(known) = self.transcripts.get_mut(&id)
-                    && let Some(ix) = known.position(to)
-                {
-                    known.messages.truncate(ix);
-                    known.reindex();
+                let from =
+                    self.transcripts.get(&id).and_then(|known| known.get(to)).map(|message| message.time.created);
+                if let Some(items) = self.inbox.get_mut(&id) {
+                    items.retain(|item| match from {
+                        Some(from) => item.time.created < from,
+                        None => order(&item.id) < order(to),
+                    });
                 }
-                vec![session(), transcript()]
+                let mut changes = vec![Change::Inbox(id.clone()), session(), transcript()];
+                if let Some(known) = self.transcripts.get_mut(&id).filter(|known| event.created >= known.seen) {
+                    // A boundary further back than the loaded page still ends everything after it.
+                    let after = |message: &Message| order(&message.id) >= order(to);
+                    let end = known.position(to).or_else(|| known.messages.iter().position(after));
+                    known.messages.truncate(end.unwrap_or(known.messages.len()));
+                    known.reindex();
+                    known.missing.retain(|id| order(id) < order(to));
+                    known.loaded = known.missing.is_empty() && (!known.messages.is_empty() || known.older.is_none());
+                    changes.extend((!known.loaded).then_some(Change::Sessions));
+                }
+                changes
             }
             _ => self.apply_step(kind, id, event),
         }
@@ -872,6 +886,14 @@ fn last_moment(message: &Message) -> Millis {
         last = last.max(time.created).max(time.ran.unwrap_or_default()).max(time.completed.unwrap_or_default());
     }
     last
+}
+
+/// Message ids sort by age. A fork's copies share one id and count up behind it.
+fn order(id: &str) -> (&str, u32) {
+    id.rsplit_once('_')
+        .filter(|(head, _)| head.contains('_'))
+        .and_then(|(head, count)| Some((head, count.parse().ok()?)))
+        .unwrap_or((id, 0))
 }
 
 fn touches(kind: &str) -> bool {

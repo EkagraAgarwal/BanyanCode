@@ -427,8 +427,42 @@ fn provider_error() -> Value {
     json!({ "type": "provider", "message": "overloaded" })
 }
 
+#[test]
+fn committing_a_revert_drops_what_was_queued_after_its_boundary() {
+    let mut feed = Feed::new();
+    feed.enqueue("msg_1", "one", "steer");
+    feed.enqueue("msg_2", "before", "queue");
+    feed.session("inbox.delivered", json!({ "inboxID": "msg_1" }));
+    feed.enqueue("msg_3", "after", "queue");
+    let changes = feed.session("revert.committed", json!({ "to": "msg_1" }));
+    assert!(changes.contains(&Change::Inbox("ses_1".into())));
+    let queued: Vec<_> = feed.store.inbox["ses_1"].iter().map(|item| &*item.id).collect();
+    assert_eq!(queued, ["msg_2"]);
+}
+
 fn user(id: &str, created: f64) -> Message {
     serde_json::from_value(json!({ "id": id, "type": "user", "text": id, "time": { "created": created } })).unwrap()
+}
+
+#[test]
+fn a_revert_to_before_the_loaded_page_ends_the_whole_page() {
+    let mut feed = Feed::new();
+    feed.store.set_messages(&"ses_1".into(), vec![user("msg_5", 0.5), user("msg_6", 0.6)], Some("cursor".into()));
+    feed.session("revert.staged", json!({ "revert": { "messageID": "msg_2" } }));
+    let changes = feed.session("revert.committed", json!({ "to": "msg_2" }));
+    assert!(feed.ids().is_empty());
+    assert!(!feed.transcript().loaded, "the page before the boundary is fetched");
+    assert!(changes.contains(&Change::Sessions));
+}
+
+#[test]
+fn a_revert_the_loaded_page_already_shows_changes_nothing() {
+    let mut feed = Feed::new();
+    let fork = "msg_f00_9";
+    feed.store.set_messages(&"ses_1".into(), vec![user(fork, 0.5)], Some("cursor".into()));
+    feed.session("revert.committed", json!({ "to": "msg_f00_10" }));
+    assert_eq!(feed.ids(), [fork]);
+    assert!(feed.transcript().loaded);
 }
 
 #[test]
@@ -624,4 +658,47 @@ fn page(events: &[Event], size: usize) -> (Vec<Message>, Option<String>) {
     let messages = &server.transcripts["ses_1"].messages;
     let from = messages.len().saturating_sub(size);
     (messages[from..].to_vec(), (from > 0).then(|| "cursor".into()))
+}
+
+/// Connects at every event, with the page read at any moment and answered at any other.
+#[test]
+fn a_transcript_loaded_at_any_moment_ends_as_the_server_has_it() {
+    let session = "ses_1".into();
+    for (ties, size) in [(false, 100), (true, 100), (false, 2), (false, 3)] {
+        let log = log(ties);
+        let pages: Vec<_> = (0..=log.len()).map(|at| page(&log[..at], size)).collect();
+        let (last, _) = page(&log, 100);
+        assert_eq!(last.len(), 7);
+        for connect in (0..=log.len()).step_by(9) {
+            for read in connect..=log.len() {
+                for answer in connect.max(read.saturating_sub(9))..=log.len().min(read + 9) {
+                    let mut store = Store::default();
+                    let load = |store: &mut Store, read: usize| {
+                        let (messages, older) = pages[read].clone();
+                        store.set_messages(&session, messages, older);
+                    };
+                    for at in connect..=log.len() {
+                        if at == answer {
+                            load(&mut store, read);
+                        }
+                        if store.transcript("ses_1").is_some_and(|known| !known.loaded) {
+                            load(&mut store, at);
+                            assert!(
+                                store.transcripts["ses_1"].loaded,
+                                "connect {connect} read {read} answer {answer} at {at} {size}"
+                            );
+                        }
+                        if let Some(event) = log.get(at) {
+                            store.apply(event);
+                        }
+                    }
+                    let found = &store.transcripts["ses_1"].messages;
+                    let ids: Vec<_> = found.iter().map(|message| &*message.id).collect();
+                    let case = format!("connect {connect} read {read} answer {answer} ties {ties} size {size}");
+                    assert!(last.ends_with(found) && !found.is_empty(), "{case} {ids:?}");
+                    assert!(size < last.len() || found.len() == last.len(), "{case} {ids:?}");
+                }
+            }
+        }
+    }
 }
