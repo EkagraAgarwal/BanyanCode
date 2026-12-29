@@ -1,7 +1,12 @@
 //! BanyanCode as a native desktop app: a client of the background service.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// The toolkit under its usual name, by way of `marks`, which can note the controls the views put on screen.
+extern crate gpui_kit as library;
+extern crate self as gpui_kit;
+
 mod alerts;
+mod marks;
 mod paint;
 mod settings;
 mod shell;
@@ -10,8 +15,12 @@ mod theme;
 mod views;
 mod words;
 
+#[allow(unused_imports)]
+pub(crate) use library::*;
+#[allow(unused_imports)]
+pub(crate) use marks::{ParentElement, component, prelude, uniform_list};
+
 use gpui_kit::component::TitleBar;
-use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
 
 use crate::settings::Settings;
@@ -32,11 +41,13 @@ fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .with_writer(std::io::stderr)
         .init();
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments = views::find::links::take(std::env::args().skip(1).collect());
     let demo = arguments.iter().any(|argument| argument == "--demo");
     let directory = arguments.iter().find(|argument| !argument.starts_with("--")).map(|argument| folder(argument));
 
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    app.on_open_urls(views::find::links::receive);
+    app.run(move |cx| {
         gpui_kit::init(cx);
         // Windows shows no notification from an app without an identity.
         cx.set_app_identity("BanyanCode.Native", "BanyanCode Native");

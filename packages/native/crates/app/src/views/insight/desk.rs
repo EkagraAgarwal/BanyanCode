@@ -4,8 +4,9 @@ use std::collections::HashSet;
 
 use banyan_client::{Change, Id};
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{ElementExt, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Context, Div, Entity, Role, Subscription, TestSupportExt, Window, div, px};
 
@@ -69,6 +70,8 @@ pub struct Desk {
     current: Option<(&'static str, AnyView)>,
     /// Sessions whose older messages are being fetched to the end.
     filling: HashSet<Id>,
+    /// The panel is too narrow for the tabs, so one menu button stands in for them.
+    narrow: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,7 +92,7 @@ impl Desk {
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
         ];
-        Self { state, current: None, filling: HashSet::new(), _subscriptions: subscriptions }
+        Self { state, current: None, filling: HashSet::new(), narrow: false, _subscriptions: subscriptions }
     }
 
     fn choose(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -143,34 +146,70 @@ impl Render for Desk {
         };
         let partial = self.partial(cx).len();
         let filling = partial > 0 && !self.filling.is_empty();
-        let tabs = lenses.into_iter().map(|lens| {
-            let active = lens.id == current;
-            div()
-                .id(lens.id)
-                .test_support()
-                .role(Role::Tab)
-                .aria_label(lens.name)
-                .aria_selected(active)
-                .tab_index(0)
-                .px_2()
-                .h(px(26.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .rounded(px(6.))
-                .text_sm()
-                .cursor_pointer()
-                .text_color(if active { p.text } else { p.muted })
-                .when(active, |tab| tab.bg(p.lifted))
-                .hover(|tab| tab.text_color(p.text))
-                .child(lens.name)
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(lens.id, window, cx)))
-        });
+        let tray = if self.narrow {
+            let name = lenses.iter().find(|lens| lens.id == current).map_or("", |lens| lens.name);
+            let view = cx.weak_entity();
+            h_flex().flex_none().gap_1().px_3().pb_2().border_b_1().border_color(p.line).child(
+                Button::new("insight-view-menu")
+                    .small()
+                    .label(name)
+                    .dropdown_caret(true)
+                    .accessibility_label(format!("Insight view: {name}"))
+                    .tooltip("Choose a view")
+                    .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                        menu = menu.scrollable(true);
+                        for lens in &lenses {
+                            let (view, id) = (view.clone(), lens.id);
+                            menu = menu.item(PopupMenuItem::new(lens.name).checked(id == current).on_click(
+                                move |_, window, cx| {
+                                    view.update(cx, |this, cx| this.choose(id, window, cx)).ok();
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+        } else {
+            let tabs = lenses.into_iter().map(|lens| {
+                let active = lens.id == current;
+                div()
+                    .id(lens.id)
+                    .test_support()
+                    .role(Role::Tab)
+                    .aria_label(lens.name)
+                    .aria_selected(active)
+                    .tab_index(0)
+                    .px_2()
+                    .h(px(26.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .rounded(px(6.))
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(if active { p.text } else { p.muted })
+                    .when(active, |tab| tab.bg(p.lifted))
+                    .hover(|tab| tab.text_color(p.text))
+                    .child(lens.name)
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose(lens.id, window, cx)))
+            });
+            h_flex().flex_none().flex_wrap().gap_1().px_3().pb_2().border_b_1().border_color(p.line).children(tabs)
+        };
+        let thisview = cx.weak_entity();
         v_flex()
             .size_full()
-            .child(
-                h_flex().flex_none().flex_wrap().gap_1().px_3().pb_2().border_b_1().border_color(p.line).children(tabs),
-            )
+            .on_prepaint(move |bounds, _, cx| {
+                let narrow = f32::from(bounds.size.width) <= 450.0;
+                thisview
+                    .update(cx, |this, cx| {
+                        if this.narrow != narrow {
+                            this.narrow = narrow;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            })
+            .child(tray)
             .when(partial > 0, |desk| {
                 let text = if filling { "Loading older steps." } else { "Older steps of this session are not loaded." };
                 desk.child(

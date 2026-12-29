@@ -165,6 +165,8 @@ pub struct Settings {
     /// Insight lenses the user turned on, by id. All are off at first.
     pub insight: BTreeSet<String>,
     pub insight_open: String,
+    /// Ids of the finding features that are switched on, see `views::find::FEATURES`.
+    pub finding: BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -194,6 +196,7 @@ impl Default for Settings {
             palette_recent: Vec::new(),
             insight: BTreeSet::new(),
             insight_open: String::new(),
+            finding: BTreeSet::new(),
         }
     }
 }

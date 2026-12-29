@@ -44,6 +44,25 @@ Most lenses take you to the moment they describe when you open one of their rows
 While you look back in time, nothing newer than that moment shows.
 The one item you opened stays marked as the current moment.
 
+## Finding things
+
+Five finding features are off by default. Turn them on in Settings, under Behaviour,
+in the Finding things list. With a feature off its shortcut does nothing, as before.
+
+- **Search everything** (ctrl-shift-f): one search over sessions, messages, thinking,
+  tool calls and files, with filters such as `is:failed`. Sessions that are not loaded
+  are read from the server only when you ask to search them too. The read can be stopped.
+- **Jump keys** (ctrl-;): a letter appears on every button, row and field. Type the
+  letter to press it there, or hold shift for its menu.
+- **Pick up where you left off** (alt-n): what finished, failed or waits for you since
+  you last looked, counted in the open session.
+- **Find in this view** (ctrl-f): find words in the chat of the shown agent, including
+  folded output, with f3 for the next match.
+- **Links to a place** (ctrl-shift-c): copy a `banyancode://` link to the message, agent
+  and view you are at. Opening one takes you back there. Paste one into a chat to suggest
+  it to the agent, pass `--open <link>` on the command line, or send it to the running app
+  as a URL. A link that cannot be read is refused with a plain message.
+
 ## Run
 
 Run the built binary. It talks to the BanyanCode service on this machine.

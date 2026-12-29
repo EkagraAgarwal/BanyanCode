@@ -5,7 +5,10 @@
 //! * [`discovery`]: finds (or starts) the background service.
 //! * [`api`]: typed HTTP calls and BanyanCode RPCs.
 //! * [`events`]: the reconnecting server event stream.
+//! * [`link`]: a place as a link, and back.
+//! * [`place`]: somewhere in the app to go back to.
 //! * [`pty`]: terminal sessions over WebSocket.
+//! * [`seen`]: what happened in a session while the user was away.
 //! * [`demo`]: a scripted session that needs no server and no model.
 //! * [`stress`]: made-up sessions of any size, for timings and tests.
 
@@ -15,10 +18,15 @@ pub mod discovery;
 pub mod events;
 #[cfg(test)]
 mod fake_server;
+pub mod find;
+pub mod index;
 pub mod insight;
+pub mod link;
 pub mod model;
+pub mod place;
 pub mod pty;
 pub mod runtime;
+pub mod seen;
 pub mod store;
 pub mod stress;
 
@@ -26,4 +34,5 @@ pub use api::{Api, ApiError};
 pub use discovery::Endpoint;
 pub use events::{Event, StreamItem};
 pub use model::*;
+pub use place::Place;
 pub use store::{Change, RunState, Store};

@@ -608,6 +608,59 @@ fn needs_you(state: &AppState, root: &Id) -> bool {
     waiting.into_iter().any(|id| state.store.root_of(id).is_some_and(|top| top.info.id == *root))
 }
 
+/// Local time minus UTC in milliseconds. The standard library only knows UTC.
+#[cfg(windows)]
+pub fn utc_offset() -> Millis {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        weekday: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        millisecond: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemTime(out: *mut SystemTime);
+        fn GetLocalTime(out: *mut SystemTime);
+    }
+    let (mut utc, mut local) = (SystemTime::default(), SystemTime::default());
+    // SAFETY: both calls only fill the struct they are handed, which has the documented layout.
+    unsafe {
+        GetSystemTime(&mut utc);
+        GetLocalTime(&mut local);
+    }
+    let minutes = |time: &SystemTime| i64::from(time.hour) * 60 + i64::from(time.minute);
+    let days = match i64::from(local.day) - i64::from(utc.day) {
+        0 => 0,
+        1 | ..=-2 => 1,
+        _ => -1,
+    };
+    ((days * 1440 + minutes(&local) - minutes(&utc)) * 60_000) as Millis
+}
+
+#[cfg(unix)]
+pub fn utc_offset() -> Millis {
+    #[repr(C)]
+    struct Tm {
+        fields: [i32; 9],
+        offset: std::ffi::c_long,
+        zone: *const std::ffi::c_char,
+    }
+    unsafe extern "C" {
+        fn localtime_r(time: *const std::ffi::c_long, out: *mut Tm) -> *mut Tm;
+    }
+    let time = (now() / 1000.0) as std::ffi::c_long;
+    let mut out = Tm { fields: [0; 9], offset: 0, zone: std::ptr::null() };
+    // SAFETY: `Tm` matches glibc, musl and Darwin, and the call only writes into it.
+    let filled = unsafe { localtime_r(&time, &mut out) };
+    if filled.is_null() { 0.0 } else { out.offset as Millis * 1000.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,6 +5,8 @@
 
 mod city;
 mod paths;
+#[allow(dead_code)]
+mod reveal;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

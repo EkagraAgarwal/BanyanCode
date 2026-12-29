@@ -102,7 +102,8 @@ pub fn count(tokens: f64) -> String {
 /// Opens the lead, focuses `session` in it, and looks at `at`. The caller names the lead because
 /// a subagent of a session that was never opened is not in the store yet, so the store cannot
 /// tell which lead it belongs to. Returns the chase to keep loading older steps until `at` is
-/// loaded, if it is not already.
+/// loaded, if it is not already. The opening is the shared `AppState::open_at` that search also
+/// uses; only the chase differs, as search chases a named message and reveals files.
 pub fn go_to(
     state: &Entity<AppState>,
     root: &Id,
@@ -111,13 +112,7 @@ pub fn go_to(
     cx: &mut App,
 ) -> Option<(Id, Millis)> {
     let mut chase = at.map(|at| (session.clone(), at));
-    state.update(cx, |state, cx| {
-        if state.active.as_ref() != Some(root) {
-            state.open(root.clone(), cx);
-        }
-        state.focus_on(Some(session.clone()), cx);
-        state.seek(at, cx);
-    });
+    state.update(cx, |state, cx| state.open_at(Some(root), session, at, cx));
     pursue(state, &mut chase, cx);
     chase
 }

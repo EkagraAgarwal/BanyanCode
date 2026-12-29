@@ -251,6 +251,16 @@ impl AppState {
         cx.notify();
     }
 
+    /// Opens `session` at `at`: the one open, focus and seek path Insight and search share.
+    /// `root` names the lead when the store cannot yet tell which lead `session` belongs to.
+    pub fn open_at(&mut self, root: Option<&Id>, session: &Id, at: Option<Millis>, cx: &mut Context<Self>) {
+        if self.shown() != Some(session) {
+            self.open(root.unwrap_or(session).clone(), cx);
+            self.focus_on(Some(session.clone()), cx);
+        }
+        self.seek(at, cx);
+    }
+
     pub fn notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         cx.emit(Signal::Notice(text.into()));
     }
