@@ -1,6 +1,6 @@
 //! The living banyan: the open session as a tree that grows while its agents work.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -14,11 +14,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
-    SharedString, Subscription, Task, Window, canvas, div, px,
+    Bounds, Context, Entity, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, Point,
+    ScrollEvent, SharedString, Subscription, Task, Window, canvas, div, px,
 };
 
-use crate::paint::{Shapes, turn_to};
+use crate::paint::{Shapes, by_colour, turn_to};
 use crate::settings::{Settings, TreeNames, TreeShape};
 use crate::state::{AppState, Signal, Stage, now};
 use crate::theme::{Palette, SceneColours};
@@ -30,7 +30,7 @@ const TAG_HEIGHT: f32 = 44.0;
 /// enough that the motion reads smooth, slow enough that a settled camera does
 /// not repaint the whole tree at display rate. Camera moves, growth and the
 /// wind easing run at display rate instead; see `step`.
-const QUIET_STEP: Duration = Duration::from_millis(33);
+const QUIET_STEP: Duration = Duration::from_millis(66);
 
 pub struct Grove {
     state: Entity<AppState>,
@@ -63,7 +63,27 @@ pub struct Grove {
     limb_inputs: Vec<LimbInput>,
     leaf_inputs: Vec<LeafInput>,
     synced_moment: Option<Millis>,
+    /// What the cubes were last worked out for, and when. The window repaints for
+    /// every streamed word; the same cubes serve until something here changes.
+    drawn_for: Option<Drawn>,
+    drawn_at: Instant,
+    /// Cubes were still growing in the last picture.
+    growing: bool,
+    /// Lamps, water or a fresh call were still changing in the last picture.
+    alive: bool,
+    raw_tags: Vec<Tag>,
+    /// The painted shapes of the last picture, kept while the same picture shows.
+    picture: Rc<RefCell<Option<Picture>>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The camera (focus, yaw, pitch, zoom, viewport), shape, motion and how fast the water changes.
+type Drawn = ([f32; 8], Shape, bool, f32);
+
+struct Picture {
+    bounds: Bounds<Pixels>,
+    colours: SceneColours,
+    paths: Rc<Vec<(Path, Hsla)>>,
 }
 
 /// What a limb's label says.
@@ -138,6 +158,12 @@ impl Grove {
             limb_inputs: Vec::new(),
             leaf_inputs: Vec::new(),
             synced_moment: None,
+            drawn_for: None,
+            drawn_at: Instant::now(),
+            growing: false,
+            alive: false,
+            raw_tags: Vec::new(),
+            picture: Rc::default(),
             _subscriptions: subscriptions,
         };
         grove.camera.yaw.snap(tree::RESTING.0);
@@ -234,6 +260,9 @@ impl Grove {
         self.leaf_inputs = leaves;
         self.limbs = notes;
         self.synced_moment = moment;
+        if changed {
+            self.drawn_for = None;
+        }
         // A paced frame is already coming and will draw this tree. Notifying
         // here as well would let every streaming beat redraw, timer or not.
         if changed && self.frame_task.is_none() && !self.next_frame {
@@ -337,22 +366,39 @@ impl Grove {
         } else {
             1.0
         };
-        let growth = self.voxels.facets(&self.tree, shape, time, &self.camera, alive, flow).moving && state.is_live();
-        moving |= growth;
-        let raw = self.tree.tags(
-            time,
-            self.voxels.drawn(),
-            |ix| self.voxels.shown(ix),
-            |ix| self.limbs.get(ix).map_or(TAG_WIDTH, LimbNote::width),
-        );
+        let camera = &self.camera;
+        let [x, y, z] = [0, 1, 2].map(|axis: usize| camera.focus[axis].value);
+        let view =
+            [x, y, z, camera.yaw.value, camera.pitch.value, camera.zoom.value, size.width.into(), size.height.into()];
+        let wanted = (view, shape, alive, flow);
+        let due = self.growing || (self.alive && self.drawn_at.elapsed() + QUIET_STEP / 8 >= QUIET_STEP);
+        let due_names = self.growing || self.drawn_for != Some(wanted);
+        if due || due_names {
+            let frame = self.voxels.facets(&self.tree, shape, time, &self.camera, alive, flow);
+            (self.growing, self.alive) = (frame.moving && state.is_live(), frame.alive && state.is_live());
+            // Lamps and water never move a name, so names wait for the view or the tree to change.
+            if due_names {
+                self.raw_tags = self.tree.tags(
+                    time,
+                    self.voxels.drawn(),
+                    |ix| self.voxels.shown(ix),
+                    |ix| self.limbs.get(ix).map_or(TAG_WIDTH, LimbNote::width),
+                );
+            }
+            self.drawn_for = Some(wanted);
+            self.drawn_at = Instant::now();
+            self.picture.take();
+        }
+        moving |= self.growing || self.alive;
         let focus = state.focus.as_ref().and_then(|id| self.limbs.iter().position(|limb| &limb.id == id));
         let hover = self.hover.as_ref().and_then(|hover| hover.limb);
-        self.tags = self.smooth_tags(raw, dt, effects.motion, effects.tree_names, focus, hover);
+        self.tags = self.smooth_tags(self.raw_tags.clone(), dt, effects.motion, effects.tree_names, focus, hover);
         moving |= self.tag_state.values().any(|(alpha, _)| (0.02..0.999).contains(alpha));
-        moving |= calming || self.wind.value > 0.0;
+        let turning = effects.three_d && effects.turning && self.wind.value > 0.0;
+        moving |= calming || turning;
         // Motion nobody can see costs a core for nothing: only animate a visible window.
         if moving && effects.motion && window.is_window_active() {
-            if camera_moving || growth || calming {
+            if camera_moving || self.growing || turning {
                 self.quiet = false;
                 self.schedule_next_frame(window, cx);
             } else {
@@ -676,9 +722,20 @@ impl Render for Grove {
                 }
             },
             move |bounds, _, window, cx| {
-                let mut shapes = Shapes::tree(bounds, &colours);
-                grove.read(cx).voxels.drawn().iter().for_each(|facet| shapes.facet(facet));
-                shapes.paint(window);
+                let grove = grove.read(cx);
+                let mut picture = grove.picture.borrow_mut();
+                let kept = picture.as_ref().filter(|kept| kept.bounds == bounds && kept.colours == colours);
+                let paths = kept.map(|kept| kept.paths.clone()).unwrap_or_else(|| {
+                    let mut shapes = Shapes::tree(bounds, &colours);
+                    let faces = grove.voxels.drawn().iter();
+                    let faces =
+                        faces.filter_map(|face| Some((face.corners, shapes.tone(&face.tone)?))).collect::<Vec<_>>();
+                    let order = by_colour(&faces, v2(bounds.size.width.into(), bounds.size.height.into()));
+                    order.into_iter().for_each(|ix| shapes.face(faces[ix].0, faces[ix].1));
+                    Rc::new(shapes.build_paths())
+                });
+                *picture = Some(Picture { bounds, colours, paths: paths.clone() });
+                Shapes::from_paths(bounds, paths).paint(window);
             },
         )
         .absolute()

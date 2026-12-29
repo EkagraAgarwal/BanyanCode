@@ -66,7 +66,10 @@ pub struct Facet {
 /// Faces for one moment, back to front.
 pub struct VoxelFrame<'a> {
     pub facets: &'a [Facet],
+    /// Cubes are growing or landing, which wants every display frame.
     pub moving: bool,
+    /// Water, lamps or a fresh call change slowly, which a few pictures a second show well.
+    pub alive: bool,
 }
 
 /// Front-most face under the pointer. Facets are back to front, so scan reversed.
@@ -1326,16 +1329,14 @@ impl Voxels {
         self.sync(tree, shape);
         if tree.limbs.is_empty() || self.cubes.is_empty() {
             self.facets_buf.clear();
-            return VoxelFrame { facets: &self.facets_buf, moving: false };
+            return VoxelFrame { facets: &self.facets_buf, moving: false, alive: false };
         }
         let view = View::new(camera);
         self.sort_cubes(&view);
-        let mut moving = self.pass_sizes(now, motion);
+        let (moving, fresh) = self.pass_sizes(now, motion);
         self.emit(tree, now, motion, flow, &view);
-        if motion && self.dyn_agents(tree).iter().any(|ix| tree.limbs[*ix].state == Growth::Growing) {
-            moving = true;
-        }
-        VoxelFrame { facets: &self.facets_buf, moving }
+        let working = self.dyn_agents(tree).iter().any(|ix| tree.limbs[*ix].state == Growth::Growing);
+        VoxelFrame { facets: &self.facets_buf, moving, alive: motion && (working || fresh) }
     }
 
     fn dyn_agents(&self, tree: &Tree) -> Vec<usize> {
@@ -1407,7 +1408,7 @@ impl Voxels {
         .min(born_term)
     }
 
-    fn pass_sizes(&mut self, now: f32, motion: bool) -> bool {
+    fn pass_sizes(&mut self, now: f32, motion: bool) -> (bool, bool) {
         if self.occ.len() != GRID {
             self.occ.resize(GRID, 0);
         } else {
@@ -1416,7 +1417,7 @@ impl Voxels {
         self.sizes.resize(self.cubes.len(), 0.0);
         let show = self.rebuild_at.map_or(0.0, |at| now - at);
         let show = if show < 0.0 { f32::INFINITY } else { show };
-        let mut moving = false;
+        let (mut moving, mut fresh) = (false, false);
         if motion {
             let ripple_done = self.rebuild_at.is_none() || show * 34.0 >= 7.0 + self.ripple_span;
             moving |= !ripple_done;
@@ -1432,10 +1433,10 @@ impl Voxels {
                 moving |= size > 0.02 && size < 1.0;
                 moving |= size > 1.0;
                 moving |= !cube.ready && cube.born < now && now - cube.born < 0.45;
-                moving |= cube.leaf != NO_LEAF && cube.born <= now && now - cube.born < 1.8;
+                fresh |= cube.leaf != NO_LEAF && cube.born <= now && now - cube.born < 1.8;
             }
         }
-        moving
+        (moving, fresh)
     }
 
     fn emit(&mut self, tree: &Tree, now: f32, motion: bool, flow: f32, view: &View) {

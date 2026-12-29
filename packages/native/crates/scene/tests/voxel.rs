@@ -97,8 +97,9 @@ fn only_a_working_agent_keeps_the_picture_moving() {
     for (state, moves) in [(Growth::Growing, true), (Growth::Waiting, false), (Growth::Done, false)] {
         let tree = tree(5, 80, state);
         let mut voxels = Voxels::default();
-        assert_eq!(voxels.facets(&tree, Shape::Banyan, 60.0, &camera(0.3, 0.2), true, 1.0).moving, moves, "{state:?}");
-        assert!(!voxels.facets(&tree, Shape::Banyan, 60.0, &camera(0.3, 0.2), false, 1.0).moving);
+        assert_eq!(voxels.facets(&tree, Shape::Banyan, 60.0, &camera(0.3, 0.2), true, 1.0).alive, moves, "{state:?}");
+        assert!(!voxels.facets(&tree, Shape::Banyan, 60.0, &camera(0.3, 0.2), true, 1.0).moving);
+        assert!(!voxels.facets(&tree, Shape::Banyan, 60.0, &camera(0.3, 0.2), false, 1.0).alive);
     }
 }
 
