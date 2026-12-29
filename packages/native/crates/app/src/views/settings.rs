@@ -19,6 +19,7 @@ use gpui_kit::{
 use crate::settings::{Appearance, Backdrop, CustomScheme, Density, Settings};
 use crate::state::{AppState, Connection};
 use crate::theme::{self, Palette, ROLES, SCHEMES};
+use crate::views::find::SHORTCUTS;
 use crate::views::palette::ACTIONS;
 
 const SYSTEM_FONT: &str = "System font";
@@ -31,17 +32,19 @@ enum Section {
     Motion,
     Behaviour,
     Shortcuts,
+    Own,
     About,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str); 7] = [
+    const ALL: [(Self, &'static str); 8] = [
         (Self::Appearance, "Appearance"),
         (Self::Window, "Window"),
         (Self::Text, "Text and shape"),
         (Self::Motion, "Tree and motion"),
         (Self::Behaviour, "Behaviour"),
         (Self::Shortcuts, "Shortcuts"),
+        (Self::Own, "Make it yours"),
         (Self::About, "About"),
     ];
 }
@@ -589,20 +592,22 @@ impl SettingsView {
                 p,
                 |s, on| s.show_sessions = on,
             ))
-            .child(crate::views::insight::switches(p, cx))
     }
 
     fn shortcuts_page(&self, p: Palette, window: &Window) -> Div {
-        page().children(ACTIONS.iter().map(|entry| {
-            let action = (entry.action)();
+        let line = |label: &'static str, make: fn() -> Box<dyn gpui_kit::Action>| {
+            let action = make();
             h_flex()
                 .justify_between()
                 .h(px(32.))
                 .border_b_1()
                 .border_color(p.line)
-                .child(div().text_sm().child(entry.label))
+                .child(div().text_sm().child(label))
                 .children(Kbd::global_binding_for_action(action.as_ref(), window))
-        }))
+        };
+        page()
+            .children(ACTIONS.iter().map(|entry| line(entry.label, entry.action)))
+            .children(SHORTCUTS.iter().map(|shortcut| line(shortcut.label, shortcut.action)))
     }
 
     fn about_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -647,10 +652,9 @@ impl Render for SettingsView {
             Section::Window => self.window_page(p, cx).into_any_element(),
             Section::Text => self.text_page(p, cx).into_any_element(),
             Section::Motion => self.motion_page(p, cx).into_any_element(),
-            Section::Behaviour => {
-                self.behaviour_page(p, cx).child(crate::views::find::switches(window, cx)).into_any_element()
-            }
+            Section::Behaviour => self.behaviour_page(p, cx).into_any_element(),
             Section::Shortcuts => self.shortcuts_page(p, window).into_any_element(),
+            Section::Own => crate::own::hub::page(&self.state, p, cx).into_any_element(),
             Section::About => self.about_page(p, cx).into_any_element(),
         };
         h_flex()

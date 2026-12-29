@@ -5,10 +5,9 @@ use std::collections::HashSet;
 use banyan_client::{Change, Id};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ElementExt, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, App, Context, Div, Entity, Role, Subscription, TestSupportExt, Window, div, px};
+use gpui_kit::{AnyView, App, Context, Entity, Role, Subscription, TestSupportExt, Window, div, px};
 
 use super::{LENSES, Lens, kit};
 use crate::settings::Settings;
@@ -22,46 +21,6 @@ pub fn any_on(cx: &App) -> bool {
 fn enabled(cx: &App) -> impl Iterator<Item = &'static Lens> + use<> {
     let on = Settings::get(cx).insight.clone();
     LENSES.iter().filter(move |lens| on.contains(lens.id))
-}
-
-/// One switch per lens, for the settings window.
-pub fn switches(p: Palette, cx: &App) -> Div {
-    let on = &Settings::get(cx).insight;
-    let all = LENSES.iter().all(|lens| on.contains(lens.id));
-    v_flex()
-        .gap_2()
-        .child(h_flex().pt_2().justify_between().child(kit::title("Insight lenses", p)).child(
-            Button::new("insight-all").small().label(if all { "Turn all off" } else { "Turn all on" }).on_click(
-                move |_, _, cx| {
-                    Settings::change(cx, |s| {
-                        for lens in LENSES {
-                            set(s, lens.id, !all);
-                        }
-                    });
-                },
-            ),
-        ))
-        .child(kit::note("Each one you turn on is a tab on the Insight stage. They only read sessions.", p))
-        .children(LENSES.iter().map(|lens| {
-            h_flex()
-                .gap_3()
-                .py_1()
-                .child(
-                    Switch::new(lens.id)
-                        .checked(on.contains(lens.id))
-                        .accessibility_label(lens.name)
-                        .on_click(move |&on, _, cx| Settings::change(cx, |s| set(s, lens.id, on))),
-                )
-                .child(v_flex().min_w_0().child(div().text_sm().child(lens.name)).child(kit::note(lens.about, p)))
-        }))
-}
-
-fn set(settings: &mut Settings, id: &str, on: bool) {
-    if on {
-        settings.insight.insert(id.to_owned());
-    } else {
-        settings.insight.remove(id);
-    }
 }
 
 pub struct Desk {

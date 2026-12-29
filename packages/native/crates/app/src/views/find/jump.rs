@@ -21,7 +21,6 @@ pub const FEATURE: Feature = Feature {
     id: "jump",
     label: "Jump keys",
     line: "Shows a letter on every button, row and field. Type it to click there, or hold shift for its menu. With ' instead of ; only fields get one.",
-    action: || Box::new(JumpKeys),
     keys,
     make: |_, window, cx| {
         let view = cx.new(|cx| Jump::new(window, cx));

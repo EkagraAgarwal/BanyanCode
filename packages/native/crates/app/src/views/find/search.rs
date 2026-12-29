@@ -30,7 +30,6 @@ pub const FEATURE: Feature = Feature {
     id: "search",
     label: "Search everything",
     line: "One search over sessions, messages, thinking, tool calls and files, with filters such as is:failed.",
-    action: || Box::new(SearchEverything),
     keys: |cx| {
         cx.bind_keys([KeyBinding::new(if MAC { "cmd-shift-f" } else { "ctrl-shift-f" }, SearchEverything, None)])
     },

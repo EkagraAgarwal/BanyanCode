@@ -1,7 +1,10 @@
 //! What the user chose, kept in one small JSON file.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::{App, Global, WindowBackgroundAppearance};
@@ -167,6 +170,9 @@ pub struct Settings {
     pub insight_open: String,
     /// Ids of the finding features that are switched on, see `views::find::FEATURES`.
     pub finding: BTreeSet<String>,
+    /// Options of the optional features by key, see `own::FEATURES`.
+    #[serde(deserialize_with = "lenient")]
+    pub extras: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -197,19 +203,39 @@ impl Default for Settings {
             insight: BTreeSet::new(),
             insight_open: String::new(),
             finding: BTreeSet::new(),
+            extras: BTreeMap::new(),
         }
     }
 }
 
 impl Global for Settings {}
 
+/// A damaged value costs only itself, not the whole file.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 impl Settings {
-    /// A missing or damaged file means defaults: settings must never stop the app from opening.
+    /// A missing file means defaults and a damaged one keeps what can be read: settings must never
+    /// stop the app from opening.
     pub fn load(cx: &mut App) {
-        let stored = path().and_then(|path| std::fs::read_to_string(path).ok());
-        let reduced = cx.reduce_motion();
-        let settings = Self::parse(stored.as_deref().unwrap_or_default(), reduced);
-        cx.set_global(Unsaved { saved: settings.clone(), ..Default::default() });
+        let file = path();
+        let stored = file.as_deref().map(read_some).unwrap_or_default();
+        let (settings, whole) = Self::read(&stored, cx.reduce_motion());
+        let small = file
+            .as_deref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .is_none_or(|meta| meta.len() as usize <= LARGEST_SETTINGS);
+        if let Some(path) = file.clone().filter(|_| !whole && small) {
+            // The next change writes the file again, so what could not be read would be gone.
+            let copy = beside(&path, ".bak");
+            match std::fs::copy(&path, &copy) {
+                Ok(_) => tracing::warn!(copy = %copy.display(), "some settings could not be read, kept a copy"),
+                Err(error) => tracing::warn!(%error, "some settings could not be read, and no copy was made"),
+            }
+        }
+        cx.set_global(Unsaved { saved: on_disk(&settings, whole), ..Default::default() });
         cx.set_global(settings);
         // A change made just before closing would otherwise be lost to the save delay.
         cx.on_app_quit(|cx| {
@@ -225,16 +251,51 @@ impl Settings {
         .detach();
     }
 
-    /// Reads a settings file, leaving out only the parts it cannot read.
-    /// Motion follows the system's "reduce motion" until the user chooses.
+    #[cfg(test)]
     pub fn parse(text: &str, reduce_motion: bool) -> Self {
-        let value = readable(decode(text), &|part| serde_json::from_value::<Self>(part).is_ok()).unwrap_or_default();
-        let chose_motion = value.pointer("/effects/motion").is_some();
-        let mut settings = serde_json::from_value::<Self>(value).unwrap_or_default();
+        Self::read(text.as_bytes(), reduce_motion).0
+    }
+
+    /// Reads a settings file and says whether all of it could be read. Motion follows the system's
+    /// "reduce motion" until the user chooses.
+    fn read(bytes: &[u8], reduce_motion: bool) -> (Self, bool) {
+        // Editors on Windows may put a byte order mark in front.
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        if bytes.len() > LARGEST_SETTINGS {
+            let mut settings = Self::default();
+            settings.effects.motion = !reduce_motion;
+            return (settings, false);
+        }
+        let text = String::from_utf8_lossy(bytes);
+        let mut whole = matches!(text, Cow::Borrowed(_));
+        let value = if text.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|_| {
+                whole = false;
+                repaired(&text)
+            })
+        };
+        let chose_motion = value.pointer("/effects/motion").is_some_and(Value::is_boolean);
+        whole &= value.is_object() && value.get("extras").is_none_or(Value::is_object);
+        let mut settings = match readable(&value) {
+            Some(settings) => settings,
+            None => {
+                whole = false;
+                let mut left = 2000;
+                prune(value.clone(), &|part| readable(part).is_some(), &mut left)
+                    .and_then(|kept| readable(&kept))
+                    .unwrap_or_else(|| {
+                        let mut tree = serde_json::to_value(Self::default()).unwrap_or_default();
+                        mend(&mut tree, &mut String::new(), &value, &mut 2000);
+                        readable(&tree).unwrap_or_default()
+                    })
+            }
+        };
         if !chose_motion {
             settings.effects.motion = !reduce_motion;
         }
-        settings
+        (settings, whole)
     }
 
     pub fn overrides(&self, dark: bool) -> &BTreeMap<String, String> {
@@ -307,6 +368,8 @@ impl Global for SaveProblem {}
 
 /// Long enough that dragging a slider writes the file once.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
+/// A settings file larger than this is not read. It is bigger than any file this app writes.
+const LARGEST_SETTINGS: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 struct Unsaved {
@@ -318,49 +381,32 @@ struct Unsaved {
 
 impl Global for Unsaved {}
 
+/// What the next save may leave out because the file has it. A damaged file may be read as empty
+/// by then, so everything rescued from it has to be written again.
+fn on_disk(settings: &Settings, whole: bool) -> Settings {
+    if whole { settings.clone() } else { Settings::default() }
+}
+
 fn decode(text: &str) -> Value {
     // Some Windows editors start a file with a byte order mark.
     serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default()
 }
 
-/// The parts of `value` that `reads` accepts, so one unknown choice does not cost all the others.
-fn readable(value: Value, reads: &dyn Fn(Value) -> bool) -> Option<Value> {
-    if reads(value.clone()) {
-        return Some(value);
-    }
-    match value {
-        Value::Object(map) => {
-            let part = |(key, part): (String, Value)| {
-                let kept = readable(part, &|part| reads(json!({ key.as_str(): part })))?;
-                Some((key, kept))
-            };
-            let kept: Map<_, _> = map.into_iter().filter_map(part).collect();
-            Some(Value::Object(kept.clone())).filter(|map| !kept.is_empty() && reads(map.clone()))
-        }
-        Value::Array(items) => {
-            let kept = items.into_iter().filter_map(|item| readable(item, &|item| reads(json!([item]))));
-            Some(Value::Array(kept.collect())).filter(|items| reads(items.clone()))
-        }
-        _ => None,
-    }
+/// The first bytes of a file, at most one past the largest settings file this app reads.
+fn read_some(path: &Path) -> Vec<u8> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    let _ = std::fs::File::open(path).map(|file| file.take((LARGEST_SETTINGS + 1) as u64).read_to_end(&mut bytes));
+    bytes
 }
 
 /// Writes what changed since `saved` into the file, and leaves everything else there as it is:
 /// another window or a newer version may have put it there.
 fn write(path: &Path, saved: &Settings, settings: &Settings) -> std::io::Result<()> {
-    let mut file = decode(&std::fs::read_to_string(path).unwrap_or_default());
+    let mut file = decode(&String::from_utf8_lossy(&read_some(path)));
     merge(&mut file, &serde_json::to_value(saved)?, &serde_json::to_value(settings)?);
     let text = serde_json::to_string_pretty(&file)?;
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    // Swapped in whole, so a crash never leaves half a file. A link keeps pointing at its file.
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let next = path.with_extension(format!("{}.new", std::process::id()));
-    std::fs::write(&next, &text).and_then(|()| std::fs::rename(&next, &path)).or_else(|_| {
-        let _ = std::fs::remove_file(&next);
-        std::fs::write(&path, &text)
-    })
+    replace(path, text.as_bytes())
 }
 
 fn merge(file: &mut Value, before: &Value, after: &Value) {
@@ -379,6 +425,220 @@ fn merge(file: &mut Value, before: &Value, after: &Value) {
             merge(file.entry(key.as_str()).or_insert(Value::Null), known, value);
         }
     }
+}
+
+/// Swaps the file in one step, so a crash or a full disk never leaves half of it behind.
+/// The copy being replaced stays beside it as `.bak`. On Windows a rename will not land on a
+/// file that is already there, so the old one is set aside (it is the `.bak`) and put back if
+/// the swap then fails.
+fn replace(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // Some people link the file to a folder they sync. The link has to stay.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let fresh = beside(&path, &format!(".tmp{}", std::process::id()));
+    let written = (|| {
+        let mut file = std::fs::File::create(&fresh)?;
+        file.write_all(text)?;
+        file.sync_all()?;
+        drop(file);
+        if path.exists() {
+            let _ = std::fs::copy(&path, beside(&path, ".bak"));
+        }
+        std::fs::rename(&fresh, &path).or_else(|_| {
+            std::fs::remove_file(&path)?;
+            std::fs::rename(&fresh, &path)
+        })
+    })();
+    written.inspect_err(|_| {
+        let _ = std::fs::remove_file(&fresh);
+        if !path.exists() {
+            let _ = std::fs::copy(beside(&path, ".bak"), &path);
+        }
+    })
+}
+
+fn beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
+}
+
+/// The settings a value holds. A number too big for the app would turn into infinity, so it counts
+/// as unreadable.
+fn readable(value: &Value) -> Option<Settings> {
+    let settings = Settings::deserialize(value).ok()?;
+    let numbers = [
+        settings.window.translucency,
+        settings.chat_width,
+        settings.font_size,
+        settings.code_font_size,
+        settings.radius,
+    ];
+    numbers.iter().all(|number| number.is_finite()).then_some(settings)
+}
+
+/// The parts of `value` that `reads` accepts, so one unreadable choice does not cost all the
+/// others: a bad array entry is dropped, not kept as an empty one. `left` bounds the work.
+fn prune(value: Value, reads: &dyn Fn(&Value) -> bool, left: &mut usize) -> Option<Value> {
+    if *left == 0 {
+        return None;
+    }
+    *left -= 1;
+    if reads(&value) {
+        return Some(value);
+    }
+    match value {
+        Value::Object(map) => {
+            let part = |(key, part): (String, Value)| {
+                let kept = prune(part, &|part| reads(&json!({ key.as_str(): part })), left)?;
+                Some((key, kept))
+            };
+            let kept: Map<_, _> = map.into_iter().filter_map(part).collect();
+            (!kept.is_empty()).then(|| Value::Object(kept)).filter(|kept| reads(kept))
+        }
+        Value::Array(items) => {
+            let kept: Vec<_> =
+                items.into_iter().filter_map(|item| prune(item, &|part| reads(&json!([part])), left)).collect();
+            Some(Value::Array(kept)).filter(|kept| reads(kept))
+        }
+        _ => None,
+    }
+}
+
+/// Puts `found` into `tree` at `at`, a JSON pointer. When the whole does not fit, each of its parts
+/// is tried alone. `tries` bounds the work on a file full of junk.
+fn mend(tree: &mut Value, at: &mut String, found: &Value, tries: &mut u32) {
+    if *tries == 0 {
+        return;
+    }
+    *tries -= 1;
+    let Some(slot) = tree.pointer_mut(at) else { return };
+    let before = std::mem::replace(slot, found.clone());
+    if readable(tree).is_some() {
+        return;
+    }
+    let Some(slot) = tree.pointer_mut(at) else { return };
+    match found {
+        Value::Object(fields) => {
+            *slot = if before.is_object() { before.clone() } else { json!({}) };
+            if readable(tree).is_none() {
+                return put_back(tree, at, before);
+            }
+            for (key, value) in fields {
+                let length = at.len();
+                at.push('/');
+                at.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                let known = tree.pointer(at).is_some();
+                if !known && let Some(parent) = tree.pointer_mut(&at[..length]).and_then(Value::as_object_mut) {
+                    parent.insert(key.clone(), Value::Null);
+                }
+                mend(tree, at, value, tries);
+                // Nothing of a new field fitted.
+                if !known
+                    && tree.pointer(at).is_some_and(Value::is_null)
+                    && let Some(parent) = tree.pointer_mut(&at[..length]).and_then(Value::as_object_mut)
+                {
+                    parent.remove(key);
+                }
+                at.truncate(length);
+            }
+        }
+        Value::Array(items) => {
+            *slot = json!([]);
+            if readable(tree).is_none() {
+                return put_back(tree, at, before);
+            }
+            for item in items {
+                let length = at.len();
+                let Some(list) = tree.pointer_mut(at).and_then(Value::as_array_mut) else { return };
+                at.push_str(&format!("/{}", list.len()));
+                list.push(Value::Null);
+                mend(tree, at, item, tries);
+                at.truncate(length);
+                if let Some(list) = tree.pointer_mut(at).and_then(Value::as_array_mut)
+                    && list.last().is_some_and(Value::is_null)
+                {
+                    list.pop();
+                }
+            }
+        }
+        _ => *slot = before,
+    }
+}
+
+fn put_back(tree: &mut Value, at: &str, before: Value) {
+    if let Some(slot) = tree.pointer_mut(at) {
+        *slot = before;
+    }
+}
+
+/// Reads as much as possible of text that is not JSON: words and numbers no JSON knows become null,
+/// and a file that stops in the middle is closed after its last whole part.
+fn repaired(text: &str) -> Value {
+    let mut clean = String::with_capacity(text.len());
+    let mut open: Vec<char> = Vec::new();
+    // Where the text could end, and what would close it there.
+    let mut ends: Vec<(usize, String)> = Vec::new();
+    let closing = |open: &[char]| open.iter().rev().collect::<String>();
+    let mut rest = text.chars().peekable();
+    while let Some(letter) = rest.next() {
+        match letter {
+            '"' => {
+                clean.push('"');
+                let mut escaped = false;
+                for letter in rest.by_ref() {
+                    clean.push(letter);
+                    if letter == '"' && !escaped {
+                        break;
+                    }
+                    escaped = letter == '\\' && !escaped;
+                }
+            }
+            '{' | '[' => {
+                clean.push(letter);
+                open.push(if letter == '{' { '}' } else { ']' });
+                ends.push((clean.len(), closing(&open)));
+            }
+            '}' | ']' => {
+                if open.last() != Some(&letter) {
+                    break;
+                }
+                open.pop();
+                clean.push(letter);
+                ends.push((clean.len(), closing(&open)));
+                if open.is_empty() {
+                    break;
+                }
+            }
+            ',' => {
+                ends.push((clean.len(), closing(&open)));
+                clean.push(letter);
+            }
+            ':' => clean.push(letter),
+            letter if letter.is_whitespace() => clean.push(letter),
+            letter => {
+                let mut word = String::from(letter);
+                while let Some(next) = rest.next_if(|next| !next.is_whitespace() && !"{}[],:\"".contains(*next)) {
+                    word.push(next);
+                }
+                let known = serde_json::from_str::<Value>(&word).is_ok();
+                clean.push_str(if known { &word } else { "null" });
+            }
+        }
+        if open.len() > 100 {
+            break;
+        }
+    }
+    ends.push((clean.len(), closing(&open)));
+    ends.iter()
+        .rev()
+        .take(200)
+        .find_map(|(end, closing)| serde_json::from_str(&format!("{}{closing}", &clean[..*end])).ok())
+        .unwrap_or_default()
 }
 
 /// Where the settings file lives.
@@ -451,7 +711,150 @@ mod tests {
         write(&path, &saved, &next).unwrap();
         let expected = json!({ "window": { "backdrop": "acrylic", "see_chat": false }, "spare": 1, "dark_colors": {} });
         assert_eq!(decode(&read()), expected);
-        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read(beside(&path, ".bak")).unwrap(),
+            br##"{"window":{"backdrop":"acrylic"},"spare":1,"dark_colors":{"bg":"#000000"}}"##
+        );
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// What survives of a file, and that the damage was noticed.
+    fn survivors(text: &str) -> Settings {
+        let (settings, whole) = Settings::read(text.as_bytes(), false);
+        assert!(!whole, "should have been noticed: {text}");
+        settings
+    }
+
+    #[test]
+    fn one_wrong_field_costs_only_itself() {
+        let settings = survivors(
+            r##"{"appearance":"purple","scheme":"tide","radius":"big","font_size":16,"density":3,
+            "window":{"backdrop":"mica","translucency":[1],"see_chat":false},
+            "effects":{"motion":"yes","three_d":false},"show_chat":false,
+            "dark_colors":{"bg":7,"text":"#ffffff"},"recent":["a",5,"b"],
+            "custom_schemes":[{"name":"Mine","dark":{"bg":"#000000","line":null}},"junk",{"name":4}],
+            "extras":{"focus":{"on":true}}}"##,
+        );
+        let fallback = Settings::default();
+        assert_eq!((settings.appearance, settings.radius), (fallback.appearance, fallback.radius));
+        assert_eq!((settings.scheme.as_str(), settings.font_size, settings.density), ("tide", 16.0, fallback.density));
+        assert_eq!((settings.window.backdrop, settings.window.see_chat), (Backdrop::Mica, false));
+        assert_eq!(settings.window.translucency, fallback.window.translucency);
+        assert!(settings.effects.motion && !settings.effects.three_d && !settings.show_chat);
+        assert_eq!(settings.dark_colors.into_iter().collect::<Vec<_>>(), [("text".to_owned(), "#ffffff".to_owned())]);
+        assert_eq!(settings.recent, ["a", "b"]);
+        assert_eq!(settings.custom_schemes[0].name, "Mine");
+        assert_eq!(settings.custom_schemes[0].dark.len(), 1);
+        assert_eq!(settings.extras["focus"]["on"], true);
+    }
+
+    #[test]
+    fn a_change_after_damage_keeps_what_was_rescued() {
+        let folder = std::env::temp_dir().join(format!("banyan-settings-rescue-{}", std::process::id()));
+        let path = folder.join("settings.json");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&path, r#"{"scheme":"tide","radius":2,"font_size":1"#).unwrap();
+        let (rescued, whole) = Settings::read(&read_some(&path), false);
+        assert!(!whole);
+        let next = Settings { show_chat: false, ..rescued.clone() };
+        write(&path, &on_disk(&rescued, whole), &next).unwrap();
+        let (read, whole) = Settings::read(&read_some(&path), false);
+        assert!(whole);
+        assert_eq!((read.scheme.as_str(), read.radius, read.show_chat), ("tide", 2.0, false));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_cut_off_anywhere_keeps_what_came_before() {
+        let full = serde_json::to_string_pretty(&Settings {
+            appearance: Appearance::Dark,
+            scheme: "tide".into(),
+            recent: vec!["C:\\a \"b\"".into(), "/home/é".into()],
+            radius: 3.0,
+            ..Settings::default()
+        })
+        .unwrap();
+        for end in 1..full.len() - 1 {
+            let (settings, whole) = Settings::read(&full.as_bytes()[..end], false);
+            assert!(!whole, "cut at {end}");
+            if end > full.find("\"dark_colors\"").unwrap() {
+                assert_eq!((settings.appearance, settings.scheme.as_str()), (Appearance::Dark, "tide"), "cut at {end}");
+            }
+            if end > full.find("\"density\"").unwrap() {
+                assert_eq!(settings.radius, 3.0, "cut at {end}");
+            }
+        }
+        assert!(Settings::read(full.as_bytes(), false).1);
+    }
+
+    #[test]
+    fn numbers_that_are_none_cost_only_themselves() {
+        for number in ["NaN", "-Infinity", "1e999", "1e300", "-1e300", "null", "0x10", "tru", "\"12\"", "{}", "[[[]]]"]
+        {
+            let settings = survivors(&format!(r#"{{"scheme":"tide","font_size":{number},"radius":2}}"#));
+            assert_eq!(
+                (settings.font_size, settings.radius, settings.scheme.as_str()),
+                (14.0, 2.0, "tide"),
+                "{number}"
+            );
+        }
+    }
+
+    #[test]
+    fn junk_of_any_shape_opens_with_defaults() {
+        let deep = format!("{{\"window\":{}1{}", "[".repeat(5000), "]".repeat(5000));
+        let nested = format!("{{\"window\":{}1{}}}", "{\"a\":".repeat(90), "}".repeat(90));
+        let long = format!("{{\"recent\":[{}1]}}", "7,".repeat(20_000));
+        for text in ["not json", "null", "7", "[]", "{", "\"", "}{", "{\"a\"", "\0\0\0", ",,,", &deep, &long] {
+            assert_eq!(survivors(text), Settings::default());
+        }
+        // Fields nobody knows are ignored, as before.
+        assert_eq!(Settings::parse(&nested, false), Settings::default());
+        for text in ["", " \n"] {
+            assert!(Settings::read(text.as_bytes(), false).1);
+        }
+    }
+
+    #[test]
+    fn odd_encodings_are_read() {
+        let mut marked = b"\xef\xbb\xbf".to_vec();
+        marked.extend(br#"{"scheme":"tide"}"#);
+        let (settings, whole) = Settings::read(&marked, false);
+        assert!(whole && settings.scheme == "tide");
+        let (settings, whole) = Settings::read(b"{\"font\":\"\xff\",\"scheme\":\"tide\"}", false);
+        assert!(!whole && settings.scheme == "tide");
+    }
+
+    #[test]
+    fn every_setting_survives_the_file() {
+        let mut settings = Settings { radius: 3.3, font: "Inter".into(), chat_width: 512.7, ..Settings::default() };
+        settings.window.translucency = 0.37;
+        settings.dark_colors.insert("bg".into(), "#010203".into());
+        settings.custom_schemes.push(CustomScheme { name: "a/b~c".into(), ..Default::default() });
+        settings.extras.insert("x/y".into(), json!({ "on": true }));
+        let text = serde_json::to_string_pretty(&settings).unwrap();
+        let (read, whole) = Settings::read(text.as_bytes(), false);
+        assert!(whole);
+        assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn the_file_is_swapped_in_one_step() {
+        let folder = std::env::temp_dir().join(format!("banyan-settings-replace-{}", std::process::id()));
+        let path = folder.join("deeper").join("settings.json");
+        replace(&path, b"one").unwrap();
+        replace(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(std::fs::read(beside(&path, ".bak")).unwrap(), b"one");
+        assert!(!beside(&path, ".tmp").exists());
+        #[cfg(unix)]
+        {
+            let link = folder.join("link.json");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            replace(&link, b"three").unwrap();
+            assert!(link.is_symlink());
+            assert_eq!(std::fs::read(&path).unwrap(), b"three");
+        }
+        std::fs::remove_dir_all(folder).ok();
     }
 }

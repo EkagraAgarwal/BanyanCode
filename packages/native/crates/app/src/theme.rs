@@ -28,7 +28,7 @@ macro_rules! palette {
                 }
             }
 
-            fn set(&mut self, role: &str, color: Hsla) {
+            pub fn set(&mut self, role: &str, color: Hsla) {
                 match role {
                     $(stringify!($role) => self.$role = color,)*
                     _ => {}
@@ -137,9 +137,15 @@ impl Scheme {
     }
 
     pub fn palette(&self, dark: bool) -> Palette {
-        let [bg, text, accent, leaf, lime, sky, violet, amber, coral, bark] =
-            if dark { self.dark } else { self.light }.map(|hex| Hsla::from(rgb(hex)));
-        Palette {
+        Palette::from_seeds(if dark { self.dark } else { self.light }, dark)
+    }
+}
+
+impl Palette {
+    /// Mixes every other colour from the ten of a [`Scheme`], in the same order.
+    pub fn from_seeds(seeds: [u32; 10], dark: bool) -> Self {
+        let [bg, text, accent, leaf, lime, sky, violet, amber, coral, bark] = seeds.map(|hex| Hsla::from(rgb(hex)));
+        Self {
             dark,
             bg,
             raised: mix(bg, text, 0.035),
@@ -167,9 +173,7 @@ impl Scheme {
             removed: mix(bg, coral, 0.18),
         }
     }
-}
 
-impl Palette {
     pub fn of(cx: &App) -> Self {
         cx.try_global::<Active>().map_or_else(|| SCHEMES[0].palette(true), |active| active.0)
     }
@@ -291,7 +295,7 @@ impl Global for KitFonts {}
 
 /// Applies the user's colours and window effect to the window and every kit component.
 pub fn install(window: &mut Window, cx: &mut App) {
-    let settings = Settings::get(cx).clone();
+    let settings = crate::own::trial::over(cx);
     window.set_background_appearance(settings.window.backdrop.into());
     let mode = match settings.appearance {
         Appearance::System => ThemeMode::from(window.appearance()),

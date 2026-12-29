@@ -24,7 +24,7 @@ Colour schemes, single colours, fonts, corner radius, window blur and translucen
 
 Insight is an extra stage with lenses that read finished and running sessions back.
 All lenses are off by default.
-Turn them on in Settings, under Behaviour, in the Insight lenses list.
+Turn them on in Settings, on the Make it yours page, in the Insight group.
 Then open the Insight tab, or press ctrl-6.
 Turn every lens off and the tab goes away again.
 
@@ -46,8 +46,8 @@ The one item you opened stays marked as the current moment.
 
 ## Finding things
 
-Five finding features are off by default. Turn them on in Settings, under Behaviour,
-in the Finding things list. With a feature off its shortcut does nothing, as before.
+Five finding features are off by default. Turn them on in Settings, on the Make it yours
+page, in the Finding things group. With a feature off its shortcut does nothing, as before.
 
 - **Search everything** (ctrl-shift-f): one search over sessions, messages, thinking,
   tool calls and files, with filters such as `is:failed`. Sessions that are not loaded
@@ -62,6 +62,28 @@ in the Finding things list. With a feature off its shortcut does nothing, as bef
   and view you are at. Opening one takes you back there. Paste one into a chat to suggest
   it to the agent, pass `--open <link>` on the command line, or send it to the running app
   as a URL. A link that cannot be read is refused with a plain message.
+
+## Make it yours
+
+Settings has one Make it yours page with every optional feature. Insight lenses,
+finding features and the features below sit there in groups, one line each.
+Everything on that page is off by default.
+
+- **Shortcuts:** change any shortcut, including the finding ones. The editor checks
+  for clashes and for keys that type instead. Presets are built in. Shortcuts can be
+  saved to a file and read back.
+- **Colour studio:** make a colour scheme from ten colours. The other colours are
+  mixed from them. The studio checks contrast and colour vision. A scheme can be
+  saved, exported and imported.
+- **Scheme gallery:** 24 more schemes to try in the whole window. A scheme is kept
+  only when Use this scheme is pressed.
+- **Split view:** two stages at once, side by side or stacked. The divider can be
+  dragged. Each side has its own tabs.
+- **Status bar:** a thin bar under the window. Pick what it shows. It can stay
+  as it is, show less, or grow.
+
+A damaged settings file keeps what can be read. The part that could not be read
+stays beside it as a `.bak` file.
 
 ## Run
 

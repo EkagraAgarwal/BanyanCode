@@ -7,6 +7,7 @@ extern crate self as gpui_kit;
 
 mod alerts;
 mod marks;
+mod own;
 mod paint;
 mod settings;
 mod shell;

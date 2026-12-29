@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::alerts::Alerts;
+use crate::own;
 use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
@@ -117,6 +118,7 @@ impl Shell {
             handle.update(cx, |_, window, _| window.activate_window()).ok();
         });
         let focus = cx.focus_handle();
+        own::attach(&state, window, cx);
         let map = cx.new(|cx| map::CodeMap::new(state.clone(), window, cx));
         let chat = cx.new(|cx| chat::Chat::new(state.clone(), window, cx));
         let shell = Self {
@@ -268,8 +270,8 @@ impl Shell {
         )
     }
 
-    fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.state.read(cx).stage;
+    fn stage(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = own::split::main_stage(self.state.read(cx).stage, cx);
         let insight_on = insight::any_on(cx);
         let visible: Vec<usize> = Stage::ALL
             .iter()
@@ -329,7 +331,7 @@ impl Shell {
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
-        let view = match current {
+        let view = |stage| match stage {
             Stage::Grove => panel(&self.grove).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
@@ -337,27 +339,26 @@ impl Shell {
             Stage::Terminal => panel(&self.terminal).into_any_element(),
             Stage::Insight => panel(&self.insight).into_any_element(),
         };
+        let row = h_flex().min_h(px(48.)).py(px(5.)).px_3().flex_none().child(
+            h_flex()
+                .id("stage-tabs")
+                .role(Role::TabList)
+                .min_w_0()
+                .flex_wrap()
+                .p(px(3.))
+                .gap(px(2.))
+                .rounded(px(10.))
+                .bg(Palette::sheer(p.lifted, cx))
+                .border_1()
+                .border_color(p.line_strong)
+                .children(tabs),
+        );
+        let body = own::split::around(&self.state, current, row.into_any_element(), view, window, cx);
         v_flex()
             .size_full()
             .min_w_0()
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
-            .child(
-                h_flex().min_h(px(48.)).py(px(5.)).px_3().flex_none().child(
-                    h_flex()
-                        .id("stage-tabs")
-                        .role(Role::TabList)
-                        .min_w_0()
-                        .flex_wrap()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .rounded(px(10.))
-                        .bg(Palette::sheer(p.lifted, cx))
-                        .border_1()
-                        .border_color(p.line_strong)
-                        .children(tabs),
-                ),
-            )
-            .child(div().flex_1().min_h_0().child(view))
+            .child(div().flex_1().min_h_0().child(body))
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
                     div()
@@ -382,9 +383,11 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
-        let stage = self.stage(p, cx).into_any_element();
+        let stage = self.stage(p, window, cx).into_any_element();
+        let (footers, overlays) = (own::footers(&self.state, window, cx), own::overlays(&self.state, window, cx));
         let root = v_flex()
             .id("shell")
+            .relative()
             .track_focus(&self.focus)
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
@@ -449,7 +452,9 @@ impl Render for Shell {
                     } else {
                         stage
                     })),
-            );
+            )
+            .children(footers)
+            .children(overlays);
         self.find.attach(root, window, cx)
     }
 }

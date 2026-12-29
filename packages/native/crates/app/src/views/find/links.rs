@@ -30,7 +30,6 @@ pub const FEATURE: Feature = Feature {
     id: "links",
     label: "Links to a place",
     line: "Copy a link to the message, agent and view you are at. Opening one brings you back.",
-    action: || Box::new(CopyLink),
     keys: |cx| {
         let mac = cfg!(target_os = "macos");
         cx.bind_keys([

@@ -24,7 +24,6 @@ pub const FEATURE: Feature = Feature {
     id: "left-off",
     label: "Pick up where you left off",
     line: "When you come back to a session, the chat says what is new and takes you to it.",
-    action: || Box::new(FirstNew),
     keys: |cx| cx.bind_keys([KeyBinding::new("alt-n", FirstNew, None)]),
     make: |reach, window, cx| {
         let view = cx.new(|cx| LeftOff::new(reach, window, cx));

@@ -17,7 +17,7 @@ mod versus;
 mod waste;
 mod why;
 
-pub use desk::{Desk, any_on, switches};
+pub use desk::{Desk, any_on};
 
 use gpui_kit::{AnyView, App, Entity, Window};
 

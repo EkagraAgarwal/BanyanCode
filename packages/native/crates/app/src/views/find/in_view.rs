@@ -30,7 +30,6 @@ pub const FEATURE: Feature = Feature {
     id: "find",
     label: "Find in this view",
     line: "Finds words in the whole chat of the shown agent, in folded output too. F3 goes to the next match.",
-    action: || Box::new(FindInView),
     keys,
     make: |reach, window, cx| cx.new(|cx| Layer::new(reach, window, cx)).into(),
     listen,
