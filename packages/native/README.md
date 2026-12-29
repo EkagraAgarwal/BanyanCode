@@ -20,6 +20,52 @@ It never edits session data itself.
 
 Colour schemes, single colours, fonts, corner radius, window blur and translucency, motion and the 3D camera are all in the settings.
 
+## Install
+
+Windows x64 is supported today.
+
+With the setup program:
+
+Download `banyancode-setup-windows-x64.exe` from the BanyanCode GitHub release.
+Run it. It installs for your user only and does not ask for admin rights.
+It installs the desktop app and the `banyancode` command in `%LOCALAPPDATA%\Programs\BanyanCode`, and adds a Start menu entry. A desktop shortcut is optional and off by default.
+The setup program is unsigned.
+Windows may show a SmartScreen prompt.
+Only continue if you downloaded the file from the BanyanCode GitHub release.
+Choose More info, then Run anyway.
+
+With npm:
+
+```sh
+npm install -g banyancode
+banyancode desktop
+```
+
+Pass a folder to open that folder.
+The first run downloads the desktop app build for the same BanyanCode version.
+The download is checked against its checksum file before anything runs.
+Later runs use the cached copy.
+Use `banyancode desktop --path` to print where the desktop app is.
+
+Updates:
+
+With the setup program, download the new setup program and run it over the old one.
+If the app is running, setup asks you to close it first.
+`banyancode upgrade` will tell you to get the new setup program.
+It will not use npm for a setup install.
+
+With npm, update the npm package as before.
+The next `banyancode desktop` run downloads the desktop app for the new version.
+
+Uninstall:
+
+With the setup program, open Windows Settings, go to Apps, and remove BanyanCode.
+That removes the program files, the shortcuts and the PATH entry this setup program added.
+It keeps your sessions, settings, logins and service data.
+
+With npm, remove the package with `npm uninstall -g banyancode`.
+The cached desktop app copies stay in the BanyanCode cache folder until you delete them.
+
 ## Insight lenses
 
 Insight is an extra stage with lenses that read finished and running sessions back.
