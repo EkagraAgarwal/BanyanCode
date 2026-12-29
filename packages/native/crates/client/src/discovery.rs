@@ -130,6 +130,10 @@ async fn probe(registration: Registration) -> anyhow::Result<Endpoint> {
         version: registration.version,
     };
     let info: ServerInfo = crate::Api::new(endpoint.clone())?.probe(PROBE_TIMEOUT).await?;
+    // Another program may have taken the port of a service that is gone, and any JSON object reads as empty info.
+    if info.version.is_empty() && info.pid == 0 {
+        bail!("The server at {} is not a BanyanCode service.", endpoint.url);
+    }
     Ok(Endpoint { version: Some(info.version).filter(|version| !version.is_empty()).or(endpoint.version), ..endpoint })
 }
 
@@ -187,6 +191,7 @@ fn executable(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_server::FakeServer;
 
     #[test]
     fn debug_hides_the_password() {
@@ -197,6 +202,22 @@ mod tests {
             version: None,
         };
         assert!(!format!("{endpoint:?}").contains("sesame"));
+    }
+
+    #[test]
+    fn a_program_that_took_over_the_port_is_not_the_service() {
+        let found = |body: &'static str| {
+            tokio::runtime::Runtime::new().unwrap().block_on(async move {
+                let server = FakeServer::start(move |_, peer| peer.reply("200 OK", "application/json", body)).await;
+                let endpoint = server.api.endpoint().clone();
+                let named = Registration { url: endpoint.url, password: endpoint.password, version: endpoint.version };
+                probe(named).await.ok()
+            })
+        };
+        assert!(found("{}").is_none());
+        assert!(found(r#"{"status":"ok"}"#).is_none());
+        assert!(found("<html></html>").is_none());
+        assert_eq!(found(r#"{"version":"1.2.3","pid":7}"#).unwrap().version.as_deref(), Some("1.2.3"));
     }
 
     #[test]

@@ -1,11 +1,13 @@
 //! The server event stream.
 
+use std::borrow::Cow;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::Sender;
 use futures::StreamExt;
 use reqwest::Method;
+use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -13,10 +15,29 @@ use crate::api::{Api, ApiError};
 use crate::model::Millis;
 use crate::runtime;
 
-/// The server sends a keepalive every 15 seconds.
-const SILENCE: Duration = Duration::from_secs(45);
-const FIRST_RETRY: Duration = Duration::from_millis(250);
-const LAST_RETRY: Duration = Duration::from_secs(5);
+/// Far above any real event, yet small enough that a stream without line ends cannot exhaust memory.
+const MAX_EVENT: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Limits {
+    /// The server sends a keepalive every 15 seconds.
+    silence: Duration,
+    first_retry: Duration,
+    last_retry: Duration,
+    /// Bytes one unfinished event may hold.
+    event: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            silence: Duration::from_secs(45),
+            first_retry: Duration::from_millis(250),
+            last_retry: Duration::from_secs(5),
+            event: MAX_EVENT,
+        }
+    }
+}
 
 /// One event as the server frames it. The payload stays raw: the store reads only the fields it needs.
 #[derive(Clone, Debug, Deserialize)]
@@ -62,25 +83,33 @@ pub enum StreamItem {
 
 /// Follows the server's events until the receiver is dropped, reconnecting as needed.
 pub fn subscribe(api: Api) -> async_channel::Receiver<StreamItem> {
+    subscribe_within(api, Limits::default())
+}
+
+fn subscribe_within(api: Api, limits: Limits) -> async_channel::Receiver<StreamItem> {
     let (sender, receiver) = async_channel::bounded(4096);
     drop(runtime::spawn(async move {
         tokio::select! {
-            () = follow(api, sender.clone()) => {}
+            () = follow(api, sender.clone(), limits) => {}
             () = sender.closed() => {}
         }
     }));
     receiver
 }
 
-async fn follow(api: Api, sender: Sender<StreamItem>) {
-    let mut delay = FIRST_RETRY;
+async fn follow(api: Api, sender: Sender<StreamItem>, limits: Limits) {
+    let mut delay = limits.first_retry;
     let mut reported = false;
     loop {
         let mut connected = false;
-        let reason = read(&api, &sender, &mut connected).await;
+        let opened = Instant::now();
+        let reason = read(&api, &sender, &mut connected, limits).await;
         if connected {
-            delay = FIRST_RETRY;
             reported = false;
+            // Every connection makes the app fetch everything again, so one that drops at once must not retry at once.
+            if opened.elapsed() >= limits.last_retry {
+                delay = limits.first_retry;
+            }
         }
         if !reported {
             reported = true;
@@ -89,32 +118,47 @@ async fn follow(api: Api, sender: Sender<StreamItem>) {
             }
         }
         tokio::time::sleep(jittered(delay)).await;
-        delay = (delay * 2).min(LAST_RETRY);
+        delay = (delay * 2).min(limits.last_retry);
     }
 }
 
 /// Reads one connection to its end and says why it ended.
-async fn read(api: &Api, sender: &Sender<StreamItem>, connected: &mut bool) -> String {
+async fn read(api: &Api, sender: &Sender<StreamItem>, connected: &mut bool, limits: Limits) -> String {
     const SILENT: &str = "The BanyanCode service stopped responding.";
+    const FOREIGN: &str = "Something other than the BanyanCode service answered. Check the server address.";
+    const UNREADABLE: &str =
+        "This app could not read what the BanyanCode service sent. Update both to the same version.";
+    const TOO_LARGE: &str = "The BanyanCode service sent an event that is too large to show.";
+    let opened = Instant::now();
     let request = api.request(Method::GET, &["api", "event"]).send();
-    let response = match tokio::time::timeout(SILENCE, request).await {
+    let response = match tokio::time::timeout(limits.silence, request).await {
         Err(_) => return SILENT.into(),
         Ok(Err(error)) => return ApiError::network(&error).message,
         Ok(Ok(response)) => response,
     };
     if !response.status().is_success() {
-        return format!("The BanyanCode service returned status {}.", response.status().as_u16());
+        return ApiError::response(response.status().as_u16(), &[]).message;
+    }
+    let kind = response.headers().get(CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    if !kind.trim_start().to_ascii_lowercase().starts_with("text/event-stream") {
+        return FOREIGN.into();
     }
     let mut stream = response.bytes_stream();
     let mut parser = Parser::default();
     loop {
-        let chunk = match tokio::time::timeout(SILENCE, stream.next()).await {
+        // Keepalives alone do not make a connection: the first event has to arrive in time too.
+        let patience = if *connected { limits.silence } else { limits.silence.saturating_sub(opened.elapsed()) };
+        let chunk = match tokio::time::timeout(patience, stream.next()).await {
             Err(_) => return SILENT.into(),
             Ok(None) => return "The BanyanCode service closed the connection.".into(),
             Ok(Some(Err(error))) => return ApiError::network(&error).message,
             Ok(Some(Ok(chunk))) => chunk,
         };
-        let events = parser.push(&chunk).iter().filter_map(|data| event(data)).collect();
+        let frames = parser.push(&chunk);
+        let events: Vec<_> = frames.iter().filter_map(|data| event(data)).collect();
+        if !*connected && events.is_empty() && !frames.is_empty() {
+            return UNREADABLE.into();
+        }
         for event in coalesce(events) {
             if !*connected {
                 *connected = true;
@@ -128,6 +172,9 @@ async fn read(api: &Api, sender: &Sender<StreamItem>, connected: &mut bool) -> S
             if sender.send(StreamItem::Event(event)).await.is_err() {
                 return String::new();
             }
+        }
+        if parser.held() > limits.event {
+            return TOO_LARGE.into();
         }
     }
 }
@@ -151,17 +198,30 @@ struct Parser {
 }
 
 impl Parser {
+    /// Bytes kept for the event that is still arriving.
+    fn held(&self) -> usize {
+        self.line.len() + self.data.as_ref().map_or(0, String::len)
+    }
+
     /// The data of every event the chunk completes.
     fn push(&mut self, chunk: &[u8]) -> Vec<String> {
         let mut events = Vec::new();
-        for &byte in chunk {
-            let after_carriage = std::mem::replace(&mut self.carriage, byte == b'\r');
-            match byte {
-                b'\n' if after_carriage => {}
-                b'\n' | b'\r' => self.end_line(&mut events),
-                _ => self.line.push(byte),
+        let mut rest = chunk;
+        if !rest.is_empty() && std::mem::take(&mut self.carriage) {
+            rest = rest.strip_prefix(b"\n").unwrap_or(rest);
+        }
+        while let Some(end) = line_end(rest) {
+            self.line.extend_from_slice(&rest[..end]);
+            self.end_line(&mut events);
+            let carriage = rest[end] == b'\r';
+            rest = &rest[end + 1..];
+            if carriage {
+                // The line feed of this line end may only come with the next chunk.
+                self.carriage = rest.is_empty();
+                rest = rest.strip_prefix(b"\n").unwrap_or(rest);
             }
         }
+        self.line.extend_from_slice(rest);
         events
     }
 
@@ -170,7 +230,11 @@ impl Parser {
             events.extend(self.data.take());
             return;
         }
-        let line = String::from_utf8_lossy(&self.line);
+        // The lossy conversion goes through every character, valid or not.
+        let line = match std::str::from_utf8(&self.line) {
+            Ok(line) => Cow::Borrowed(line),
+            Err(_) => String::from_utf8_lossy(&self.line),
+        };
         // A line starting with a colon is a comment: its field name is empty.
         let (field, value) = line.split_once(':').unwrap_or((&line, ""));
         if field == "data" {
@@ -185,6 +249,16 @@ impl Parser {
         }
         self.line.clear();
     }
+}
+
+/// Where the first line feed or carriage return is.
+fn line_end(bytes: &[u8]) -> Option<usize> {
+    const BLOCK: usize = 64;
+    let ends = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    // Whole blocks without a branch per byte let the compiler test many bytes at once.
+    let clear = |block: &&[u8; BLOCK]| !block.iter().fold(false, |found, byte| found | ends(byte));
+    let start = bytes.as_chunks().0.iter().take_while(clear).count() * BLOCK;
+    bytes[start..].iter().position(ends).map(|ix| start + ix)
 }
 
 /// Joins neighbouring deltas of the same part so a fast model does not flood the UI.
@@ -211,6 +285,11 @@ fn continues(last: &Event, next: &Event) -> bool {
             .iter()
             .all(|key| last.data.get(key) == next.data.get(key))
 }
+
+#[cfg(test)]
+mod parser_tests;
+#[cfg(test)]
+mod stream_tests;
 
 #[cfg(test)]
 mod tests {

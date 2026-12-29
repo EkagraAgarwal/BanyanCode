@@ -711,7 +711,8 @@ impl Timeline {
     pub fn at(&self, time: Millis) -> Moment {
         let hi = self.marks.partition_point(|m| m.start <= time);
         let mut active = Vec::new();
-        collect_above(&self.scale, hi, time, &mut active);
+        // A running mark ends at infinity, and is still running even there.
+        collect_above(&self.scale, hi, time.min(f64::MAX), &mut active);
         let mut lanes_alive: Vec<u32> = self
             .lanes
             .iter()
@@ -862,14 +863,17 @@ impl Timeline {
         };
         let edges: Vec<Millis> = (0..=buckets).map(|i| self.scale.to_time(i as f32 / buckets as f32)).collect();
         let mut sums = vec![[0.0f64; 3]; buckets];
+        // Marks come in start order, and one never reaches past the busy stretch it starts in.
+        let mut starts = 0;
         for mark in &self.marks {
             let ch = channel(mark.kind);
             let s = mark.start;
             let e = eff_end(mark.start, mark.end, self.end);
-            let fx0 = f64::from(self.scale.to_x(s)) * buckets as f64;
-            let fx1 = f64::from(self.scale.to_x(e)) * buckets as f64;
-            let b0 = (fx0.floor() as i64).clamp(0, buckets as i64 - 1) as usize;
-            let b1 = (fx1.floor() as i64).clamp(0, buckets as i64 - 1) as usize;
+            let fx0 = f64::from(self.scale.to_x_hint(s, &mut starts)) * buckets as f64;
+            let mut ends = starts;
+            let fx1 = f64::from(self.scale.to_x_hint(e, &mut ends)) * buckets as f64;
+            let b0 = (fx0 as i64).clamp(0, buckets as i64 - 1) as usize;
+            let b1 = (fx1 as i64).clamp(0, buckets as i64 - 1) as usize;
             for b in b0..=b1 {
                 if e > s {
                     let overlap = e.min(edges[b + 1]) - s.max(edges[b]);
@@ -999,11 +1003,27 @@ impl Timeline {
         for slot in &mut open {
             push_open(slot, &mut bars);
         }
+        // A row closes its bars in x order, so gathering them row by row sorts them.
+        let slot_of =
+            |bar: &Bar| offsets.get(bar.lane as usize).map_or(total, |off| off.saturating_add(bar.row as usize));
+        if bars.iter().all(|bar| slot_of(bar) < total) {
+            let mut next = vec![0usize; total + 1];
+            bars.iter().for_each(|bar| next[slot_of(bar) + 1] += 1);
+            for slot in 1..next.len() {
+                next[slot] += next[slot - 1];
+            }
+            let mut sorted = bars.clone();
+            for bar in &bars {
+                let place = &mut next[slot_of(bar)];
+                sorted[*place] = *bar;
+                *place += 1;
+            }
+            bars = sorted;
+        }
         let bar_cmp = |a: &Bar, b: &Bar| {
             (a.lane, a.row).cmp(&(b.lane, b.row)).then_with(|| a.x0.total_cmp(&b.x0)).then_with(|| a.mark.cmp(&b.mark))
         };
-        // One row closes its bars in x order already; only resort
-        // when several rows interleaved.
+        // Only marks in a lane or row that does not exist are still out of place.
         if bars.windows(2).any(|w| bar_cmp(&w[0], &w[1]) == Ordering::Greater) {
             bars.sort_unstable_by(bar_cmp);
         }

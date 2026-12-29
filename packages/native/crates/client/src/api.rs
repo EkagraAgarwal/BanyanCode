@@ -64,7 +64,7 @@ impl ApiError {
         Self::new("Network", "Could not reach the BanyanCode service.")
     }
 
-    fn response(status: u16, body: &[u8]) -> Self {
+    pub(crate) fn response(status: u16, body: &[u8]) -> Self {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let text = |key: &str| body.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
         let nested = || body.get("data")?.get("message")?.as_str().filter(|text| !text.is_empty());
@@ -920,13 +920,25 @@ fn lenient<T: DeserializeOwned>(values: Vec<Value>) -> Vec<T> {
 }
 
 /// A message the app cannot read keeps its place in the transcript as unknown.
-fn message(value: Value) -> Option<Message> {
+fn message(mut value: Value) -> Option<Message> {
     let id = value.get("id").and_then(Value::as_str).map(Id::from)?;
+    if let Some(Value::Array(parts)) = value.get_mut("content") {
+        for part in parts.iter_mut().filter(|part| foreign(part)) {
+            *part = json!({ "type": "unknown" });
+        }
+    }
     Some(crate::store::decode(value).unwrap_or(Message {
         id,
         time: MessageTime::default(),
         body: MessageBody::Unknown,
     }))
+}
+
+/// A tool state from a newer server would make the whole message unreadable.
+fn foreign(part: &Value) -> bool {
+    let text = |path: &str| part.pointer(path).and_then(Value::as_str);
+    text("/type") == Some("tool")
+        && !matches!(text("/state/status"), Some("streaming" | "running" | "completed" | "error"))
 }
 
 fn put(body: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
@@ -964,7 +976,12 @@ fn prompt_body(prompt: Prompt) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
+
     use super::*;
+    use crate::fake_server::{FakeServer, Peer};
+
+    type Answer = Pin<Box<dyn Future<Output = ()> + Send>>;
 
     fn api() -> Api {
         Api::new(Endpoint {
@@ -983,6 +1000,42 @@ mod tests {
         assert_eq!(error.kind, "SessionNotFoundError");
         let bare = ApiError::response(500, br#"{"weird":{"nested":1}}"#);
         assert_eq!(bare.to_string(), "The BanyanCode service returned status 500.");
+    }
+
+    fn asked(answer: impl Fn(Peer) -> Answer + Send + 'static) -> ApiError {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = FakeServer::start(move |_, peer| answer(peer)).await;
+            server.api.probe(Duration::from_millis(300)).await.unwrap_err()
+        })
+    }
+
+    #[test]
+    fn a_service_that_accepts_and_never_answers_times_out() {
+        const SLOW: &str = "The BanyanCode service took too long to answer.";
+        assert_eq!(asked(|peer| Box::pin(peer.hang())).to_string(), SLOW);
+        let stalled = asked(|mut peer| {
+            Box::pin(async move {
+                peer.raw("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{\"version\":").await;
+                peer.hang().await;
+            })
+        });
+        assert_eq!((stalled.kind.as_str(), stalled.message.as_str()), ("Timeout", SLOW));
+    }
+
+    #[test]
+    fn answers_that_are_not_the_services_are_errors() {
+        let page = asked(|peer| Box::pin(peer.reply("200 OK", "text/html", "<html></html>")));
+        assert_eq!(page.kind, "Decode");
+        let cut = asked(|peer| Box::pin(peer.reply("200 OK", "application/json", "{\"version\":")));
+        assert_eq!(cut, page);
+        let locked = asked(|peer| Box::pin(peer.reply("401 Unauthorized", "text/html", "<html></html>")));
+        assert_eq!(locked.message, "The BanyanCode service did not accept the password.");
+        let half = asked(|mut peer| {
+            Box::pin(async move {
+                peer.raw("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{\"version\":").await;
+            })
+        });
+        assert_eq!(half.message, "Could not reach the BanyanCode service.");
     }
 
     #[test]
@@ -1033,6 +1086,19 @@ mod tests {
             "delivery": "queue",
         });
         assert_eq!(command_body("review", prompt), expected);
+    }
+
+    #[test]
+    fn a_tool_state_from_a_newer_server_hides_only_its_tool() {
+        let message = message(json!({ "id": "msg_1", "type": "assistant", "content": [
+            { "type": "text", "text": "before" },
+            { "type": "hologram", "depth": 3 },
+            { "type": "tool", "id": "c", "name": "read", "state": { "status": "teleporting" } },
+            { "type": "tool", "id": "d", "name": "read", "state": { "status": "running", "input": {} } },
+        ] }));
+        let MessageBody::Assistant(assistant) = message.unwrap().body else { panic!("expected an assistant message") };
+        assert_eq!(assistant.content[..3], [Part::Text { text: "before".into() }, Part::Unknown, Part::Unknown]);
+        assert!(matches!(&assistant.content[3], Part::Tool(tool) if tool.state.is_live()));
     }
 
     #[test]

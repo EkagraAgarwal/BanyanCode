@@ -19,7 +19,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use crate::api::{Api, ApiError, at, data, unit};
 use crate::runtime::{self, Task};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -54,7 +54,7 @@ impl Remote {
     fn request(&self, method: Method, rest: &[&str]) -> reqwest::RequestBuilder {
         let mut segments = vec!["api", "pty", &self.id];
         segments.extend(rest);
-        at(self.api.request(method, &segments), &self.dir).timeout(TIMEOUT)
+        at(self.api.request(method, &segments), &self.dir).timeout(PATIENCE)
     }
 
     async fn resize(&self, cols: u16, rows: u16) -> Result<(), ApiError> {
@@ -84,11 +84,15 @@ impl Remote {
             .append_pair("ticket", ticket)
             .append_pair("cursor", "0");
         let url = url.as_str().replacen("http", "ws", 1);
-        match tokio::time::timeout(TIMEOUT, connect_async(url)).await {
-            Ok(Ok((socket, _))) => Ok(socket),
-            Ok(Err(_)) => Err(ApiError::new("Network", "Could not connect to the terminal.")),
-            Err(_) => Err(ApiError::new("Timeout", "The BanyanCode service took too long to answer.")),
-        }
+        dial(&url, PATIENCE).await
+    }
+}
+
+async fn dial(url: &str, patience: Duration) -> Result<Socket, ApiError> {
+    match tokio::time::timeout(patience, connect_async(url)).await {
+        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(_)) => Err(ApiError::new("Network", "Could not connect to the terminal.")),
+        Err(_) => Err(ApiError::new("Timeout", "The terminal took too long to connect.")),
     }
 }
 
@@ -132,7 +136,7 @@ impl Pty {
 
 async fn start(api: Api, dir: String, body: Value, cols: u16, rows: u16) -> Result<Pty, ApiError> {
     runtime::spawn(async move {
-        let request = at(api.request(Method::POST, &["api", "pty"]), &dir).timeout(TIMEOUT);
+        let request = at(api.request(Method::POST, &["api", "pty"]), &dir).timeout(PATIENCE);
         let mut body = body;
         body["cwd"] = Value::from(dir.clone());
         let info: Value = data(request.json(&body)).await?;
@@ -235,7 +239,24 @@ fn take_text(pending: &mut Vec<u8>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::take_text;
+    use std::time::Duration;
+
+    use super::{dial, take_text};
+    use crate::fake_server::{FakeServer, Peer};
+
+    #[test]
+    fn a_terminal_that_never_connects_gives_up() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = FakeServer::start(|_, peer| peer.hang()).await;
+            let url = server.api.endpoint().url.replacen("http", "ws", 1);
+            let error = dial(&url, Duration::from_millis(200)).await.unwrap_err();
+            assert_eq!(error.message, "The terminal took too long to connect.");
+            let server = FakeServer::start(|_, peer| Peer::reply(peer, "403 Forbidden", "text/plain", "")).await;
+            let url = server.api.endpoint().url.replacen("http", "ws", 1);
+            let error = dial(&url, Duration::from_secs(5)).await.unwrap_err();
+            assert_eq!(error.message, "Could not connect to the terminal.");
+        });
+    }
 
     #[test]
     fn split_characters_wait_for_their_tail() {
