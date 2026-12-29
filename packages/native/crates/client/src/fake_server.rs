@@ -45,17 +45,46 @@ impl FakeServer {
 
 pub struct Peer {
     socket: TcpStream,
+    head: String,
+    body: String,
 }
 
 impl Peer {
     async fn accept(mut socket: TcpStream) -> Option<Self> {
+        const LIMIT: usize = 1 << 20;
         let mut request = Vec::new();
         while !request.windows(4).any(|end| end == b"\r\n\r\n") {
-            if socket.read_buf(&mut request).await.ok()? == 0 {
+            if request.len() > LIMIT || socket.read_buf(&mut request).await.ok()? == 0 {
                 return None;
             }
         }
-        Some(Self { socket })
+        let end = request.windows(4).position(|window| window == b"\r\n\r\n")? + 4;
+        let head = String::from_utf8_lossy(&request[..end]).into_owned();
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok()).flatten()
+            })
+            .unwrap_or(0)
+            .min(LIMIT);
+        while request.len() < end + length {
+            if socket.read_buf(&mut request).await.ok()? == 0 {
+                break;
+            }
+        }
+        let body = String::from_utf8_lossy(&request[end..request.len().min(end + length)]).into_owned();
+        Some(Self { socket, head, body })
+    }
+
+    /// The request line and headers, as they arrived.
+    pub fn head(&self) -> &str {
+        &self.head
+    }
+
+    /// The request body, as text.
+    pub fn body(&self) -> &str {
+        &self.body
     }
 
     /// Writes bytes as they are. False once the client is gone.

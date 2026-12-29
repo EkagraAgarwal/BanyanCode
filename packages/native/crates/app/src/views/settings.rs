@@ -26,24 +26,34 @@ use crate::views::palette::ACTIONS;
 const SYSTEM_FONT: &str = "System font";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Agents,
+    Engine,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Appearance,
     Window,
     Text,
     Motion,
     Behaviour,
+    Agents,
+    Engine,
     Shortcuts,
     Own,
     About,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str); 8] = [
+    const ALL: [(Self, &'static str); 10] = [
         (Self::Appearance, "Appearance"),
         (Self::Window, "Window"),
         (Self::Text, "Text and shape"),
         (Self::Motion, "Tree and motion"),
         (Self::Behaviour, "Behaviour"),
+        (Self::Agents, "Agents"),
+        (Self::Engine, "Engine"),
         (Self::Shortcuts, "Shortcuts"),
         (Self::Own, "Make it yours"),
         (Self::About, "About"),
@@ -87,14 +97,32 @@ pub struct SettingsView {
     code_font_size: Entity<SliderState>,
     radius: Entity<SliderState>,
     service: Option<SharedString>,
+    agents: Option<Entity<crate::views::settings_agents::AgentsPage>>,
+    engine: Option<Entity<crate::views::settings_engine::EnginePage>>,
     _subscriptions: Vec<Subscription>,
 }
 
 pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
+    open_section(state, None, window, cx);
+}
+
+/// Opens settings straight on one of the pages the command palette names.
+pub fn open_page(state: Entity<AppState>, page: Page, window: &mut Window, cx: &mut App) {
+    let section = match page {
+        Page::Agents => Section::Agents,
+        Page::Engine => Section::Engine,
+    };
+    open_section(state, Some(section), window, cx);
+}
+
+fn open_section(state: Entity<AppState>, initial: Option<Section>, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         window.close_all_dialogs(cx);
     }
     let view = cx.new(|cx| SettingsView::new(state, window, cx));
+    if let Some(section) = initial {
+        view.update(cx, |view, cx| view.show(section, window, cx));
+    }
     window.open_dialog(cx, move |dialog: Dialog, window, _| {
         let size = window.viewport_size();
         let height = (size.height - px(150.)).clamp(px(300.), px(640.));
@@ -144,6 +172,8 @@ impl SettingsView {
             code_font_size,
             radius,
             service: None,
+            agents: None,
+            engine: None,
             _subscriptions: subscriptions,
         };
         this.ask_service(cx);
@@ -170,6 +200,14 @@ impl SettingsView {
         self.confirm_delete = false;
         if section == Section::Text && self.fonts.is_none() {
             self.fonts = Some(Self::make_fonts(window, cx));
+        }
+        if section == Section::Agents && self.agents.is_none() {
+            let state = self.state.clone();
+            self.agents = Some(cx.new(|cx| crate::views::settings_agents::AgentsPage::new(state, window, cx)));
+        }
+        if section == Section::Engine && self.engine.is_none() {
+            let state = self.state.clone();
+            self.engine = Some(cx.new(|cx| crate::views::settings_engine::EnginePage::new(state, window, cx)));
         }
         cx.notify();
     }
@@ -787,6 +825,16 @@ impl Render for SettingsView {
             Section::Text => self.text_page(p, cx).into_any_element(),
             Section::Motion => self.motion_page(p, cx).into_any_element(),
             Section::Behaviour => self.behaviour_page(p, cx).into_any_element(),
+            Section::Agents => self
+                .agents
+                .as_ref()
+                .map(|page| page.clone().into_any_element())
+                .unwrap_or_else(|| div().into_any_element()),
+            Section::Engine => self
+                .engine
+                .as_ref()
+                .map(|page| page.clone().into_any_element())
+                .unwrap_or_else(|| div().into_any_element()),
             Section::Shortcuts => self.shortcuts_page(p, window).into_any_element(),
             Section::Own => crate::own::hub::page(&self.state, p, cx).into_any_element(),
             Section::About => self.about_page(p, cx).into_any_element(),

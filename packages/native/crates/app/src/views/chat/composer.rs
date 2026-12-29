@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use banyan_client::api::{Delivery, Prompt, PromptFile};
-use banyan_client::{Change, Id, ModelInfo, ModelRef};
+use banyan_client::{Change, Id, ModelRef};
 use base64::Engine;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -404,54 +404,16 @@ impl Composer {
             }
             Some(Menu::Models) => {
                 let query = self.search.read(cx).value().to_lowercase();
-                let mut models: Vec<_> = state
-                    .store
-                    .models
-                    .iter()
-                    .filter(|model| model.enabled)
-                    .filter(|model| {
-                        format!("{} {} {}", model.provider, model.name, model.id).to_lowercase().contains(&query)
+                crate::views::model_list::rows(state, &query)
+                    .into_iter()
+                    .map(|row| {
+                        let pick = match row.model {
+                            Some(model) => Pick::Model(model),
+                            None => Pick::Heading,
+                        };
+                        entry(row.label, row.detail, pick)
                     })
-                    .collect();
-                models.sort_by(|a, b| a.provider.cmp(&b.provider).then_with(|| a.name.cmp(&b.name)));
-                let mut entries = Vec::with_capacity(models.len() + 8);
-                let row = |model: &ModelInfo| {
-                    entry(
-                        model.name.clone(),
-                        match model.variants.len() {
-                            0 => String::new(),
-                            1 => "1 variant".to_owned(),
-                            many => format!("{many} variants"),
-                        },
-                        Pick::Model(ModelRef { id: model.id.clone(), provider: model.provider.clone(), variant: None }),
-                    )
-                };
-                let favourites: Vec<_> = state
-                    .favourites
-                    .iter()
-                    .filter_map(|wanted| {
-                        models.iter().find(|model| model.id == wanted.id && model.provider == wanted.provider)
-                    })
-                    .map(|model| row(model))
-                    .collect();
-                if !favourites.is_empty() {
-                    entries.push(entry("Favourites".to_owned(), String::new(), Pick::Heading));
-                    entries.extend(favourites);
-                }
-                let mut provider = "";
-                for model in models {
-                    if model.provider != provider {
-                        provider = &model.provider;
-                        let name = state.store.providers.iter().find(|known| known.id == provider);
-                        entries.push(entry(
-                            name.map_or_else(|| provider.to_owned(), |known| known.name.clone()),
-                            String::new(),
-                            Pick::Heading,
-                        ));
-                    }
-                    entries.push(row(model));
-                }
-                entries
+                    .collect()
             }
             Some(Menu::Variants) => match self.model(cx) {
                 Some(current) => {
