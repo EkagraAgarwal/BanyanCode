@@ -5,7 +5,6 @@ use std::rc::Rc;
 use banyan_client::{Id, Millis, RunState, ToolKind, ToolState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -559,12 +558,10 @@ pub(super) fn chip(text: SharedString, p: Palette) -> gpui_kit::Div {
     div().px_2().rounded(px(6.)).border_1().border_color(p.line).text_xs().text_color(p.muted).child(text)
 }
 
-fn working(color: Hsla, cx: &App) -> AnyElement {
-    if Settings::get(cx).effects.motion {
-        Spinner::new().xsmall().color(color).into_any_element()
-    } else {
-        div().size(px(8.)).rounded_full().border_2().border_color(color).into_any_element()
-    }
+fn working(color: Hsla, _cx: &App) -> AnyElement {
+    // A still ring, not a spinning one: a repeating GPUI animation forces a
+    // frame redraw of the whole window for as long as it is on screen.
+    div().size(px(8.)).rounded_full().border_2().border_color(color).into_any_element()
 }
 
 fn marker(live: bool, color: Hsla, cx: &App) -> AnyElement {

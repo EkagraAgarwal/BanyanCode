@@ -159,7 +159,6 @@ impl AppState {
 
     /// The moment views should draw: the playhead, or now.
     /// Timeline and fleet views draw this; chat reads the playhead itself.
-    #[allow(dead_code)]
     pub fn moment(&self) -> Millis {
         self.playhead.unwrap_or_else(now)
     }
@@ -419,8 +418,6 @@ impl AppState {
     }
 
     /// Tells a running agent something before its next step.
-    /// The fleet view calls this; nothing in this tree does yet.
-    #[allow(dead_code)]
     pub fn steer(&mut self, id: &Id, text: String, cx: &mut Context<Self>) {
         let prompt = Prompt { text, delivery: Some(Delivery::Steer), ..Default::default() };
         if self.demo.is_some() {

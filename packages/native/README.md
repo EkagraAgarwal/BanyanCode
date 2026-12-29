@@ -13,7 +13,7 @@ It never edits session data itself.
 - **Code map:** every file as a block on the plate of its folder. A block grows with the number of files that use it. It lights up as agents read and edit, and "What can break" marks everything that depends on a change.
 - **Agents:** every agent of the session, with stop and steer. A race gives one task to several models, each in its own worktree, and merges the one you pick.
 - **Review:** the changes piece by piece, with keep, undo and comments, checks, commit, push and pull request.
-- **Terminal:** shells in the project folder.
+- **Terminal:** shells in the project folder. In demo mode it is a scripted terminal, not a real shell.
 - **Time bar:** drag it to look at any earlier moment. Files on disk only change when you restore one.
 - **Chat:** messages with attached files, slash commands and questions from the agent. A form field that depends on an earlier answer is asked only when that answer calls for it, and a question from an MCP server shows in its folder's chat. Text that did not arrive goes back in the box, in the session it was written for.
 
@@ -24,6 +24,7 @@ Colour schemes, single colours, fonts, corner radius, window blur and translucen
 Run the built binary. It talks to the BanyanCode service on this machine.
 It finds the stable service first, and a dev build's service when the stable one does not answer.
 Pass a project directory to open it there.
+Set `BANYANCODE_SERVER_URL` (and `BANYANCODE_SERVER_PASSWORD` when the service has one) to talk to a specific service instead of discovering one.
 
 ```sh
 banyancode-desktop ./my-project
@@ -65,7 +66,23 @@ Each archive holds the binary, the license, the licenses of the bundled crates a
 A `.sha256` file sits next to the archive.
 
 Use `--target` for a Rust triple, and `--skip-build` to pack a binary
-that is already built.
+that is already built. The script builds with `-j 4` by default; pass
+`--jobs=<n>` to change that.
+
+The packaged binary is built without the screenshot driver. The driver
+(`--features driver` for debug builds, `driver-in-release` for release
+builds) is a development extra that reads commands on stdin; it is never
+in a packaged build.
+
+## Known gaps
+
+- A kept or undone piece in Review is remembered for the life of the app
+  window only. After a restart the piece shows as undoable again, although
+  the files on disk already match the decision.
+- The Grove animates at a capped frame rate while agents work in a visible
+  window, and stops entirely when nobody works, the window is inactive, or
+  motion is off in settings. A long working session still costs some CPU
+  while the tree sways; nothing is drawn when the session is idle.
 
 ## Layout
 

@@ -259,6 +259,17 @@ mod tests {
     }
 
     #[test]
+    fn skips_files_that_are_already_committed() {
+        let (dir, _) = with_origin("clean");
+        git(&dir, &["rm", "-q", "gone.txt"]);
+        git(&dir, &["commit", "-qm", "drop"]);
+        assert!(commit(&dir, &["gone.txt".to_owned()], "x").is_err());
+        std::fs::write(Path::new(&dir).join("a.txt"), "two\n").unwrap();
+        commit(&dir, &["a.txt", "other.txt"].map(str::to_owned), "fix: two").unwrap();
+        assert_eq!(git(&dir, &["show", "--name-only", "--format=", "HEAD"]), "a.txt");
+    }
+
+    #[test]
     fn commits_an_unstaged_deletion() {
         let (dir, _) = with_origin("delete");
         std::fs::remove_file(Path::new(&dir).join("gone.txt")).unwrap();
@@ -358,7 +369,7 @@ mod tests {
     #[test]
     fn commits_awkward_names_on_a_first_commit() {
         let dir = scratch("unborn");
-        let mut names = vec!["-n", " lead", "it's a.txt", "h\u{e9}llo \u{1f600}.txt"];
+        let mut names = vec!["-n", " lead", "it's a.txt", "[x].txt", "h\u{e9}llo \u{1f600}.txt"];
         if cfg!(unix) {
             // A colon or a star cannot be in a Windows file name; the rest can.
             names.extend(["qu\"ote", "back\\slash", "tab\there", ":(top)", "[x]*.txt"]);
@@ -382,7 +393,7 @@ mod tests {
         let dir = scratch("many");
         // A full path longer than 260 cannot be committed by git on Windows. At this length
         // 300 names still far exceed a command line, which is the point of the test.
-        let long = "n".repeat(250usize.saturating_sub(dir.len() + 4).min(240));
+        let long = "n".repeat(250usize.saturating_sub(dir.len() + 4).min(if cfg!(windows) { 180 } else { 240 }));
         let names: Vec<String> = (0..if cfg!(windows) { 300 } else { 8_600 }).map(|n| format!("{long}{n}")).collect();
         for name in &names {
             write(&dir, name, "");
@@ -681,5 +692,96 @@ mod tests {
     fn works_on_crlf_files() {
         undo_one_piece("crlf", "\r\n", false);
         undo_one_piece("crlf-stripped", "\r\n", true);
+    }
+
+    #[test]
+    fn refuses_a_piece_when_the_file_moved_on() {
+        let dir = scratch("moved");
+        let file = Path::new(&dir).join("a.txt");
+        std::fs::write(&file, lines("\n", &[])).unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "one"]);
+        std::fs::write(&file, lines("\n", &[2, 18])).unwrap();
+        let diff = git(&dir, &["diff"]) + "\n";
+        let parsed = patch::parse("a.txt", "modified", &diff);
+        let first = patch::hunk_patch(&parsed, &parsed.hunks[0], |_| false);
+        // Someone else edits a context line of the piece after the diff was read.
+        let moved = lines("\n", &[2, 18]).replace("4\n", "four\n");
+        std::fs::write(&file, &moved).unwrap();
+        assert!(apply(&dir, "a.txt", &first, true).is_err(), "a stale piece must refuse");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), moved, "refusing leaves the file alone");
+    }
+
+    #[test]
+    fn undoes_new_deleted_spaced_and_renamed_files() {
+        // New file: undo takes it back off disk, put-back restores it.
+        let dir = scratch("newfile");
+        let fresh = Path::new(&dir).join("new file.txt");
+        std::fs::write(&fresh, "one\ntwo\n").unwrap();
+        git(&dir, &["add", "new file.txt"]);
+        let diff = git(&dir, &["diff", "--cached"]) + "\n";
+        let parsed = patch::parse("new file.txt", "added", &diff);
+        assert_eq!(parsed.hunks.len(), 1);
+        let piece = patch::hunk_patch(&parsed, &parsed.hunks[0], |_| false);
+        apply(&dir, "new file.txt", &piece, true).unwrap();
+        assert!(!fresh.exists(), "undoing a new file removes it");
+        apply(&dir, "new file.txt", &piece, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "one\ntwo\n");
+
+        // Deleted file: undo brings it back, put-back deletes it again.
+        let dir = scratch("deleted");
+        let gone = Path::new(&dir).join("gone.txt");
+        std::fs::write(&gone, "one\ntwo\n").unwrap();
+        git(&dir, &["add", "gone.txt"]);
+        git(&dir, &["commit", "-qm", "one"]);
+        std::fs::remove_file(&gone).unwrap();
+        let diff = git(&dir, &["diff"]) + "\n";
+        let parsed = patch::parse("gone.txt", "deleted", &diff);
+        assert_eq!(parsed.hunks.len(), 1);
+        let piece = patch::hunk_patch(&parsed, &parsed.hunks[0], |_| false);
+        apply(&dir, "gone.txt", &piece, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&gone).unwrap(), "one\ntwo\n");
+        apply(&dir, "gone.txt", &piece, false).unwrap();
+        assert!(!gone.exists(), "putting back a deletion removes the file again");
+
+        // A rename reaches the desk as a deletion plus a new file (the service asks
+        // git for no renames), so each half undoes on its own.
+        let dir = scratch("renamed");
+        let old = Path::new(&dir).join("old name.txt");
+        let new = Path::new(&dir).join("new name.txt");
+        std::fs::write(&old, "one\ntwo\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        git(&dir, &["mv", "old name.txt", "new name.txt"]);
+        let removal = patch::parse(
+            "old name.txt",
+            "deleted",
+            &(git(&dir, &["diff", "--cached", "--no-renames", "--", "old name.txt"]) + "\n"),
+        );
+        let addition = patch::parse(
+            "new name.txt",
+            "added",
+            &(git(&dir, &["diff", "--cached", "--no-renames", "--", "new name.txt"]) + "\n"),
+        );
+        assert_eq!((removal.hunks.len(), addition.hunks.len()), (1, 1));
+        apply(&dir, "old name.txt", &patch::hunk_patch(&removal, &removal.hunks[0], |_| false), true).unwrap();
+        apply(&dir, "new name.txt", &patch::hunk_patch(&addition, &addition.hunks[0], |_| false), true).unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "one\ntwo\n");
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn undoes_one_piece_in_a_path_with_spaces() {
+        let dir = scratch("spaces");
+        let file = Path::new(&dir).join("my file.txt");
+        std::fs::write(&file, lines("\n", &[])).unwrap();
+        git(&dir, &["add", "my file.txt"]);
+        git(&dir, &["commit", "-qm", "one"]);
+        std::fs::write(&file, lines("\n", &[2, 18])).unwrap();
+        let diff = git(&dir, &["diff"]) + "\n";
+        let parsed = patch::parse("my file.txt", "modified", &diff);
+        let first = patch::hunk_patch(&parsed, &parsed.hunks[0], |_| false);
+        apply(&dir, "my file.txt", &first, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), lines("\n", &[18]));
     }
 }

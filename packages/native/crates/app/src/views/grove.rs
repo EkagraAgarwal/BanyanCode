@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use banyan_client::{Change, Id, MessageBody, Millis, Outcome, Part, RunState, ToolKind, ToolPart, ToolState};
 use banyan_scene::anim::Follow;
@@ -16,7 +16,7 @@ use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
-    SharedString, Subscription, Window, canvas, div, px,
+    SharedString, Subscription, Task, Window, canvas, div, px,
 };
 
 use crate::paint::{Shapes, turn_to};
@@ -29,6 +29,10 @@ use crate::words;
 const NEIGHBOURS: usize = 6;
 const TAG_WIDTH: f32 = 176.0;
 const TAG_HEIGHT: f32 = 44.0;
+/// Animation frames are capped here: the slow sway and falling voxel leaves read
+/// fine at this rate, and a visible window never burns a core redrawing the whole
+/// tree at display rate. Camera drags still render on every mouse move.
+const FRAME_STEP: Duration = Duration::from_millis(100);
 
 pub struct Grove {
     state: Entity<AppState>,
@@ -53,6 +57,7 @@ pub struct Grove {
     saplings: Vec<Sapling>,
     /// The camera has not been placed yet, so it must not fly in from nowhere.
     fresh: bool,
+    frame_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -106,6 +111,7 @@ impl Grove {
             behind: Rc::default(),
             saplings: Vec::new(),
             fresh: true,
+            frame_task: None,
             _subscriptions: subscriptions,
         };
         grove.replant(cx);
@@ -204,6 +210,21 @@ impl Grove {
         cx.notify();
     }
 
+    /// Asks for the next animation frame, at most one every FRAME_STEP.
+    fn schedule_frame(&mut self, cx: &mut Context<Self>) {
+        if self.frame_task.is_some() {
+            return;
+        }
+        self.frame_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FRAME_STEP).await;
+            this.update(cx, |this, cx| {
+                this.frame_task = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// Advances the camera and the wind, and works out this frame's picture.
     fn step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let effects = Settings::get(cx).effects;
@@ -244,8 +265,9 @@ impl Grove {
         let (behind, known) = saplings(neighbours, &self.camera);
         (self.behind, self.saplings) = (Rc::new(behind), known);
         moving |= calming || self.wind.value > 0.0;
-        if moving && effects.motion && (working || window.is_window_active()) {
-            window.request_animation_frame();
+        // Motion nobody can see costs a core for nothing: only animate a visible window.
+        if moving && effects.motion && window.is_window_active() {
+            self.schedule_frame(cx);
         }
     }
 
@@ -333,12 +355,24 @@ impl Grove {
     fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
         let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
+        // In a narrow pane the full tags cover each other, so drop the status line and cap the width.
+        let narrow = width < 380.0;
+        let tag_w = TAG_WIDTH.min((width - 16.0).max(80.0));
+        let tag_h = if narrow { 30.0 } else { TAG_HEIGHT };
+        let mut kept: Vec<f32> = Vec::new();
         self.tags
             .iter()
             .filter(|tag| tag.alpha > 0.02)
+            .filter(|tag| {
+                if narrow && kept.iter().any(|y| (y - tag.anchor.y).abs() < 34.0) {
+                    return false;
+                }
+                kept.push(tag.anchor.y);
+                true
+            })
             .filter_map(|tag| Some((tag, self.limbs.get(tag.limb)?)))
             .map(|(tag, limb)| {
-                let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - TAG_WIDTH };
+                let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - tag_w };
                 let selected = focus.as_ref() == Some(&limb.id);
                 let dot = match limb.state {
                     Growth::Growing => p.lime,
@@ -351,10 +385,10 @@ impl Grove {
                     .id(SharedString::from(format!("limb-{}", limb.id)))
                     .occlude()
                     .absolute()
-                    .left(px(beside.clamp(8.0, (width - TAG_WIDTH - 8.0).max(8.0))))
-                    .top(px((tag.anchor.y - TAG_HEIGHT / 2.0).clamp(8.0, (height - TAG_HEIGHT - 8.0).max(8.0))))
-                    .w(px(TAG_WIDTH))
-                    .h(px(TAG_HEIGHT))
+                    .left(px(beside.clamp(8.0, (width - tag_w - 8.0).max(8.0))))
+                    .top(px((tag.anchor.y - tag_h / 2.0).clamp(8.0, (height - tag_h - 8.0).max(8.0))))
+                    .w(px(tag_w))
+                    .h(px(tag_h))
                     .px_2()
                     .justify_center()
                     .rounded(px(8.))
@@ -369,7 +403,9 @@ impl Grove {
                             div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),
                         ),
                     )
-                    .child(div().truncate().text_xs().text_color(p.muted).child(limb.status.clone()))
+                    .when(!narrow, |tag| {
+                        tag.child(div().truncate().text_xs().text_color(p.muted).child(limb.status.clone()))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let id = id.clone();
                         this.state.update(cx, |state, cx| {

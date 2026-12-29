@@ -19,7 +19,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, StyledExt, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Entity, FocusHandle, Hsla, Pixels, Subscription, Window, canvas, div, fill, point, px,
+    Bounds, Context, Entity, FocusHandle, Hsla, Pixels, Subscription, Task, Window, canvas, div, fill, point, px,
 };
 
 use crate::settings::Settings;
@@ -94,10 +94,6 @@ pub(crate) struct RailModel {
     seen: HashMap<String, Vec<String>>,
 }
 
-fn input_str<'a>(input: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|key| input.get(*key).and_then(|value| value.as_str()))
-}
-
 fn shorten(text: &str, max: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max {
@@ -109,55 +105,19 @@ fn shorten(text: &str, max: usize) -> String {
 
 /// One-line human label for a tool call, used by the hover card.
 fn tool_label(name: &str, input: Option<&serde_json::Value>) -> String {
-    let lower = name.to_ascii_lowercase();
-    let Some(input) = input else {
-        return format!("Ran {name}");
-    };
-    let path = input_str(input, &["filePath", "path", "file"]);
-    match lower.as_str() {
-        "edit" | "patch" | "apply_patch" | "multiedit" => match path {
-            Some(p) => format!("Edited {p}"),
-            None => "Edited a file".into(),
-        },
-        "write" => match path {
-            Some(p) => format!("Wrote {p}"),
-            None => "Wrote a file".into(),
-        },
-        "read" | "look" | "documents" => match path {
-            Some(p) => format!("Read {p}"),
-            None => "Read a file".into(),
-        },
-        "grep" | "search" | "smart_search" => match input_str(input, &["pattern", "query"]) {
-            Some(q) => format!("Searched for {}", shorten(q, 48)),
-            None => "Searched the code".into(),
-        },
-        "glob" => match input_str(input, &["pattern"]) {
-            Some(q) => format!("Listed {}", shorten(q, 48)),
-            None => "Listed files".into(),
-        },
-        "shell" | "bash" | "terminal" | "execute" => match input_str(input, &["command"]) {
-            Some(c) => {
-                let first = c.lines().next().unwrap_or(c);
-                format!("Ran {}", shorten(first, 56))
-            }
-            None => "Ran a command".into(),
-        },
-        "task" | "subagent" | "spawn" => {
-            let who = input_str(input, &["subagent_type", "agent"]).unwrap_or("subagent");
-            format!("Started {who}")
-        }
-        "webfetch" | "browser" => match input_str(input, &["url"]) {
-            Some(u) => format!("Fetched {}", shorten(u, 52)),
-            None => "Fetched a page".into(),
-        },
-        "websearch" | "websearch_free" => match input_str(input, &["query"]) {
-            Some(q) => format!("Searched the web for {}", shorten(q, 42)),
-            None => "Searched the web".into(),
-        },
-        "question" => "Asked a question".into(),
-        "verify" | "change_check" | "typecheck" | "test" | "lint" => "Ran checks".into(),
-        _ => format!("Ran {name}"),
+    let (verb, target) = crate::words::describe(name, input, false);
+    if target.is_empty() {
+        let what = match ToolKind::of(name) {
+            ToolKind::Read | ToolKind::Edit => "a file",
+            ToolKind::Search | ToolKind::Verify => "the code",
+            ToolKind::Shell => "a command",
+            ToolKind::Web => "a page",
+            ToolKind::Agent => "a subagent",
+            ToolKind::Other => "a tool",
+        };
+        return format!("{verb} {what}");
     }
+    format!("{verb} {}", shorten(&target, 56))
 }
 
 fn is_check(name: &str, input: Option<&serde_json::Value>) -> bool {
@@ -643,11 +603,34 @@ pub struct TimelineBar {
     last_seek_at: Instant,
     last_frame_at: Instant,
     last_jump_at: Instant,
-    last_live_at: Instant,
+    _live_tick: Task<()>,
 }
 
 impl TimelineBar {
     pub fn new(state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // While an agent runs live the rail end advances once a second.
+        // A timer does that; a per-frame callback would ask for a frame
+        // redraw sixty times a second for nothing.
+        let live_tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LIVE_TICK).await;
+                let alive = this.update(cx, |this, cx| {
+                    let running = {
+                        let st = this.state.read(cx);
+                        st.is_live() && this.model.as_ref().is_some_and(|m| m.has_running())
+                    };
+                    if running {
+                        if let Some(model) = &mut this.model {
+                            model.timeline.tick(now());
+                        }
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         let mut view = TimelineBar {
             state: state.clone(),
             _subs: Vec::new(),
@@ -669,7 +652,7 @@ impl TimelineBar {
             last_seek_at: Instant::now() - SEEK_FRAME,
             last_frame_at: Instant::now(),
             last_jump_at: Instant::now() - JUMP_FRAME,
-            last_live_at: Instant::now() - LIVE_TICK,
+            _live_tick: live_tick,
         };
         view._subs.push(cx.subscribe(&state, |this, _state, signal, cx| this.on_signal(signal, cx)));
         view.sync_model(cx, true);
@@ -841,21 +824,6 @@ impl TimelineBar {
         }
         if self.playing {
             self.advance_playback(window, cx);
-            return;
-        }
-        let live_running = {
-            let st = self.state.read(cx);
-            st.is_live() && self.model.as_ref().is_some_and(|m| m.has_running())
-        };
-        if live_running {
-            if self.last_live_at.elapsed() >= LIVE_TICK {
-                self.last_live_at = Instant::now();
-                if let Some(model) = &mut self.model {
-                    model.timeline.tick(now());
-                }
-                cx.notify();
-            }
-            self.schedule_frame(window, cx);
         }
     }
 
@@ -1478,6 +1446,7 @@ impl Render for TimelineBar {
         // Narrow windows stack the transport and drop the lane labels
         // so the rail itself keeps a usable width.
         let compact = f32::from(window.viewport_size().width) < 1150.0;
+        let stacked = f32::from(window.viewport_size().width) < 1050.0;
         let lanes_col = if compact {
             div().flex_shrink_0()
         } else {
@@ -1550,7 +1519,7 @@ impl Render for TimelineBar {
                         .ghost()
                         .small()
                         .w(px(88.0))
-                        .label(format!("{}Ã—", speed as i32))
+                        .label(format!("{}\u{00d7}", speed as i32))
                         .tooltip("Playback speed")
                         .on_click(cx.listener(|this, _, _, cx| this.cycle_speed(cx))),
                 )
@@ -1595,7 +1564,7 @@ impl Render for TimelineBar {
                     Button::new("timeline-speed")
                         .ghost()
                         .small()
-                        .label(format!("{}Ã—", speed as i32))
+                        .label(format!("{}\u{00d7}", speed as i32))
                         .tooltip("Playback speed")
                         .on_click(cx.listener(|this, _, _, cx| this.cycle_speed(cx))),
                 )
@@ -1626,6 +1595,98 @@ impl Render for TimelineBar {
                     .on_click(cx.listener(|this, _, window, cx| this.open_restore(window, cx))),
             );
         }
+        let rail_div = div()
+            .id("timeline-rail")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .track_focus(&self.focus_handle)
+            .tab_index(0)
+            .on_any_mouse_down(cx.listener(|this, event, window, cx| this.on_mouse_down(event, window, cx)))
+            .on_mouse_move(cx.listener(|this, event, window, cx| this.on_mouse_move(event, window, cx)))
+            .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
+            .on_mouse_exit(cx.listener(|this, _, _, cx| {
+                if this.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|this, event, _, cx| this.on_scroll(event, cx)))
+            .on_key_down(cx.listener(|this, event, _, cx| this.on_key_down(event, cx)))
+            .child(rail)
+            .when_some(hover_card, |rail, card| rail.child(card));
+        if stacked {
+            // At this width the side columns would squeeze the rail away,
+            // so the transport sits on one row and the rail spans the bar.
+            let top = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Button::new("timeline-prev")
+                        .ghost()
+                        .small()
+                        .label("Prev")
+                        .tooltip("Previous event")
+                        .on_click(cx.listener(|this, _, _, cx| this.step(-1, false, cx))),
+                )
+                .child(
+                    Button::new("timeline-play")
+                        .ghost()
+                        .small()
+                        .label(if self.playing { "Pause" } else { "Play" })
+                        .tooltip("Play from here")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_play(window, cx))),
+                )
+                .child(
+                    Button::new("timeline-next")
+                        .ghost()
+                        .small()
+                        .label("Next")
+                        .tooltip("Next event")
+                        .on_click(cx.listener(|this, _, _, cx| this.step(1, false, cx))),
+                )
+                .child(
+                    Button::new("timeline-speed")
+                        .ghost()
+                        .small()
+                        .label(format!("{}\u{00d7}", speed as i32))
+                        .tooltip("Playback speed")
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_speed(cx))),
+                )
+                .child(div().flex_1())
+                .when(can_restore, |row| {
+                    row.child(
+                        Button::new("timeline-restore")
+                            .ghost()
+                            .small()
+                            .label("Restore files")
+                            .tooltip("Restore files to the moment shown")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_restore(window, cx))),
+                    )
+                })
+                .child(
+                    Button::new("timeline-live")
+                        .when(live, |b| b.ghost())
+                        .when(!live, |b| b.primary())
+                        .small()
+                        .label("Live")
+                        .tooltip("Go to the latest moment")
+                        .on_click(cx.listener(|this, _, _, cx| this.go_live(cx))),
+                );
+            return div()
+                .size_full()
+                .bg(p.raised)
+                .border_t_1()
+                .border_color(p.line)
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
+                .child(top)
+                .child(div().flex().flex_col().flex_1().min_h_0().child(rail_div));
+        }
         div()
             .size_full()
             .bg(p.raised)
@@ -1634,46 +1695,14 @@ impl Render for TimelineBar {
             .px_3()
             .py_2()
             .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .gap_3()
-                    .child(left)
-                    .child(lanes_col)
-                    .child(
-                        div()
-                            .id("timeline-rail")
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .track_focus(&self.focus_handle)
-                            .tab_index(0)
-                            .on_any_mouse_down(
-                                cx.listener(|this, event, window, cx| this.on_mouse_down(event, window, cx)),
-                            )
-                            .on_mouse_move(cx.listener(|this, event, window, cx| this.on_mouse_move(event, window, cx)))
-                            .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
-                            .on_mouse_exit(cx.listener(|this, _, _, cx| {
-                                if this.hover.take().is_some() {
-                                    cx.notify();
-                                }
-                            }))
-                            .on_scroll(cx.listener(|this, event, _, cx| this.on_scroll(event, cx)))
-                            .on_key_down(cx.listener(|this, event, _, cx| this.on_key_down(event, cx)))
-                            .child(rail)
-                            .when_some(hover_card, |rail, card| rail.child(card)),
-                    )
-                    .child(right),
-            )
+            .child(div().size_full().flex().gap_3().child(left).child(lanes_col).child(rail_div).child(right))
     }
 }
 
 impl TimelineBar {
     fn schedule_frame_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let needed = self.playing
-            || self.pending_seek.is_some()
-            || (self.state.read(cx).is_live() && self.model.as_ref().is_some_and(|m| m.has_running()));
+        // Live running advances on the one-second timer in `new`, not per frame.
+        let needed = self.playing || self.pending_seek.is_some();
         if needed {
             self.schedule_frame(window, cx);
         }
@@ -1699,9 +1728,9 @@ impl TimelineBar {
             None => "still running".to_string(),
         };
         let line2 = if hover.error {
-            format!("{} Â· {} Â· {} Â· failed", hover.agent, clock(hover.start), dur)
+            format!("{} \u{00b7} {} \u{00b7} {} \u{00b7} failed", hover.agent, clock(hover.start), dur)
         } else {
-            format!("{} Â· {} Â· {}", hover.agent, clock(hover.start), dur)
+            format!("{} \u{00b7} {} \u{00b7} {}", hover.agent, clock(hover.start), dur)
         };
         Some(
             div()

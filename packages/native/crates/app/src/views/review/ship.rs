@@ -6,7 +6,7 @@ use gpui_kit::component::{Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, SharedString, Window, div, px};
 
-use super::{Review, Source, git, words};
+use super::{Review, git, words};
 use crate::theme::Palette;
 
 pub(super) struct Ship {
@@ -117,8 +117,8 @@ impl Review {
                 .title(title.clone())
                 .description(detail.clone())
                 .ok_text(ok.clone())
-                .on_ok(move |_, _, cx| {
-                    review.update(cx, |this, cx| this.execute(step.clone(), cx)).ok();
+                .on_ok(move |_, window, cx| {
+                    review.update(cx, |this, cx| this.execute(step.clone(), window, cx)).ok();
                     true
                 })
         });
@@ -128,12 +128,14 @@ impl Review {
         self.state.update(cx, |state, cx| state.notice(text, cx));
     }
 
-    fn execute(&mut self, step: Step, cx: &mut Context<Self>) {
+    fn execute(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         if state.demo.is_some() {
             return self.say("Not available in the demo: nothing was run.", cx);
         }
         let dir = state.directory.clone();
+        // A result that lands after a session switch belongs to the session that asked.
+        let asked_in = self.session.clone();
         let committing = matches!(step, Step::Commit { .. });
         self.ship.working = Some(match step {
             Step::Commit { .. } => "Committing",
@@ -142,7 +144,7 @@ impl Review {
         });
         self.ship.output = None;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let done = cx
                 .background_executor()
                 .spawn(async move {
@@ -153,13 +155,19 @@ impl Review {
                     }
                 })
                 .await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
+                if this.session != asked_in {
+                    this.ship.working = None;
+                    return;
+                }
                 this.ship.working = None;
                 this.ship.output = Some(match done {
                     Ok(said) => (true, said.into()),
                     Err(said) => (false, said.into()),
                 });
                 if committing && this.ship.output.as_ref().is_some_and(|out| out.0) {
+                    // The message is in the history now; keeping it invites a second use.
+                    this.ship.message.update(cx, |input, cx| input.set_value("", window, cx));
                     this.reload(cx);
                 }
                 cx.notify();
@@ -171,7 +179,6 @@ impl Review {
 
     pub(super) fn ship_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let chosen = self.chosen().len();
-        let branch = self.source == Source::Branch;
         let busy = self.ship.working.is_some();
         let step = |id: &'static str, label: String, ask: Ask, off: bool, cx: &mut Context<Self>| {
             Button::new(id)
@@ -180,19 +187,12 @@ impl Review {
                 .disabled(off || busy)
                 .on_click(cx.listener(move |this, _, window, cx| this.confirm(ask, window, cx)))
         };
-        let commit = step(
-            "commit",
-            match chosen {
-                0 => "Commit".to_owned(),
-                1 => "Commit 1 file".to_owned(),
-                n => format!("Commit {n} files"),
-            },
-            Ask::Commit,
-            branch,
-            cx,
-        )
-        .primary()
-        .when(branch, |button| button.tooltip("These changes are already committed"));
+        let label = match chosen {
+            0 => "Commit".to_owned(),
+            1 => "Commit 1 file".to_owned(),
+            n => format!("Commit {n} files"),
+        };
+        let commit = step("commit", label, Ask::Commit, false, cx).primary();
         v_flex()
             .flex_none()
             .border_t_1()

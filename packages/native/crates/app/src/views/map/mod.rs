@@ -41,6 +41,9 @@ const TOUCH_MS: Millis = 8_000.0;
 const MAX_HITS: usize = 8;
 /// How often to ask whether the service is done building.
 const BUILD_POLL: Duration = Duration::from_millis(700);
+/// Animation frames are capped here: camera easing and touch fades stay smooth at this rate,
+/// and a settled map asks for no frames at all.
+const FRAME_STEP: Duration = Duration::from_millis(50);
 /// The camera at rest: over a corner, high enough to read the plan.
 const YAW: f32 = 0.62;
 const PITCH: f32 = 0.78;
@@ -100,6 +103,7 @@ pub struct CodeMap {
     touches: Vec<Touch>,
     /// Wakes the map when the oldest lit file goes dark, at the moment beside it.
     fade: Option<(Millis, Task<()>)>,
+    frame_task: Option<Task<()>>,
     edited: HashSet<u32>,
     notes: HashMap<u32, Note>,
     agents: Vec<Agent>,
@@ -250,6 +254,7 @@ impl CodeMap {
             hit_ix: 0,
             touches: Vec::new(),
             fade: None,
+            frame_task: None,
             edited: HashSet::new(),
             notes: HashMap::new(),
             agents: Vec::new(),
@@ -353,6 +358,21 @@ impl CodeMap {
         cx.notify();
     }
 
+    /// Asks for the next animation frame, at most one every FRAME_STEP.
+    fn schedule_frame(&mut self, cx: &mut Context<Self>) {
+        if self.frame_task.is_some() {
+            return;
+        }
+        self.frame_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FRAME_STEP).await;
+            this.update(cx, |this, cx| {
+                this.frame_task = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// Advances the camera and the agents, and works out this frame's picture.
     fn step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let effects = Settings::get(cx).effects;
@@ -400,7 +420,7 @@ impl CodeMap {
             self.hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
         }
         if (moving || end.is_some()) && effects.motion && window.is_window_active() {
-            window.request_animation_frame();
+            self.schedule_frame(cx);
         }
     }
 

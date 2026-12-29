@@ -64,12 +64,12 @@ impl Review {
             return;
         };
         let dir = state.directory.clone();
+        // Tests run where the user is looking: the chosen file's own patch of tests.
+        let test_path = test_path(self.files.get(self.file).map(|file| file.path.as_str()));
         let answer: std::pin::Pin<Box<dyn Future<Output = Result<VerifyResult, banyan_client::ApiError>>>> = match check
         {
             Check::Types => Box::pin(api.verify_typecheck(&dir)),
-            // The service takes one path, and the tests for a change can live anywhere, so it gets
-            // the whole folder rather than the changed files.
-            Check::Tests => Box::pin(api.verify_test(&dir, ".")),
+            Check::Tests => Box::pin(api.verify_test(&dir, &test_path)),
             Check::Lint => Box::pin(api.verify_lint(&dir)),
         };
         let started = Instant::now();
@@ -216,6 +216,28 @@ impl Review {
     }
 }
 
+/// The path Tests runs on: a test file runs itself, any other file runs the tests in its
+/// folder, and nothing chosen means the whole project. A path the service cannot take
+/// (spaces, for one) falls back to the whole project rather than failing to start.
+fn test_path(selected: Option<&str>) -> String {
+    let Some(path) = selected.filter(|path| !path.is_empty()) else { return ".".to_owned() };
+    let usable = path.chars().all(|c| c.is_ascii_alphanumeric() || "._/*?-".contains(c));
+    if !usable {
+        return ".".to_owned();
+    }
+    if is_test_file(path) {
+        return path.to_owned();
+    }
+    match path.rsplit_once('/') {
+        Some((folder, _)) if !folder.is_empty() => folder.to_owned(),
+        _ => ".".to_owned(),
+    }
+}
+
+fn is_test_file(path: &str) -> bool {
+    path.contains(".test.") || path.contains("/test/") || path.starts_with("test/") || path.contains(".spec.")
+}
+
 fn finished(result: VerifyResult, took: f32) -> Run {
     let passed = result.status == "passed";
     let cached = if result.cache_hit { ", cached" } else { "" };
@@ -226,6 +248,60 @@ fn finished(result: VerifyResult, took: f32) -> Run {
         .filter(|&failed| failed > 0)
         .map_or_else(String::new, |failed| format!(", {failed} failed"));
     let note = format!("{}{counts} in {took:.1}s{cached}", result.status);
-    let failures = if passed { Vec::new() } else { words::failures(result.raw_output.as_deref().unwrap_or_default()) };
+    let mut failures =
+        if passed { Vec::new() } else { words::failures(result.raw_output.as_deref().unwrap_or_default()) };
+    if !passed && failures.is_empty() {
+        failures.push(Failure {
+            text: "This check failed, but it gave no details. Run it in the project folder to see why.".into(),
+            at: None,
+        });
+    }
     Run::Done { passed, note, failures }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tests_follow_the_chosen_file() {
+        assert_eq!(test_path(None), ".");
+        assert_eq!(test_path(Some("")), ".");
+        assert_eq!(test_path(Some("test/math.test.js")), "test/math.test.js");
+        assert_eq!(test_path(Some("src/deep/a.spec.ts")), "src/deep/a.spec.ts");
+        assert_eq!(test_path(Some("src/math.js")), "src");
+        assert_eq!(test_path(Some("math.js")), ".");
+        assert_eq!(test_path(Some("new file.txt")), ".");
+    }
+
+    #[test]
+    fn a_failure_without_details_still_says_so() {
+        let run = finished(
+            VerifyResult {
+                status: "failed".into(),
+                summary: serde_json::json!({}),
+                duration_ms: 0.0,
+                cache_hit: false,
+                raw_output: None,
+            },
+            1.5,
+        );
+        let Run::Done { passed, note, failures } = run else { panic!("a finished run") };
+        assert!(!passed);
+        assert_eq!(note, "failed in 1.5s");
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].text.contains("gave no details"), "{}", failures[0].text);
+        let ok = finished(
+            VerifyResult {
+                status: "passed".into(),
+                summary: serde_json::json!({}),
+                duration_ms: 0.0,
+                cache_hit: false,
+                raw_output: None,
+            },
+            0.5,
+        );
+        let Run::Done { passed, failures, .. } = ok else { panic!("a finished run") };
+        assert!(passed && failures.is_empty());
+    }
 }

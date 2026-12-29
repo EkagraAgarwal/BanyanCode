@@ -26,7 +26,7 @@ use gpui_kit::{
     UniformListScrollHandle, WeakEntity, Window, actions, canvas, div, px,
 };
 
-use crate::state::{AppState, Signal, Stage};
+use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::Palette;
 use patch::{FilePatch, Hunk, Kind};
 
@@ -77,6 +77,12 @@ struct Marks {
     notes: Vec<Note>,
     checks: checks::Checks,
     message: SharedString,
+}
+
+/// Shelves the marks of the session being left and takes out those of the one being opened.
+fn swap(shelved: &mut HashMap<Option<Id>, Marks>, marks: &mut Marks, previous: Option<Id>, next: Option<Id>) {
+    let other = shelved.remove(&next).unwrap_or_default();
+    shelved.insert(previous, std::mem::replace(marks, other));
 }
 
 /// Identifies the content of a file's changes.
@@ -234,12 +240,12 @@ impl Review {
         self.keep_draft(cx);
         self.marks.message = self.ship.message.read(cx).value();
         self.marks.checks.forget_running();
-        let other = self.shelved.remove(&next).unwrap_or_default();
-        let previous = std::mem::replace(&mut self.session, next);
-        self.shelved.insert(previous, std::mem::replace(&mut self.marks, other));
+        let previous = std::mem::replace(&mut self.session, next.clone());
+        swap(&mut self.shelved, &mut self.marks, previous, next);
         let message = self.marks.message.clone();
         self.ship.message.update(cx, |input, cx| input.set_value(message, window, cx));
         self.ship.output = None;
+        self.errors.clear();
         // The other session's files must not show under these marks while its own load.
         self.files = Arc::default();
         self.pieces.clear();
@@ -284,7 +290,11 @@ impl Review {
             Box::pin(async move { Ok(diffs) })
         } else {
             let Some(api) = &state.api else {
-                return self.fail("Waiting for the BanyanCode service.", cx);
+                let why = match &state.connection {
+                    Connection::Failed(why) => why.clone(),
+                    _ => "Waiting for the BanyanCode service.".into(),
+                };
+                return self.fail(why, cx);
             };
             match self.source {
                 Source::Session => {
@@ -1077,5 +1087,19 @@ mod tests {
         undone.insert(10, piece(7));
         rekey(&mut undone, &HashSet::from([7]), true);
         assert_eq!(undone.len(), 3);
+    }
+
+    #[test]
+    fn marks_come_back_with_their_session() {
+        let (first, second) = (Some(Id::from("a")), Some(Id::from("b")));
+        let mut shelved = HashMap::new();
+        let mut marks = Marks::default();
+        marks.kept.insert(7);
+        marks.notes.push(Note { path: "a.rs".into(), side: DiffSide::Modified, line: 3, text: "why".into() });
+        swap(&mut shelved, &mut marks, first.clone(), second.clone());
+        assert!(marks.kept.is_empty() && marks.notes.is_empty());
+        swap(&mut shelved, &mut marks, second, first);
+        assert!(marks.kept.contains(&7));
+        assert_eq!(marks.notes.len(), 1);
     }
 }

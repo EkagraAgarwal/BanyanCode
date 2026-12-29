@@ -354,6 +354,15 @@ mod tests {
     }
 
     #[test]
+    fn binary_changes_have_no_pieces() {
+        // The service sends no patch for a binary file, so there is nothing to undo.
+        let bare = parse("bin.dat", "modified", "");
+        assert!(bare.hunks.is_empty() && bare.additions == 0 && bare.deletions == 0);
+        let told = parse("bin.dat", "modified", "Binary files a/bin.dat and b/bin.dat differ\n");
+        assert!(told.hunks.is_empty());
+    }
+
+    #[test]
     fn identity_ignores_line_numbers() {
         let moved = TWO.replace("@@ -1,14 +1,14 @@", "@@ -5,14 +5,14 @@");
         assert_eq!(parse("a.txt", "modified", TWO).hunks[0].id, parse("a.txt", "modified", &moved).hunks[0].id);
