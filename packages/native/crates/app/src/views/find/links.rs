@@ -293,7 +293,7 @@ impl Render for Links {
             .pl_3()
             .pr_2()
             .py_2()
-            .rounded(px(8.))
+            .rounded(p.corners.large)
             .border_1()
             .border_color(p.line_strong)
             .bg(p.raised)

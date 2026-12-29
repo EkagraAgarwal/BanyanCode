@@ -633,9 +633,9 @@ fn meter(used: f32, p: Palette) -> Div {
         .w(px(METER))
         .h(px(4.))
         .flex_none()
-        .rounded_full()
+        .rounded(p.corners.small)
         .bg(p.line_strong)
-        .child(div().h_full().w(px(METER * used.clamp(0., 1.))).rounded_full().bg(tone))
+        .child(div().h_full().w(px(METER * used.clamp(0., 1.))).rounded(p.corners.small).bg(tone))
 }
 
 /// Files, added and removed lines. None when nothing changed, so the item stays away.
@@ -725,7 +725,7 @@ impl Render for Screen {
                     .id("status-preview")
                     .test_support()
                     .flex_none()
-                    .rounded(px(6.))
+                    .rounded(p.corners.normal)
                     .border_1()
                     .border_color(p.line_strong)
                     .bg(p.raised)

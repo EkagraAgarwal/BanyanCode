@@ -143,7 +143,7 @@ impl Render for Desk {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(p.corners.normal)
                     .text_sm()
                     .cursor_pointer()
                     .text_color(if active { p.text } else { p.muted })

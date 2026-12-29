@@ -89,6 +89,7 @@ fn seen(p: Palette, vision: Vision) -> Palette {
     let see = |color| see(color, vision);
     Palette {
         dark: p.dark,
+        corners: p.corners,
         bg: see(p.bg),
         raised: see(p.raised),
         lifted: see(p.lifted),
@@ -250,7 +251,7 @@ impl Gallery {
             .flex_none()
             .p(px(5.))
             .gap(px(5.))
-            .rounded(px(9.))
+            .rounded(p.corners.large)
             .border_1()
             .border_color(if selected { p.lime } else { p.line })
             .when(selected, |card| card.bg(p.lifted))
@@ -496,7 +497,7 @@ impl Render for Gallery {
                             .min_w_0()
                             .gap(px(GAP))
                             .overflow_y_scroll()
-                            .rounded(px(9.))
+                            .rounded(p.corners.large)
                             .border_1()
                             .border_color(if focused && self.selected.is_none() { p.lime } else { p.bg.opacity(0.0) })
                             .children(rows)

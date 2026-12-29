@@ -1,10 +1,12 @@
 //! Colours by role, and how they map onto the component kit's theme.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use banyan_client::{RunState, ToolKind};
 use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
-use gpui_kit::{App, Global, Hsla, Rgba, SharedString, Window, px, rgb};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, ElementId, Global, Hsla, Pixels, Rgba, Role, SharedString, TestSupportExt, Window, div, px, rgb};
 
 use crate::settings::{Appearance, CustomScheme, Settings};
 
@@ -14,6 +16,8 @@ macro_rules! palette {
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub struct Palette {
             pub dark: bool,
+            /// Corner sizes from the radius setting. Not a colour role.
+            pub corners: Corners,
             $($(#[$doc])* pub $role: Hsla,)*
         }
 
@@ -69,6 +73,74 @@ palette! {
     soil: "Soil",
     added: "Added lines",
     removed: "Removed lines",
+}
+
+/// Corner sizes, all from the one radius setting. At 0 every size is square.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corners {
+    pub small: Pixels,
+    pub normal: Pixels,
+    pub large: Pixels,
+}
+
+impl Corners {
+    pub fn from_setting(radius: f32) -> Self {
+        let base = radius.clamp(0.0, 16.0);
+        Self { small: px(base * 0.5), normal: px(base), large: px(base * 1.5) }
+    }
+}
+
+impl Default for Corners {
+    fn default() -> Self {
+        Self::from_setting(4.0)
+    }
+}
+
+type ToggleClick = Arc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+/// A square-cornered switch. The kit switch turns into a pill at radius 4 and up, so our own
+/// track takes its corners from the setting too. The callback gets the next checked value.
+pub fn toggle(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
+    p: Palette,
+    on_click: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_click: ToggleClick = Arc::new(on_click);
+    let key_click = on_click.clone();
+    let thumb =
+        div().size(px(14.)).rounded(p.corners.small).flex_none().bg(p.bg).when(checked, |thumb| thumb.ml_auto());
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_selected(checked)
+        .tab_index(0)
+        .flex_none()
+        .w(px(36.))
+        .h(px(20.))
+        .p(px(2.))
+        .flex()
+        .items_center()
+        .rounded(p.corners.normal)
+        .border_1()
+        .border_color(p.line_strong)
+        .bg(if checked { p.accent } else { p.line_strong })
+        .when(disabled, |toggle| toggle.opacity(0.45).cursor_not_allowed())
+        .when(!disabled, |toggle| toggle.cursor_pointer().focus_visible(|toggle| toggle.border_color(p.lime)))
+        .child(thumb)
+        .when(!disabled, |toggle| {
+            toggle.on_click(move |_, window, cx| on_click(!checked, window, cx)).on_key_down(
+                move |event, window, cx| {
+                    if event.keystroke.key == "enter" || event.keystroke.key == " " {
+                        key_click(!checked, window, cx);
+                    }
+                },
+            )
+        })
 }
 
 /// A built-in colour scheme: ten colours each for dark and light, the rest derived.
@@ -147,6 +219,7 @@ impl Palette {
         let [bg, text, accent, leaf, lime, sky, violet, amber, coral, bark] = seeds.map(|hex| Hsla::from(rgb(hex)));
         Self {
             dark,
+            corners: Corners::default(),
             bg,
             raised: mix(bg, text, 0.035),
             lifted: mix(bg, text, 0.075),
@@ -303,7 +376,8 @@ pub fn install(window: &mut Window, cx: &mut App) {
         Appearance::Dark => ThemeMode::Dark,
     };
     let scheme = cx.try_global::<Preview>().and_then(|preview| preview.0.clone()).unwrap_or(settings.scheme.clone());
-    let p = effective(&settings, &scheme, mode.is_dark());
+    let mut p = effective(&settings, &scheme, mode.is_dark());
+    p.corners = Corners::from_setting(settings.radius);
     if !cx.has_global::<KitFonts>() {
         let theme = Theme::global(cx);
         cx.set_global(KitFonts(theme.font_family.clone(), theme.mono_font_family.clone()));
@@ -436,5 +510,21 @@ mod tests {
         settings.dark_colors.clear();
         assert_eq!(to_hex(effective(&settings, "own:Mine", true).accent), "#112233");
         assert_eq!(effective(&settings, "own:Gone", true), SCHEMES[0].palette(true));
+    }
+
+    #[test]
+    fn corners_follow_the_setting_and_zero_is_square() {
+        let square = Corners::from_setting(0.0);
+        assert_eq!((square.small, square.normal, square.large), (px(0.0), px(0.0), px(0.0)));
+        let default = Corners::from_setting(4.0);
+        assert_eq!((default.small, default.normal, default.large), (px(2.0), px(4.0), px(6.0)));
+        for radius in [1.0, 4.0, 8.0, 16.0, 40.0] {
+            let corners = Corners::from_setting(radius);
+            let base = radius.min(16.0);
+            assert!(corners.large <= px(base * 1.5), "{radius}");
+            assert!(corners.small <= corners.normal && corners.normal <= corners.large, "{radius}");
+        }
+        assert_eq!(Corners::from_setting(-3.0), square);
+        assert_eq!(Corners::default(), default);
     }
 }

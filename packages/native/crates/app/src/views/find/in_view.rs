@@ -365,7 +365,7 @@ impl Bar {
             .id("find-overview")
             .h(px(12.))
             .w_full()
-            .rounded(px(3.))
+            .rounded(p.corners.small)
             .border_1()
             .border_color(p.line)
             .bg(p.bg)

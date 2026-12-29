@@ -91,7 +91,7 @@ impl Mini {
             .role(Role::Button)
             .aria_label(SharedString::from(format!("Find {}", label(role))))
             .cursor_pointer()
-            .rounded(px(3.))
+            .rounded(self.radius * 0.5)
             .when(self.found == Some(role), |part| {
                 // Lies over the part, so marking it moves nothing.
                 let edge = px(-2.);
@@ -102,7 +102,7 @@ impl Mini {
                         .bottom(edge)
                         .left(edge)
                         .right(edge)
-                        .rounded(px(4.))
+                        .rounded(self.radius * 0.5)
                         .border_1()
                         .border_color(mark),
                 )
@@ -146,7 +146,7 @@ impl Mini {
         if !chosen {
             return row.into_any_element();
         }
-        self.part("lifted", row.bg(c.lifted)).rounded(px(6.)).into_any_element()
+        self.part("lifted", row.bg(c.lifted)).rounded(self.radius).into_any_element()
     }
 
     fn diff(&mut self) -> Div {
@@ -172,7 +172,7 @@ impl Mini {
         ];
         v_flex()
             .flex_none()
-            .rounded(px(6.))
+            .rounded(self.radius)
             .border_1()
             .border_color(c.line_strong)
             .bg(c.raised)
@@ -283,7 +283,7 @@ impl Mini {
             .border_l_1()
             .border_color(c.line)
             .overflow_hidden()
-            .child(self.part("lifted", bubble).rounded(px(7.)))
+            .child(self.part("lifted", bubble).rounded(self.radius))
             .child(self.words("text", "The wait never grows, so a busy server refuses every try."))
             .child(h_flex().child(self.words("muted", "Thought for 6 seconds")))
             .child(self.tool("sky", "Read", "upload.rs"))
@@ -293,23 +293,20 @@ impl Mini {
                 v_flex()
                     .p_2()
                     .gap_1p5()
-                    .rounded(px(7.))
+                    .rounded(self.radius)
                     .border_1()
                     .border_color(c.line_strong)
                     .child(h_flex().child(self.words("amber", "Needs your answer")))
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .child(self.part("accent", button).rounded(px(6.)))
-                            .child(div().px_2p5().py_1().rounded(px(6.)).bg(c.lifted).text_color(c.text).child("Deny")),
-                    ),
+                    .child(h_flex().gap_1p5().child(self.part("accent", button).rounded(self.radius)).child(
+                        div().px_2p5().py_1().rounded(self.radius).bg(c.lifted).text_color(c.text).child("Deny"),
+                    )),
             )
             .child(div().flex_1())
             .child(
                 h_flex()
                     .px_2()
                     .py_1p5()
-                    .rounded(px(7.))
+                    .rounded(self.radius)
                     .border_1()
                     .border_color(c.line_strong)
                     .child(self.words("faint", "Ask for a change")),

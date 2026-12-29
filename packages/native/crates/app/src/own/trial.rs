@@ -8,7 +8,7 @@ use gpui_kit::{App, Div, Global, Hsla, Window, div, px};
 use crate::own::tint::readable;
 use crate::paint::mix;
 use crate::settings::{Appearance, CustomScheme, Settings};
-use crate::theme::{self, Palette, ROLES};
+use crate::theme::{self, Corners, Palette, ROLES};
 
 /// A scheme shown in the whole window, in one mode, until it is put back. It is never saved.
 #[derive(Clone, Default, PartialEq)]
@@ -49,6 +49,7 @@ pub fn derive(colors: [Hsla; 10], dark: bool, strong: bool, tint: (f32, f32)) ->
     let (small, mark) = (pick(4.5, 7.0), pick(3.0, 4.5));
     Palette {
         dark,
+        corners: Corners::default(),
         bg,
         raised: mix(bg, text, pick(0.035, 0.06)),
         lifted,
@@ -124,7 +125,7 @@ pub fn sample(p: Palette, height: f32, cx: &App) -> Div {
             .gap(px(5.))
             .px(px(5.))
             .py(px(2.))
-            .rounded(px(4.))
+            .rounded(p.corners.small)
             .when(chosen, |row| row.bg(p.lifted))
             .text_color(if chosen { p.text } else { p.muted })
             .child(dot(color))
@@ -148,7 +149,7 @@ pub fn sample(p: Palette, height: f32, cx: &App) -> Div {
         .items_stretch()
         .h(px(height))
         .overflow_hidden()
-        .rounded(px(6.))
+        .rounded(p.corners.normal)
         .border_1()
         .border_color(p.line_strong)
         .bg(p.bg)
@@ -182,7 +183,7 @@ pub fn sample(p: Palette, height: f32, cx: &App) -> Div {
                 .child(step("Looked up", "cookie rules", p.violet))
                 .child(
                     v_flex()
-                        .rounded(px(3.))
+                        .rounded(p.corners.small)
                         .overflow_hidden()
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_size(px(9.))
@@ -195,7 +196,7 @@ pub fn sample(p: Palette, height: f32, cx: &App) -> Div {
                     h_flex()
                         .justify_between()
                         .child(div().text_color(p.faint).child("12s"))
-                        .child(div().px(px(7.)).rounded(px(4.)).bg(p.accent).text_color(p.bg).child("Send")),
+                        .child(div().px(px(7.)).rounded(p.corners.small).bg(p.accent).text_color(p.bg).child("Send")),
                 ),
         )
 }

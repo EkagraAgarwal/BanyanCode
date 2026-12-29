@@ -289,10 +289,10 @@ impl StoryView {
                 .w_full()
                 .justify_center()
                 .cursor_pointer()
-                .rounded(px(4.))
+                .rounded(p.corners.small)
                 .hover(|mark| mark.bg(p.lifted))
                 .tooltip(tip(format!("{}. {title}", ix + 1)))
-                .child(div().h(px(4.)).w(px(if here { 22. } else { 12. })).rounded_full().bg(if later {
+                .child(div().h(px(4.)).w(px(if here { 22. } else { 12. })).rounded(p.corners.small).bg(if later {
                     p.line_strong
                 } else {
                     color
@@ -427,7 +427,7 @@ fn diff(file: &Change, p: Palette, cx: &App) -> Div {
     v_flex()
         .my_1()
         .py_1()
-        .rounded(px(6.))
+        .rounded(p.corners.normal)
         .border_1()
         .border_color(p.line)
         .overflow_hidden()
@@ -455,7 +455,7 @@ fn strip(story: &Story, p: Palette) -> Option<Div> {
             .flex_1()
             .min_w_0()
             .h(px(10.))
-            .rounded(px(2.))
+            .rounded(p.corners.small)
             .bg(p.lifted)
             .children(
                 strip.cuts.iter().map(|at| div().absolute().top_0().h_full().w(px(1.)).bg(p.faint).left(relative(*at))),

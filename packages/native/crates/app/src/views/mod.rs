@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod context_panel;
 pub mod find;
 pub mod fleet;
 pub mod grove;

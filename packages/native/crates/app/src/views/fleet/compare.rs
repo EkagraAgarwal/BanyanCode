@@ -61,7 +61,7 @@ pub fn compare_view(p: Palette, lanes: &[CompareLane]) -> AnyElement {
             .flex_none()
             .gap_3()
             .p_3()
-            .rounded(px(10.))
+            .rounded(p.corners.large)
             .border_1()
             .border_color(p.line)
             .bg(p.raised)

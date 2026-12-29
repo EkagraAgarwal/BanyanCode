@@ -98,7 +98,7 @@ impl Asks {
                         .overflow_y_scroll()
                         .px_2()
                         .py_1()
-                        .rounded(px(6.))
+                        .rounded(p.corners.normal)
                         .bg(p.bg)
                         .border_1()
                         .border_color(p.line)
@@ -399,7 +399,7 @@ fn state_has(forms: &[FormInfo], id: &str) -> bool {
 }
 
 fn card(p: Palette) -> gpui_kit::Div {
-    v_flex().w_full().p_3().gap_2().rounded(px(12.)).border_1().border_color(p.amber).bg(p.raised)
+    v_flex().w_full().p_3().gap_2().rounded(p.corners.large).border_1().border_color(p.amber).bg(p.raised)
 }
 
 fn label(field: &FormField) -> String {

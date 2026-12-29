@@ -336,7 +336,7 @@ impl Money {
             let all = amount(basis, purpose.cost(), purpose.tokens());
             let sent = amount(basis, purpose.sent, purpose.sent_tokens);
             let wrote = amount(basis, purpose.wrote, purpose.wrote_tokens);
-            let bar = div().h(px(6.)).w_full().rounded_full().bg(p.lifted).overflow_hidden().child(
+            let bar = div().h(px(6.)).w_full().rounded(p.corners.small).bg(p.lifted).overflow_hidden().child(
                 h_flex()
                     .h_full()
                     .child(div().h_full().bg(tone).w(relative(share(sent, most))))

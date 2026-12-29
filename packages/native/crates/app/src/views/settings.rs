@@ -8,7 +8,6 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, IndexPath, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -398,7 +397,7 @@ impl SettingsView {
                         .h(px(34.))
                         .child(
                             div()
-                                .rounded_full()
+                                .rounded(p.corners.normal)
                                 .border_1()
                                 .border_color(p.line_strong)
                                 .child(ColorPicker::new(&role.picker).small()),
@@ -483,9 +482,13 @@ impl SettingsView {
             Backdrop::MicaAlt => "A stronger Mica tint. Needs Windows 11.",
         };
         let area = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Settings, bool)| {
-            Switch::new(id).label(label).checked(on).disabled(off).on_click(move |&on, _, cx| {
-                Settings::change(cx, |s| set(s, on));
-            })
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(theme::toggle(id, label, on, off, p, move |on, _, cx| {
+                    Settings::change(cx, |s| set(s, on));
+                }))
+                .child(div().when(off, |line| line.opacity(0.45)).child(label))
         };
         page()
             .child(heading("Backdrop", p))
@@ -770,7 +773,7 @@ fn toggle(
     h_flex()
         .gap_3()
         .py_1()
-        .child(Switch::new(id).checked(on).accessibility_label(label).on_click(move |&on, _, cx| {
+        .child(theme::toggle(id, label, on, false, p, move |on, _, cx| {
             Settings::change(cx, |s| set(s, on));
         }))
         .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(label)).child(hint(line, p)))
@@ -778,7 +781,7 @@ fn toggle(
 
 /// A scheme drawn in its own colours: a tiny window with text and a few marks.
 fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: Palette) -> gpui_kit::Stateful<Div> {
-    let bar = |color: Hsla, width: f32| div().h(px(4.)).w(px(width)).rounded_full().bg(color);
+    let bar = |color: Hsla, width: f32| div().h(px(4.)).w(px(width)).rounded(p.corners.small).bg(color);
     v_flex()
         .id(id)
         .role(gpui_kit::Role::Button)
@@ -786,7 +789,7 @@ fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: 
         .w(px(118.))
         .p_1()
         .gap_1()
-        .rounded(px(9.))
+        .rounded(p.corners.large)
         .border_1()
         .border_color(if active { p.lime } else { p.line })
         .cursor_pointer()
@@ -797,7 +800,7 @@ fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: 
                 .h(px(58.))
                 .p_2()
                 .gap(px(5.))
-                .rounded(px(6.))
+                .rounded(p.corners.normal)
                 .bg(colors.bg)
                 .border_1()
                 .border_color(colors.line_strong)

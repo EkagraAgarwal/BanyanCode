@@ -1,7 +1,6 @@
 //! The settings page that lists every optional feature with its switch.
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, SharedString, div};
@@ -9,14 +8,14 @@ use gpui_kit::{App, Div, Entity, SharedString, div};
 use crate::own::{self, FEATURES};
 use crate::settings::Settings;
 use crate::state::AppState;
-use crate::theme::Palette;
+use crate::theme::{Palette, toggle};
 use crate::views::{find, insight};
 
 fn heading(text: &'static str, p: Palette) -> Div {
     div().pt_4().pb_1().text_sm().text_color(p.text).child(text)
 }
 
-fn row(p: Palette, switch: Switch, text: String) -> Div {
+fn row(p: Palette, switch: impl IntoElement, text: String) -> Div {
     h_flex()
         .gap_3()
         .py_2()
@@ -35,18 +34,15 @@ pub fn page(state: &Entity<AppState>, p: Palette, cx: &App) -> Div {
         let on = settings.insight.contains(id);
         row(
             p,
-            Switch::new(SharedString::from(format!("insight-{id}")))
-                .checked(on)
-                .accessibility_label(lens.name)
-                .on_click(move |&on, _, cx| {
-                    Settings::change(cx, |s| {
-                        if on {
-                            s.insight.insert(id.to_owned());
-                        } else {
-                            s.insight.remove(id);
-                        }
-                    })
-                }),
+            toggle(SharedString::from(format!("insight-{id}")), lens.name, on, false, p, move |on, _, cx| {
+                Settings::change(cx, |s| {
+                    if on {
+                        s.insight.insert(id.to_owned());
+                    } else {
+                        s.insight.remove(id);
+                    }
+                })
+            }),
             format!("{}. {}", lens.name, lens.about),
         )
     });
@@ -54,10 +50,13 @@ pub fn page(state: &Entity<AppState>, p: Palette, cx: &App) -> Div {
         let id = feature.id;
         row(
             p,
-            Switch::new(SharedString::from(format!("finding-{id}")))
-                .checked(find::is_on(id, cx))
-                .accessibility_label(feature.label)
-                .on_click(move |&on, _, cx| {
+            toggle(
+                SharedString::from(format!("finding-{id}")),
+                feature.label,
+                find::is_on(id, cx),
+                false,
+                p,
+                move |on, _, cx| {
                     Settings::change(cx, |s| {
                         if on {
                             s.finding.insert(id.to_owned());
@@ -65,7 +64,8 @@ pub fn page(state: &Entity<AppState>, p: Palette, cx: &App) -> Div {
                             s.finding.remove(id);
                         }
                     })
-                }),
+                },
+            ),
             format!("{}. {}", feature.label, feature.line),
         )
     });
@@ -74,10 +74,9 @@ pub fn page(state: &Entity<AppState>, p: Palette, cx: &App) -> Div {
         let key = feature.key;
         let mut one = row(
             p,
-            Switch::new(SharedString::from(format!("own-{key}")))
-                .checked(on)
-                .accessibility_label(feature.name)
-                .on_click(move |&on, _, cx| Settings::change(cx, |s| own::switch(s, key, on))),
+            toggle(SharedString::from(format!("own-{key}")), feature.name, on, false, p, move |on, _, cx| {
+                Settings::change(cx, |s| own::switch(s, key, on))
+            }),
             format!("{}. {}", feature.name, feature.line),
         );
         if on && let Some(open) = feature.open {

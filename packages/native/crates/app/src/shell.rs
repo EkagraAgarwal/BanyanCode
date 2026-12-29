@@ -7,8 +7,8 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement, Subscription,
-    SystemNotification, TestSupportExt, Window, actions, div, px,
+    App, Context, Div, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement,
+    Subscription, SystemNotification, TestSupportExt, Window, actions, div, px,
 };
 
 use crate::alerts::Alerts;
@@ -16,7 +16,9 @@ use crate::own;
 use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, find, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{
+    chat, context_panel, find, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline,
+};
 
 actions!(
     banyan,
@@ -78,6 +80,7 @@ pub struct Shell {
     terminal: Entity<terminal::Terminal>,
     insight: Entity<insight::Desk>,
     chat: Entity<chat::Chat>,
+    context: Entity<context_panel::ContextPanel>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
     find: find::Layers,
@@ -133,6 +136,7 @@ impl Shell {
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             insight: cx.new(|cx| insight::Desk::new(state.clone(), window, cx)),
             chat,
+            context: cx.new(|cx| context_panel::ContextPanel::new(state.clone(), cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
             alerts: Alerts::default(),
@@ -187,13 +191,12 @@ impl Shell {
             Connection::Lost(_) => ("Reconnecting".to_owned(), p.amber),
             Connection::Failed(_) => ("Not connected".to_owned(), p.coral),
         };
-        let context = state.shown().and_then(|id| state.store.context_used(id));
         TitleBar::new().h(px(44.)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
             h_flex()
                 .w_full()
                 .pr_2()
                 .gap_3()
-                .child(
+                .child(clickable(
                     Button::new("toggle-sessions")
                         .ghost()
                         .small()
@@ -201,31 +204,29 @@ impl Shell {
                         .selected(settings.show_sessions)
                         .tooltip("Sessions")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
-                )
+                ))
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
-                .when_some(context, |bar, used| {
-                    bar.child(div().text_sm().text_color(p.muted).child(format!("{:.0}% of context", used * 100.0)))
-                })
-                .child(
+                .child(clickable(self.context.clone()))
+                .child(clickable(
                     Button::new("open-palette")
                         .ghost()
                         .small()
                         .icon(IconName::Search)
                         .tooltip("Search commands, sessions and files")
                         .on_click(cx.listener(|this, _, window, cx| palette::open(this.state.clone(), window, cx))),
-                )
-                .child(
+                ))
+                .child(clickable(
                     Button::new("open-settings")
                         .ghost()
                         .small()
                         .icon(IconName::Settings)
                         .tooltip("Settings")
                         .on_click(cx.listener(|this, _, window, cx| settings::open(this.state.clone(), window, cx))),
-                )
-                .child(
+                ))
+                .child(clickable(
                     Button::new("toggle-chat")
                         .ghost()
                         .small()
@@ -233,7 +234,7 @@ impl Shell {
                         .selected(settings.show_chat)
                         .tooltip("Chat")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat)),
-                ),
+                )),
         )
     }
 
@@ -304,7 +305,7 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
-                .rounded(px(7.))
+                .rounded(p.corners.large)
                 .text_sm()
                 .cursor_pointer()
                 .text_color(if active { p.text } else { p.muted })
@@ -347,7 +348,7 @@ impl Shell {
                 .flex_wrap()
                 .p(px(3.))
                 .gap(px(2.))
-                .rounded(px(10.))
+                .rounded(p.corners.large)
                 .bg(Palette::sheer(p.lifted, cx))
                 .border_1()
                 .border_color(p.line_strong)
@@ -457,4 +458,10 @@ impl Render for Shell {
             .children(overlays);
         self.find.attach(root, window, cx)
     }
+}
+
+/// Keeps a control on the title bar out of the drag area behind it. Windows takes every press there as a
+/// window move, so without this a click never reaches the control.
+fn clickable(control: impl IntoElement) -> Div {
+    div().flex_none().occlude().child(control)
 }

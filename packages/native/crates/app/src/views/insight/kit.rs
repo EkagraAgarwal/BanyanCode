@@ -34,7 +34,7 @@ pub fn empty(text: impl Into<SharedString>, p: Palette) -> Div {
 }
 
 pub fn card(p: Palette, cx: &App) -> Div {
-    v_flex().p_3().gap_2().rounded(px(9.)).border_1().border_color(p.line).bg(Palette::sheer(p.raised, cx))
+    v_flex().p_3().gap_2().rounded(p.corners.large).border_1().border_color(p.line).bg(Palette::sheer(p.raised, cx))
 }
 
 /// A number with its name under it.
@@ -52,9 +52,9 @@ pub fn bar(share: f32, color: Hsla, p: Palette) -> Div {
     div()
         .h(px(6.))
         .w_full()
-        .rounded_full()
+        .rounded(p.corners.small)
         .bg(p.lifted)
-        .child(div().h_full().rounded_full().bg(color).w(relative(share.clamp(0.0, 1.0))))
+        .child(div().h_full().rounded(p.corners.small).bg(color).w(relative(share.clamp(0.0, 1.0))))
 }
 
 pub fn dot(color: Hsla) -> Div {
@@ -62,7 +62,15 @@ pub fn dot(color: Hsla) -> Div {
 }
 
 pub fn chip(text: impl Into<SharedString>, tone: Hsla, p: Palette) -> Div {
-    h_flex().flex_none().px_2().h(px(20.)).rounded_full().bg(p.lifted).text_xs().text_color(tone).child(text.into())
+    h_flex()
+        .flex_none()
+        .px_2()
+        .h(px(20.))
+        .rounded(p.corners.normal)
+        .bg(p.lifted)
+        .text_xs()
+        .text_color(tone)
+        .child(text.into())
 }
 
 /// A row that can be clicked and reached with the keyboard. Add the click handler.
@@ -75,7 +83,7 @@ pub fn row(id: impl Into<gpui_kit::ElementId>, label: impl Into<SharedString>, p
         .px_2()
         .py_1()
         .gap_2()
-        .rounded(px(6.))
+        .rounded(p.corners.normal)
         .cursor_pointer()
         .hover(|row| row.bg(p.lifted))
 }

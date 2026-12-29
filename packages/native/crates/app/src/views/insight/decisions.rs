@@ -257,7 +257,7 @@ impl Forks {
                 .h(px(22.))
                 .px_2()
                 .gap_1p5()
-                .rounded_full()
+                .rounded(p.corners.normal)
                 .border_1()
                 .border_color(if on { p.line_strong } else { p.line })
                 .when(on, |chip| chip.bg(p.lifted))
@@ -308,7 +308,7 @@ impl Forks {
             .pb_2()
             .gap_0p5()
             .cursor_pointer()
-            .rounded_t(px(8.))
+            .rounded_t(p.corners.large)
             .hover(|head| head.bg(p.lifted))
             .tooltip(tip("Go to this moment"))
             .child(
@@ -399,7 +399,7 @@ impl Forks {
                 .h(px(22.))
                 .px_2()
                 .gap_1p5()
-                .rounded(px(6.))
+                .rounded(p.corners.normal)
                 .bg(p.lifted)
                 .border_1()
                 .border_color(p.lifted)
@@ -455,7 +455,7 @@ impl Forks {
             .role(Role::Button)
             .aria_label(text)
             .tab_index(0)
-            .rounded(px(4.))
+            .rounded(p.corners.small)
             .cursor_pointer()
             .hover(|line| line.bg(p.lifted))
             .tooltip(tip(format!("Go to that moment, {}", page.since(spot.at))))
@@ -474,7 +474,7 @@ impl Forks {
             .py_2()
             .gap_1()
             .cursor_pointer()
-            .rounded_t(px(8.))
+            .rounded_t(p.corners.large)
             .hover(|head| head.bg(p.lifted))
             .tooltip(tip("Go to this moment"))
             .child(
@@ -522,7 +522,7 @@ impl Forks {
                     .role(Role::Button)
                     .tab_index(0)
                     .cursor_pointer()
-                    .rounded_b(px(8.))
+                    .rounded_b(p.corners.large)
                     .hover(|foot| foot.bg(p.lifted))
                     .tooltip(tip(about))
                     .on_click(cx.listener(move |this, _, _, cx| this.go(&to, cx)))
@@ -601,7 +601,7 @@ impl Forks {
 }
 
 fn shell(page: &Page) -> Div {
-    v_flex().flex_none().rounded(px(9.)).border_1().border_color(page.p.line).bg(page.p.raised)
+    v_flex().flex_none().rounded(page.p.corners.large).border_1().border_color(page.p.line).bg(page.p.raised)
 }
 
 fn agent_color(p: Palette, slot: usize) -> Hsla {

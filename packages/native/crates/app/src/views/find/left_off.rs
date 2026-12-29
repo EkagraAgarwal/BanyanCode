@@ -238,7 +238,7 @@ pub fn bar(clock: fn(Millis) -> String, cx: &App) -> Option<AnyElement> {
             .gap_y_1()
             .flex_none()
             .flex_wrap()
-            .rounded(px(8.))
+            .rounded(p.corners.large)
             .border_1()
             .border_color(p.line_strong)
             .bg(p.raised)

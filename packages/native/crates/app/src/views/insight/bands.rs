@@ -7,7 +7,6 @@ use banyan_client::insight::window::Kind;
 use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, Div, Hsla, PathBuilder, Pixels, Point, Window, canvas, div, fill, point, px, size};
 
-use crate::paint::mix;
 use crate::theme::Palette;
 
 #[derive(Clone, Default)]
@@ -140,18 +139,19 @@ fn across(bounds: Bounds<Pixels>, height: f32) -> Bounds<Pixels> {
 }
 
 /// Tools keep the colours they have everywhere else. What the agent says itself is the active tone.
+/// Every kind takes a flat role colour that reads on both dark and light grounds, never a line or a fade.
 pub fn tint(kind: Kind, p: Palette) -> Hsla {
     match kind {
-        Kind::Prompt => p.line_strong,
+        Kind::Prompt => p.violet,
         Kind::Read => p.sky,
         Kind::Search => p.sky_light,
         Kind::Run => p.bark,
         Kind::Edit => p.leaf,
-        Kind::Web => p.violet,
+        Kind::Web => p.amber,
         Kind::Agent => p.moss,
         Kind::Other => p.faint,
         Kind::Words => p.lime,
-        Kind::Thinking => mix(p.lime, p.bg, 0.5),
+        Kind::Thinking => p.muted,
     }
 }
 
@@ -181,5 +181,20 @@ mod tests {
         assert_eq!(round_up(118_000.0), 150_000.0);
         assert!((round_up(0.62) - 0.8).abs() < 1e-9);
         assert_eq!(round_up(200_000.0), 200_000.0);
+    }
+
+    #[test]
+    fn every_kind_has_its_own_colour_on_dark_and_light() {
+        for dark in [true, false] {
+            let p = crate::theme::SCHEMES[0].palette(dark);
+            let colours: Vec<Hsla> = Kind::ALL.into_iter().map(|kind| tint(kind, p)).collect();
+            for (ix, colour) in colours.iter().enumerate() {
+                assert_ne!(*colour, p.bg, "kind {ix} dark={dark}");
+                assert_ne!(*colour, p.raised, "kind {ix} dark={dark}");
+                assert_ne!(*colour, p.line, "kind {ix} dark={dark}");
+                assert_ne!(*colour, p.line_strong, "kind {ix} dark={dark}");
+                assert!(!colours[..ix].contains(colour), "kind {ix} repeats a colour, dark={dark}");
+            }
+        }
     }
 }

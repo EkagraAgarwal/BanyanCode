@@ -285,7 +285,7 @@ impl Render for Jump {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.))
+                .rounded(p.corners.small)
                 .border_1()
                 .border_color(p.bg)
                 .bg(p.accent)
