@@ -10,9 +10,10 @@ use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, ElementId, Hsla, SharedString, Stateful, StyleRefinement, Window, div, px,
-    relative,
+    relative, size,
 };
 
+use super::picture::Preview;
 use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_lines, diff_text, group_label, ran_later};
 use super::{Chat, MEASURE};
 use crate::settings::Settings;
@@ -86,7 +87,7 @@ impl Chat {
 
     fn item(&mut self, item: &Item, key: SharedString, ix: usize, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         match item {
-            Item::User { message, text, files } => {
+            Item::User { message, text, files, pictures } => {
                 let actions = self.actions(key.clone(), message.clone(), text.clone(), true, p, cx);
                 v_flex()
                     .group(key.clone())
@@ -107,6 +108,14 @@ impl Chat {
                                 .line_height(relative(1.55))
                                 .child(text.clone()),
                         )
+                    })
+                    .when(!pictures.is_empty(), |card| {
+                        card.child(h_flex().flex_wrap().justify_end().gap_1().children(
+                            pictures.iter().enumerate().map(|(at, (name, image))| {
+                                let id = SharedString::from(format!("{key}-picture-{at}"));
+                                Preview::new(id, image.clone(), name.clone(), size(px(200.), px(132.)))
+                            }),
+                        ))
                     })
                     .when(!files.is_empty(), |card| {
                         card.child(

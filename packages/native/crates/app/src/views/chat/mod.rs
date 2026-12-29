@@ -4,6 +4,7 @@ pub mod above;
 mod asks;
 mod composer;
 mod parts;
+mod picture;
 #[allow(dead_code)]
 mod reveal;
 mod transcript;
