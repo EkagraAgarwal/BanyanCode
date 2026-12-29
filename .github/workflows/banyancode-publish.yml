@@ -586,7 +586,7 @@ jobs:
 
       - name: Build Windows setup program
         shell: bash
-        run: bun packages/native/script/build-installer.ts --version="$VERSION" --native-zip=packages/native/dist/banyancode-native-windows-x64.zip --cli-dir=packages/cli/dist/cli-windows-x64 --outdir=packages/native/dist
+        run: bun packages/native/script/build-installer.ts --version="$VERSION" --native-zip=packages/native/dist/banyancode-native-windows-x64.zip --cli-dir=packages/cli/dist/cli-windows-x64
 
       - name: Test Windows setup program with a silent install and uninstall
         shell: pwsh
