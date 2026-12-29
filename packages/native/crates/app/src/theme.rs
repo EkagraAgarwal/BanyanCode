@@ -280,6 +280,134 @@ impl Palette {
     }
 }
 
+/// Colours for the tree and its islands: seventeen roles, each in three tones
+/// (`pick`), each tone shaded for the top, 0.8 side and 0.62 side faces.
+/// Separate from the interface palette so the tree keeps its own look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneColours {
+    pub tones: [[[Hsla; 3]; 3]; 17],
+}
+
+const FACE_LIGHT: [f32; 3] = [1.0, 0.8, 0.62];
+
+fn scene_tones(bases: [[u32; 3]; 17]) -> [[[Hsla; 3]; 3]; 17] {
+    let mut tones = [[[Hsla::default(); 3]; 3]; 17];
+    for (ix, base) in bases.iter().enumerate() {
+        for (pick, hex) in base.iter().enumerate() {
+            let c = rgb(*hex);
+            for (face, light) in FACE_LIGHT.iter().enumerate() {
+                tones[ix][pick][face] = Rgba { r: c.r * light, g: c.g * light, b: c.b * light, a: c.a }.into();
+            }
+        }
+    }
+    tones
+}
+
+/// Three tones around a middle colour, for the simpler colour choices.
+fn mid_tones(mids: [u32; 17]) -> [[[Hsla; 3]; 3]; 17] {
+    let mut tones = [[[Hsla::default(); 3]; 3]; 17];
+    for (ix, mid) in mids.iter().enumerate() {
+        let c = rgb(*mid);
+        for (pick, f) in [1.3f32, 1.0, 0.75].iter().enumerate() {
+            for (face, light) in FACE_LIGHT.iter().enumerate() {
+                let k = (f * light).min(1.6);
+                tones[ix][pick][face] =
+                    Rgba { r: (c.r * k).min(1.0), g: (c.g * k).min(1.0), b: (c.b * k).min(1.0), a: c.a }.into();
+            }
+        }
+    }
+    tones
+}
+
+fn tone3(base: Hsla) -> [[Hsla; 3]; 3] {
+    let c = base.to_rgb();
+    [1.3f32, 1.0, 0.75].map(|f| {
+        FACE_LIGHT.map(|light| {
+            let k = (f * light).min(1.6);
+            Rgba { r: (c.r * k).min(1.0), g: (c.g * k).min(1.0), b: (c.b * k).min(1.0), a: c.a }.into()
+        })
+    })
+}
+
+impl SceneColours {
+    /// Deep forest: the default tree colours, dark readable on white or black.
+    pub fn deep_forest() -> Self {
+        Self {
+            tones: scene_tones([
+                [0x247d66, 0x1c6858, 0x155a4e],
+                [0x6d4733, 0x55382a, 0x412a21],
+                [0x6a7684, 0x525e6c, 0x3f4a57],
+                [0xd8c79a, 0xbfae82, 0xa08f68],
+                [0xa56c40, 0x7e5131, 0x5b3a25],
+                [0x7fdc74, 0x46bb6c, 0x2a965e],
+                [0x4a9ade, 0x3a80c6, 0x2c68a8],
+                [0xff6f7d, 0xe8566b, 0xcc4259],
+                [0x6faaff, 0x4f8ceb, 0x3a70cf],
+                [0xc28fff, 0xa56ff0, 0x8956d6],
+                [0x8d7d42, 0x75673a, 0x5f5333],
+                [0x7fd4ff, 0x46adf0, 0x2b8ad4],
+                [0xffd24d, 0xf6ab2c, 0xd98a1f],
+                [0x7ee26b, 0x4cc65c, 0x33a84d],
+                [0xff7268, 0xee504a, 0xcf3a39],
+                [0xeeeade, 0xd6d1c1, 0xb8b19f],
+                [0xc4e8fa, 0x9dd3ef, 0x7bb9dc],
+            ]),
+        }
+    }
+
+    pub fn for_choice(choice: crate::settings::TreeColours, palette: &Palette) -> Self {
+        use crate::settings::TreeColours;
+        match choice {
+            TreeColours::DeepForest => Self::deep_forest(),
+            TreeColours::DarkGrass => Self {
+                tones: mid_tones([
+                    0x356b43, 0x6b4a2f, 0x7a8288, 0xd8c79a, 0x8a5a33, 0x6fbb47, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
+                    0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
+                ]),
+            },
+            TreeColours::LightGrass => Self {
+                tones: mid_tones([
+                    0xcfe08f, 0x8a6f4d, 0x9aa0a3, 0xe6d7ae, 0x9c7748, 0x3d6630, 0x4a90c2, 0xe8566b, 0x4f8ceb, 0xa56ff0,
+                    0xa08c4f, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xe8e2d4, 0x9dd3ef,
+                ]),
+            },
+            TreeColours::Golden => Self {
+                tones: mid_tones([
+                    0x356b43, 0x6b4a2f, 0x7a8288, 0xd8c79a, 0x8a5a33, 0xd9a03c, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
+                    0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
+                ]),
+            },
+            TreeColours::Moss => Self {
+                tones: mid_tones([
+                    0x556b2f, 0x5d4630, 0x7a8288, 0xd8c79a, 0x6e4f30, 0x265638, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
+                    0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
+                ]),
+            },
+            TreeColours::Scheme => Self {
+                tones: [
+                    tone3(palette.grass),
+                    tone3(palette.soil),
+                    tone3(palette.muted),
+                    tone3(mix(palette.bg, palette.text, 0.4)),
+                    tone3(palette.wood),
+                    tone3(mix(palette.leaf, palette.bg, 0.1)),
+                    tone3(palette.sky),
+                    tone3(palette.coral),
+                    tone3(palette.sky),
+                    tone3(palette.violet),
+                    tone3(mix(palette.amber, palette.bg, 0.3)),
+                    tone3(palette.sky_light),
+                    tone3(palette.amber),
+                    tone3(palette.lime),
+                    tone3(palette.coral),
+                    tone3(mix(palette.text, palette.bg, 0.15)),
+                    tone3(palette.sky_light),
+                ],
+            },
+        }
+    }
+}
+
 /// The palette in use, worked out once per change instead of on every paint.
 struct Active(Palette);
 

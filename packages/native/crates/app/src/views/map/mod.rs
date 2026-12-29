@@ -1233,7 +1233,7 @@ impl Render for CodeMap {
                 }
             },
             move |bounds, _, window, _| {
-                let mut shapes = Shapes::new(bounds, p);
+                let mut shapes = Shapes::new(bounds);
                 city::paint(&picture, &mut shapes);
                 shapes.paint(window);
             },

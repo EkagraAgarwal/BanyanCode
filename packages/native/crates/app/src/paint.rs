@@ -7,45 +7,29 @@ use banyan_scene::math::V2;
 use banyan_scene::tree::{Facet, Role, Tone};
 use gpui_kit::{Bounds, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Rgba, Window, point, px};
 
-use crate::theme::Palette;
+use crate::theme::SceneColours;
 
-impl Palette {
-    pub fn role(&self, role: Role) -> Hsla {
-        match role {
-            Role::Wood => self.wood,
-            Role::Foliage => self.foliage,
-            Role::Read => self.sky,
-            Role::Search => self.sky_light,
-            Role::Edit => self.leaf,
-            Role::Shell => self.bark,
-            Role::Verify | Role::Sap => self.lime,
-            Role::Web => self.violet,
-            Role::Agent => self.moss,
-            Role::Attention => self.amber,
-            Role::Error => self.coral,
-            Role::Grass => self.grass,
-            Role::Soil => self.soil,
-        }
-    }
-}
-
-/// Where a role sits in a [`Shapes`] colour cache.
-fn role_ix(role: Role) -> usize {
+/// Where a role and tone sit in the scene colour table: grass, soil, stone,
+/// sand, wood, leaves, water, the three flowers, dry grass, blue, amber,
+/// green, red, the worker, foam.
+fn scene_ix(role: Role, pick: u8) -> usize {
     match role {
-        Role::Wood => 0,
-        Role::Foliage => 1,
-        Role::Read => 2,
-        Role::Search => 3,
-        Role::Edit => 4,
-        Role::Shell => 5,
-        Role::Verify => 6,
-        Role::Sap => 7,
-        Role::Web => 8,
-        Role::Agent => 9,
-        Role::Attention => 10,
-        Role::Error => 11,
-        Role::Grass => 12,
-        Role::Soil => 13,
+        Role::Grass => 0,
+        Role::Soil => 1,
+        Role::Stone => 2,
+        Role::Sand => 3,
+        Role::Wood | Role::Shell => 4,
+        Role::Foliage | Role::Edit => 5,
+        Role::Water => 6,
+        Role::Flower => 7 + (pick.min(2) as usize),
+        Role::Dry => 10,
+        Role::Signal | Role::Read => 11,
+        Role::Attention => 12,
+        Role::Sap | Role::Verify => 13,
+        Role::Error => 14,
+        Role::Worker | Role::Agent => 15,
+        Role::Search => 16,
+        Role::Web => 9,
     }
 }
 
@@ -74,46 +58,30 @@ pub fn lit(color: Hsla, light: f32) -> Hsla {
 /// Collects shapes and paints every run of one colour as a single path.
 pub struct Shapes {
     origin: Point<Pixels>,
-    /// Tones are mixed from these per facet, so the palette's colours are
-    /// converted once per frame instead of once per facet.
-    tones: [Rgba; 14],
-    fog: Rgba,
+    /// Scene colours by role, tone and face. Only the tree has them.
+    scene: Option<Box<[[[Rgba; 3]; 3]; 17]>>,
     clip: Bounds<Pixels>,
     runs: Vec<(u32, Hsla, PathBuilder)>,
 }
 
 impl Shapes {
-    pub fn new(bounds: Bounds<Pixels>, palette: Palette) -> Self {
-        const ROLES: [Role; 14] = [
-            Role::Wood,
-            Role::Foliage,
-            Role::Read,
-            Role::Search,
-            Role::Edit,
-            Role::Shell,
-            Role::Verify,
-            Role::Sap,
-            Role::Web,
-            Role::Agent,
-            Role::Attention,
-            Role::Error,
-            Role::Grass,
-            Role::Soil,
-        ];
-        let mut tones = [Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }; 14];
-        for role in ROLES {
-            tones[role_ix(role)] = palette.role(role).to_rgb();
-        }
-        Self { origin: bounds.origin, tones, fog: palette.bg.to_rgb(), clip: bounds, runs: Vec::new() }
+    pub fn new(bounds: Bounds<Pixels>) -> Self {
+        Self { origin: bounds.origin, scene: None, clip: bounds, runs: Vec::new() }
     }
 
-    fn tone(&self, tone: &Tone) -> Hsla {
-        let (color, fog) = (self.tones[role_ix(tone.role)], self.fog);
-        let part = |own: f32, fog: f32| {
-            let lit = (own * tone.light).min(1.0);
-            lit + (fog - lit) * tone.haze.clamp(0.0, 1.0)
-        };
-        Rgba { r: part(color.r, fog.r), g: part(color.g, fog.g), b: part(color.b, fog.b), a: 1.0 }.into()
+    /// For the tree, whose cubes have colours of their own.
+    pub fn tree(bounds: Bounds<Pixels>, colours: &SceneColours) -> Self {
+        let scene = colours.tones.map(|row| row.map(|faces| faces.map(|c| c.to_rgb())));
+        Self { origin: bounds.origin, scene: Some(Box::new(scene)), clip: bounds, runs: Vec::new() }
+    }
+
+    fn tone(&self, tone: &Tone) -> Option<Hsla> {
+        // Flat colour per face from the scene table; glow only pulses live calls.
+        let ix = scene_ix(tone.role, tone.pick);
+        let pick = if tone.role == Role::Flower { 0 } else { tone.pick.min(2) as usize };
+        let color = self.scene.as_ref()?[ix][pick][tone.face.min(2) as usize];
+        let part = |own: f32| (own * tone.glow).min(1.0);
+        Some(Rgba { r: part(color.r), g: part(color.g), b: part(color.b), a: color.a }.into())
     }
 
     fn at(&self, x: f32, y: f32) -> Point<Pixels> {
@@ -134,7 +102,9 @@ impl Shapes {
 
     /// A cube face. Faces arrive back to front, so their order must hold.
     pub fn facet(&mut self, facet: &Facet) {
-        self.face(facet.corners, self.tone(&facet.tone));
+        if let Some(color) = self.tone(&facet.tone) {
+            self.face(facet.corners, color);
+        }
     }
 
     /// Four corners in either direction; all faces are painted turning the same way.
