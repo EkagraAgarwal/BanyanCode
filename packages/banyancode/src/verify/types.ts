@@ -124,7 +124,7 @@ export type LintOutput = typeof LintOutput.Type
 export const CompileOutput = Schema.Struct({ ...ResultFields, command: Schema.String })
 export type CompileOutput = typeof CompileOutput.Type
 
-/** RPC-only aggregate (same shape as `LintOutput`, `command` optional). */
+/** RPC result: `command` is what the server ran, empty when nothing ran. Optional because older servers omit it. */
 export const VerifyResult = Schema.Struct({ ...ResultFields, command: Schema.optional(Schema.String) })
 export type VerifyResult = typeof VerifyResult.Type
 

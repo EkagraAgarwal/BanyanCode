@@ -390,6 +390,7 @@ describe("verify service", () => {
     const rpcContext = { error: () => { throw new Error("unexpected rpc error") } } as never
     const result = await Effect.runPromise(rpc.typecheck({}, rpcContext))
     expect(result.status).toBe("passed")
+    expect(result.command).toBe("bun run typecheck")
     expect(roots).toEqual(["/ctx/project"])
   })
 })
