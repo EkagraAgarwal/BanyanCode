@@ -736,7 +736,7 @@ fn default_folded(key: &str) -> bool {
 /// The tool that started a session, read defensively from its metadata:
 /// an `origin` of `banyan-mcp`, or a `banyan_task` entry. Anything else
 /// (missing or badly typed values) means no tool, or a tool with no name.
-fn tool_client(metadata: &indexmap::IndexMap<String, Value>) -> Option<String> {
+pub(crate) fn tool_client(metadata: &indexmap::IndexMap<String, Value>) -> Option<String> {
     let origin = metadata.get("origin").and_then(Value::as_str);
     if origin == Some("banyan-mcp") || metadata.contains_key("banyan_task") {
         let client = metadata.get("mcp_client").and_then(Value::as_str).unwrap_or_default().trim();

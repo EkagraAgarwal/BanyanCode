@@ -523,3 +523,4 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/src/services/updater.ts` | hook | an install made by the Windows setup program updates through a newer setup | — |
 | `packages/cli/test/desktop.test.ts` | hook | covers the `desktop` command and its download | — |
 | `packages/cli/test/fixture/upgrade.ts` | hook | covers updates of an install made by the Windows setup program | — |
+| `packages/server/src/location.ts` | fix | waits 30 seconds instead of 5 for a folder's plugins; real setups take 10 to 20 | — |

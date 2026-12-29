@@ -9,7 +9,7 @@ use anyhow::{Context as _, anyhow, bail};
 use serde::Deserialize;
 
 use crate::api::ApiError;
-use crate::model::ServerInfo;
+use crate::model::{ModelRef, ServerInfo};
 use crate::runtime;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -111,6 +111,22 @@ fn state_dir() -> Option<PathBuf> {
         .map(|state| state.join("banyancode"))
 }
 
+/// Models marked as favourites in the terminal app, in its order. A missing or odd file means none.
+pub async fn favourites() -> Vec<ModelRef> {
+    let Some(dir) = state_dir() else { return Vec::new() };
+    runtime::spawn(async move { favourites_in(&tokio::fs::read(dir.join("model.json")).await.unwrap_or_default()) })
+        .await
+}
+
+fn favourites_in(bytes: &[u8]) -> Vec<ModelRef> {
+    let kept: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+    let named = |entry: &serde_json::Value| {
+        let text = |key: &str| entry.get(key)?.as_str().map(str::to_owned);
+        Some(ModelRef { id: text("modelID")?, provider: text("providerID")?, variant: None })
+    };
+    kept["favorite"].as_array().map(|all| all.iter().filter_map(named).collect()).unwrap_or_default()
+}
+
 async fn read_registration(dir: &Path, file: &str) -> Option<Registration> {
     let bytes = tokio::fs::read(dir.join(file)).await.ok()?;
     serde_json::from_slice(&bytes)
@@ -192,6 +208,14 @@ fn executable(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::fake_server::FakeServer;
+
+    #[test]
+    fn favourites_survive_an_odd_file() {
+        assert_eq!(favourites_in(b""), []);
+        assert_eq!(favourites_in(b"not json"), []);
+        let kept = br#"{"favorite":[{"providerID":"go","modelID":"flash"},{"modelID":7}]}"#;
+        assert_eq!(favourites_in(kept), [ModelRef { id: "flash".into(), provider: "go".into(), variant: None }]);
+    }
 
     #[test]
     fn debug_hides_the_password() {

@@ -57,6 +57,11 @@ impl ApiError {
         Self { status: None, kind: kind.into(), message: message.into() }
     }
 
+    /// The service answers, but is not done starting: itself, or the plugins of a folder it just opened.
+    pub fn starting(&self) -> bool {
+        self.status == Some(503)
+    }
+
     pub(crate) fn network(error: &reqwest::Error) -> Self {
         if error.is_timeout() {
             return Self::new("Timeout", "The BanyanCode service took too long to answer.");
@@ -525,6 +530,14 @@ impl Api {
 
     pub fn models(&self, dir: &str) -> impl Future<Output = Result<Vec<ModelInfo>, ApiError>> + Send + 'static + use<> {
         list(self.located(&["api", "model"], dir))
+    }
+
+    /// What a new session uses when neither the user nor its agent names a model.
+    pub fn default_model(
+        &self,
+        dir: &str,
+    ) -> impl Future<Output = Result<Option<ModelInfo>, ApiError>> + Send + 'static + use<> {
+        data(self.located(&["api", "model", "default"], dir))
     }
 
     pub fn providers(
