@@ -14,6 +14,7 @@ pub mod studio;
 pub mod tint;
 #[allow(dead_code)]
 pub mod trial;
+pub mod watch;
 
 use gpui_kit::{Action, AnyElement, AnyWindowHandle, App, Entity, Global, SharedString, Window};
 use serde::Serialize;
@@ -40,6 +41,8 @@ pub struct Feature {
     pub overlay: Option<Slot>,
     /// Drawn as a bar under everything while the feature is on.
     pub footer: Option<Slot>,
+    /// Drawn in the title bar, beside the context meter, while the feature is on.
+    pub titlebar: Option<Slot>,
 }
 
 pub type Run = fn(&Entity<AppState>, &mut Window, &mut App);
@@ -55,8 +58,17 @@ pub struct Command {
 
 impl Feature {
     #[allow(dead_code)]
-    pub const EMPTY: Self =
-        Self { key: "", name: "", line: "", commands: &[], open: None, start: None, overlay: None, footer: None };
+    pub const EMPTY: Self = Self {
+        key: "",
+        name: "",
+        line: "",
+        commands: &[],
+        open: None,
+        start: None,
+        overlay: None,
+        footer: None,
+        titlebar: None,
+    };
 }
 
 pub const FEATURES: &[Feature] = &[
@@ -75,6 +87,10 @@ pub const FEATURES: &[Feature] = &[
     // Focus mode
     // Status bar
     status::FEATURE,
+    // Stuck agents
+    watch::PULSE,
+    // Usage forecast
+    watch::FUEL,
     // Top bar
     // Settings history
     // Settings search
@@ -131,6 +147,10 @@ pub fn overlays(state: &Entity<AppState>, window: &mut Window, cx: &mut App) -> 
 
 pub fn footers(state: &Entity<AppState>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     slots(|feature| feature.footer, state, window, cx)
+}
+
+pub fn titlebars(state: &Entity<AppState>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    slots(|feature| feature.titlebar, state, window, cx)
 }
 
 fn slots(

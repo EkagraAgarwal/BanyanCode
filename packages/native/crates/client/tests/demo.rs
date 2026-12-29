@@ -196,6 +196,11 @@ fn seed_contents() {
     let mut max_cost = 0.0_f64;
     let mut outcomes = Vec::new();
     for session in &other_roots {
+        // The demo's stuck agent is a live root with no outcome yet, by design.
+        if session.id.as_ref() == "ses_demo_store" {
+            assert_eq!(session.outcome, None, "{}", session.id);
+            continue;
+        }
         assert!((0.02..=3.40).contains(&session.cost), "{} cost {}", session.id, session.cost);
         min_cost = min_cost.min(session.cost);
         max_cost = max_cost.max(session.cost);
@@ -307,6 +312,9 @@ fn script_plays_to_completion() {
     let mut saw_client_error = false;
     let mut recovered = false;
     for (session, transcript) in &store.transcripts {
+        if session.as_ref() == "ses_demo_store" {
+            continue;
+        }
         for message in &transcript.messages {
             let MessageBody::Assistant(assistant) = &message.body else { continue };
             for part in &assistant.content {

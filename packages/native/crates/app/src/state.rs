@@ -430,6 +430,11 @@ impl AppState {
         self.call("steer the agent", cx, |api| api.prompt(id, prompt));
     }
 
+    /// Loads a transcript the watch features need to read, without opening it.
+    pub fn load_session(&mut self, id: &Id, cx: &mut Context<Self>) {
+        self.load(id.clone(), cx);
+    }
+
     pub fn load_older(&mut self, id: &Id, cx: &mut Context<Self>) {
         let Some(cursor) = self.store.transcript(id).and_then(|transcript| transcript.older.clone()) else { return };
         self.load_page("load older messages", id.clone(), Some(cursor), Store::prepend_messages, cx);
@@ -581,6 +586,13 @@ impl AppState {
         self.store.providers = seed.providers.clone();
         self.store.commands = seed.commands.clone();
         self.store.limits = Some(seed.limits.clone());
+        let running: Vec<String> = seed
+            .sessions
+            .iter()
+            .filter(|session| session.time.busy.is_some() && session.time.idle.is_none())
+            .map(|session| session.id.to_string())
+            .collect();
+        self.store.set_active(&running);
         self.connection = Connection::Demo;
         let active = seed.active.clone();
         self.demo = Some(Arc::new(seed));

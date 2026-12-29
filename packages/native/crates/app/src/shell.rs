@@ -170,7 +170,7 @@ impl Shell {
         self.state.update(cx, |state, cx| state.show(stage, cx));
     }
 
-    fn title_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = Settings::get(cx).clone();
         let state = self.state.read(cx);
         let session = state.active.as_ref().and_then(|id| state.store.session(id));
@@ -210,6 +210,7 @@ impl Shell {
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
                 .child(clickable(self.context.clone()))
+                .children(own::titlebars(&self.state, window, cx).into_iter().map(clickable))
                 .child(clickable(
                     Button::new("open-palette")
                         .ghost()
@@ -413,7 +414,7 @@ impl Render for Shell {
                     }
                 })
             }))
-            .child(self.title_bar(p, cx))
+            .child(self.title_bar(p, window, cx))
             .children(self.connection(p, cx))
             .child(
                 h_flex()

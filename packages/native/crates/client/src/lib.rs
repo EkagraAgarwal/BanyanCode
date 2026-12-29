@@ -11,6 +11,7 @@
 //! * [`seen`]: what happened in a session while the user was away.
 //! * [`demo`]: a scripted session that needs no server and no model.
 //! * [`stress`]: made-up sessions of any size, for timings and tests.
+//! * [`watch`]: pulse (stuck agents) and fuel (usage forecast), pure readings over the store.
 
 pub mod api;
 pub mod demo;
@@ -29,6 +30,7 @@ pub mod runtime;
 pub mod seen;
 pub mod store;
 pub mod stress;
+pub mod watch;
 
 pub use api::{Api, ApiError};
 pub use discovery::Endpoint;

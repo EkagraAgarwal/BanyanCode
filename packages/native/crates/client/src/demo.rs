@@ -43,6 +43,7 @@ const SERVER: &str = "ses_demo_server";
 const CLIENT: &str = "ses_demo_client";
 const SCOUT: &str = "ses_demo_scout";
 const REVIEWER: &str = "ses_demo_reviewer";
+const STORE: &str = "ses_demo_store";
 const HARBOR: &str = "proj_harbor";
 const HARBOR_DIR: &str = r"C:\work\harbor";
 const MINUTE: f64 = 60_000.0;
@@ -360,15 +361,81 @@ fn demo_seed(now: Millis) -> (Vec<SessionInfo>, Vec<(Id, Vec<Message>)>) {
         None,
     );
 
-    let sessions = vec![lead, server, client, scout, reviewer];
+    let store_created = now - 24.0 * MINUTE;
+    let mut store = with_meta(
+        sess(
+            STORE,
+            None,
+            HARBOR,
+            HARBOR_DIR,
+            "Server: move sessions to the new store",
+            store_created,
+            now - 9.0 * MINUTE,
+        ),
+        "coder",
+        coder_model(),
+        0.21,
+        tokens(88_000.0, 3_100.0, 12_000.0, 54_000.0, 4_200.0),
+        None,
+    );
+    store.time.busy = Some(store_created + 2_000.0);
+
+    let sessions = vec![lead, server, client, scout, reviewer, store];
     let messages = vec![
         (id(LEAD), lead_transcript(now)),
         (id(SERVER), server_transcript(now)),
         (id(CLIENT), client_transcript(now)),
         (id(SCOUT), scout_transcript(now)),
         (id(REVIEWER), Vec::new()),
+        (id(STORE), store_transcript(now)),
     ];
     (sessions, messages)
+}
+
+fn store_transcript(now: Millis) -> Vec<Message> {
+    let created = now - 24.0 * MINUTE;
+    let mut messages = vec![user_msg(
+        "msg_demo_store_1",
+        created + 2_000.0,
+        "Move the sessions to the new store and run the migration tests.",
+    )];
+    for ix in 0..3 {
+        let at = created + 30_000.0 + ix as f64 * 2.0 * MINUTE;
+        messages.push(finish_msg(
+            assistant_msg(
+                &format!("msg_demo_store_run_{ix}"),
+                at,
+                "coder",
+                coder_model(),
+                vec![Part::Tool(completed_tool(
+                    &format!("call_demo_store_{ix}"),
+                    "shell",
+                    at,
+                    at + 30_000.0,
+                    json!({ "command": "bun run test:migration" }),
+                    "pass",
+                    json!({ "exitCode": 0 }),
+                ))],
+            ),
+            at + 30_000.0,
+            "stop",
+            0.02,
+            tokens(20_000.0, 800.0, 3_000.0, 12_000.0, 900.0),
+        ));
+    }
+    messages.push(assistant_msg(
+        "msg_demo_store_5",
+        now - 9.0 * MINUTE,
+        "coder",
+        coder_model(),
+        vec![Part::Tool(running_tool(
+            "call_demo_store_dry",
+            "shell",
+            now - 9.0 * MINUTE,
+            json!({ "command": "bun run migrate --dry-run" }),
+        ))],
+    ));
+    messages
 }
 
 fn lead_transcript(now: Millis) -> Vec<Message> {
