@@ -104,15 +104,18 @@ struct Cube {
     /// 1..3 when a flower cube sits on this grass cube.
     flower: u8,
     bridge: bool,
+    /// One-cube small motion direction for an animal head or the fish: 0 none, 1 +x, 2 -x, 3 +z, 4 -z.
+    turn: u8,
 }
 
-/// A moving blue cube: where it is on screen, how big, and its painter key.
+/// A moving cube: where it is on screen, how big, and its painter key.
 #[derive(Clone, Copy)]
 struct DynCube {
     key: (i32, i32, i32),
     centre: V2,
     half: f32,
     pick: u8,
+    role: Role,
     limb: u16,
 }
 
@@ -145,6 +148,83 @@ fn as_u8(v: i32) -> u8 {
     u8::try_from(v).unwrap_or(u8::MAX)
 }
 
+fn turn_delta(turn: u8) -> (i32, i32) {
+    match turn {
+        1 => (1, 0),
+        2 => (-1, 0),
+        3 => (0, 1),
+        4 => (0, -1),
+        _ => (0, 0),
+    }
+}
+
+fn turn_code(dx: i32, dz: i32) -> u8 {
+    match (dx.signum(), dz.signum()) {
+        (1, 0) => 1,
+        (-1, 0) => 2,
+        (0, 1) => 3,
+        (0, -1) => 4,
+        _ => 0,
+    }
+}
+
+/// A one-cube animal change every eight seconds while working, staggered per creature.
+fn animal_shift(cube: &Cube, now: f32, animate: bool) -> Option<(i32, i32)> {
+    if !animate || cube.turn == 0 {
+        return None;
+    }
+    let (dx, dz) = turn_delta(cube.turn);
+    if dx == 0 && dz == 0 {
+        return None;
+    }
+    let phase = ((cube.x as i32 * 7 + cube.z as i32 * 13 + cube.limb as i32 * 3).rem_euclid(17)) as f32 * 0.37;
+    let bucket = ((now + phase) / 8.0).floor() as i64;
+    (bucket.rem_euclid(2) == 1).then_some((dx, dz))
+}
+
+fn rot_cell(dx: i32, dz: i32, quarter: u8) -> (i32, i32) {
+    match quarter & 3 {
+        1 => (-dz, dx),
+        2 => (-dx, -dz),
+        3 => (dz, -dx),
+        _ => (dx, dz),
+    }
+}
+
+/// Along, up, across and tone: dark legs and ears, white chest and tail tip.
+const FOX: [(i32, i32, i32, u8); 18] = [
+    (1, 0, 0, 2),
+    (1, 0, 1, 2),
+    (3, 0, 0, 2),
+    (3, 0, 1, 2),
+    (1, 1, 0, 0),
+    (1, 1, 1, 0),
+    (2, 1, 0, 0),
+    (2, 1, 1, 0),
+    (3, 1, 0, 0),
+    (3, 1, 1, 0),
+    (4, 1, 0, 1),
+    (4, 1, 1, 1),
+    (4, 2, 0, 0),
+    (4, 2, 1, 0),
+    (4, 3, 0, 2),
+    (4, 3, 1, 2),
+    (0, 1, 0, 0),
+    (0, 2, 0, 1),
+];
+
+/// Along, up, across and tone: a low body, a head and two tall ears.
+const RABBIT: [(i32, i32, i32, u8); 8] =
+    [(0, 0, 0, 0), (0, 0, 1, 0), (1, 0, 0, 0), (1, 0, 1, 0), (1, 1, 0, 1), (1, 1, 1, 1), (1, 2, 0, 2), (1, 2, 1, 2)];
+
+fn flower_space(x: i32, z: i32) -> bool {
+    h3(x * 5 + 3, 77, z * 5 - 9) >= 0.085
+}
+
+fn column_sample(base: (i32, i32), cx: i32, cz: i32, x: i32, z: i32) -> (i32, i32) {
+    (base.0 + cx + x, base.1 + cz + z)
+}
+
 /// Id, parent, birth, end and state of an agent.
 type LimbKey = (String, Option<usize>, f32, Option<f32>, Growth);
 
@@ -165,6 +245,18 @@ struct Stage {
     lo: Vec<i32>,
     /// Canopy puffs per agent: (limb, centre x/y/z in grid cells, rx, ry).
     blobs: Vec<(usize, f32, f32, f32, f32, f32)>,
+    animals: bool,
+    /// The few animal cubes that can shift one cell.
+    movers: Vec<Cube>,
+}
+
+/// A planned animal: its cubes and the support cubes it stands on.
+struct CritterPlan {
+    limb: usize,
+    /// x, y, z, role, pick, turn direction.
+    cells: Vec<(i32, i32, i32, Role, u8, u8)>,
+    /// x, y, z, role expected at the support cell.
+    supports: Vec<(i32, i32, i32, Role)>,
 }
 
 /// A voxel build of one tree. Sync it when the tree changes, then ask for facets per frame.
@@ -176,6 +268,7 @@ pub struct Voxels {
     facets_buf: Vec<Facet>,
     sizes: Vec<f32>,
     built: Stage,
+    animals: bool,
     order: (i8, i8, i8),
     rebuild_at: Option<f32>,
     ripple_span: f32,
@@ -193,6 +286,7 @@ impl Default for Voxels {
             facets_buf: Vec::new(),
             sizes: Vec::new(),
             built: Stage::default(),
+            animals: false,
             order: (0, 0, 0),
             rebuild_at: None,
             ripple_span: 0.0,
@@ -204,6 +298,12 @@ impl Default for Voxels {
 impl Voxels {
     /// Rebuilds the grid when the tree or shape changed. Cheap when nothing changed.
     pub fn sync(&mut self, tree: &Tree, shape: Shape) {
+        self.sync_with(tree, shape, false);
+    }
+
+    /// Syncs with optional decorative animals on the islands.
+    pub fn sync_with(&mut self, tree: &Tree, shape: Shape, animals: bool) {
+        self.animals = animals;
         if !self.matches(tree, shape) {
             self.build(tree, shape);
         }
@@ -226,6 +326,7 @@ impl Voxels {
 
     fn matches(&self, tree: &Tree, shape: Shape) -> bool {
         self.built.shape == Some(shape)
+            && self.built.animals == self.animals
             && self.built.limbs.len() == tree.limbs.len()
             && self.built.limbs.iter().zip(&tree.limbs).all(|(known, limb)| {
                 known.0 == limb.id
@@ -263,6 +364,8 @@ impl Voxels {
             tops: vec![0; tree.limbs.len()],
             lo: vec![i32::MAX; tree.limbs.len()],
             blobs: Vec::new(),
+            animals: self.animals,
+            movers: Vec::new(),
         };
         if tree.limbs.is_empty() {
             self.extent = extent_of(&[]);
@@ -281,8 +384,11 @@ impl Voxels {
         }
         self.drop_floating(&built);
         self.assign_leaf_tones(&built);
+        let animals = if self.animals { self.animal_plans(tree, &built) } else { Vec::new() };
         self.calls(tree, &built, &surfaces);
         self.flowers();
+        self.place_animals(&animals);
+        built.movers = self.all.iter().filter(|cube| cube.turn != 0).copied().collect();
         self.finish();
         self.built = built;
     }
@@ -374,9 +480,22 @@ impl Voxels {
 
     fn exposed(&self, cube: Cube) -> bool {
         let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
+        let animal = cube.role.is_animal();
         [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
             .iter()
-            .any(|[dx, dy, dz]| self.cell_free(x + dx, y + dy, z + dz))
+            .any(|[dx, dy, dz]| self.spot_exposed(x + dx, y + dy, z + dz, animal))
+    }
+
+    fn spot_exposed(&self, x: i32, y: i32, z: i32, animal: bool) -> bool {
+        if x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ {
+            return true;
+        }
+        let slot = self.index[cell(x, y, z)];
+        if slot < 0 {
+            return true;
+        }
+        // Animals never hide an island face or change whether a tree cube counts.
+        !animal && self.all[slot as usize].role.is_animal()
     }
     /// One agent: its island, its tree, its state marks, and the bridge home.
     fn agent(
@@ -597,6 +716,7 @@ impl Voxels {
             ready,
             flower,
             bridge: false,
+            turn: 0,
         });
     }
 
@@ -1167,6 +1287,7 @@ impl Voxels {
             ready,
             flower,
             bridge: true,
+            turn: 0,
         });
     }
 
@@ -1210,7 +1331,353 @@ impl Voxels {
                 ready: false,
                 flower: 0,
                 bridge: false,
+                turn: 0,
             });
+        }
+    }
+
+    fn animal_plans(&self, tree: &Tree, built: &Stage) -> Vec<CritterPlan> {
+        let mut plans = Vec::new();
+        let mut taken: Vec<(i32, i32, i32)> = Vec::new();
+        let mut reserved: Vec<(i32, i32, i32)> = Vec::new();
+        for ix in 0..tree.limbs.len() {
+            if !built.shown.get(ix).copied().unwrap_or(false) {
+                continue;
+            }
+            let limb = &tree.limbs[ix];
+            let (hx, hz) = island_home(&tree.limbs, ix);
+            let seed = ix as i32 * 7 + 1;
+            let add = |plan: Option<CritterPlan>,
+                       plans: &mut Vec<CritterPlan>,
+                       taken: &mut Vec<(i32, i32, i32)>,
+                       reserved: &mut Vec<(i32, i32, i32)>| {
+                let Some(plan) = plan else { return };
+                if let Some(plan) = self.ready_plan(plan, taken, reserved) {
+                    plans.push(plan);
+                }
+            };
+            if ix == 0 {
+                add(self.plan_walker(ix, hx, hz, seed, &taken, &reserved), &mut plans, &mut taken, &mut reserved);
+                add(self.plan_turtle(ix, hx, hz, seed, &taken, &reserved), &mut plans, &mut taken, &mut reserved);
+                add(self.plan_bird(ix, hx, hz, seed, &taken, &reserved), &mut plans, &mut taken, &mut reserved);
+                add(self.plan_fish(ix, hx, hz, seed, &taken, &reserved), &mut plans, &mut taken, &mut reserved);
+            } else if limb.state != Growth::Failed {
+                add(self.plan_walker(ix, hx, hz, seed, &taken, &reserved), &mut plans, &mut taken, &mut reserved);
+            }
+        }
+        plans
+    }
+
+    fn spot_free(&self, x: i32, y: i32, z: i32, taken: &[(i32, i32, i32)], reserved: &[(i32, i32, i32)]) -> bool {
+        if !inb(x, y, z) {
+            return false;
+        }
+        if self.cube_at(x, y, z).is_some_and(|cube| !cube.bridge) {
+            return false;
+        }
+        !taken.contains(&(x, y, z)) && !reserved.contains(&(x, y, z))
+    }
+
+    /// Fixed-place choice for a perched bird only looks at tree wood and foliage, never marks or growth.
+    fn tree_spot_free(&self, x: i32, y: i32, z: i32, taken: &[(i32, i32, i32)], reserved: &[(i32, i32, i32)]) -> bool {
+        if !inb(x, y, z) {
+            return false;
+        }
+        if self.cube_at(x, y, z).is_some_and(|cube| !cube.bridge && matches!(cube.role, Role::Wood | Role::Foliage)) {
+            return false;
+        }
+        !taken.contains(&(x, y, z)) && !reserved.contains(&(x, y, z))
+    }
+
+    fn ready_plan(
+        &self,
+        mut plan: CritterPlan,
+        taken: &mut Vec<(i32, i32, i32)>,
+        reserved: &mut Vec<(i32, i32, i32)>,
+    ) -> Option<CritterPlan> {
+        let coords: Vec<(i32, i32, i32)> = plan.cells.iter().map(|cell| (cell.0, cell.1, cell.2)).collect();
+        for cell in &mut plan.cells {
+            if cell.5 == 0 {
+                continue;
+            }
+            let (dx, dz) = turn_delta(cell.5);
+            let alt = (cell.0 + dx, cell.1, cell.2 + dz);
+            let ok = self.spot_free(alt.0, alt.1, alt.2, taken, reserved) && !coords.contains(&alt);
+            if !ok {
+                cell.5 = 0;
+            }
+            if cell.5 != 0 {
+                reserved.push(alt);
+            }
+        }
+        for cell in &plan.cells {
+            taken.push((cell.0, cell.1, cell.2));
+            // Keep a one-cell gap so neighbouring animals never merge into one blob.
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                taken.push((cell.0 + dx, cell.1, cell.2 + dz));
+            }
+        }
+        Some(plan)
+    }
+
+    /// Stands a fox on the lead island or a rabbit on a smaller one, wherever its whole footprint is clear grass.
+    fn plan_walker(
+        &self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        seed: i32,
+        taken: &[(i32, i32, i32)],
+        reserved: &[(i32, i32, i32)],
+    ) -> Option<CritterPlan> {
+        let (role, shape): (Role, &[(i32, i32, i32, u8)]) =
+            if ix == 0 { (Role::Fox, &FOX) } else { (Role::Rabbit, &RABBIT) };
+        let base = (NX / 2 + hx.round() as i32, NZ / 2 + hz.round() as i32);
+        (0..160).find_map(|attempt| {
+            let (angle, radius) = if ix == 0 {
+                (1.9 + h3(seed, attempt, 3) * 0.9, 9.5 + h3(seed, attempt, 4) * 3.0)
+            } else {
+                (hz.atan2(hx) + 4.65 + h3(seed, attempt, 3) * 0.8, 3.95 + h3(seed, attempt, 4) * 0.45)
+            };
+            let (cx, cz) = ((angle.cos() * radius).round() as i32, (angle.sin() * radius).round() as i32);
+            // Side-on to the resting camera, where a shape this small is easiest to read.
+            let turned = if h3(seed, attempt, 41) < 0.5 { 0 } else { 2 };
+            let (mut supports, mut cells) = (Vec::new(), Vec::new());
+            for (dx, level, dz, pick) in shape {
+                let (rx, rz) = rot_cell(*dx, *dz, turned);
+                let (x, y, z) = (base.0 + cx + rx, OY + level, base.1 + cz + rz);
+                let grass = self.cube_at(x, OY - 1, z).is_some_and(|cube| cube.role == Role::Grass);
+                if !grass || !flower_space(x, z) || !self.spot_free(x, y, z, taken, reserved) {
+                    return None;
+                }
+                supports.push((x, OY - 1, z, Role::Grass));
+                cells.push((x, y, z, role, *pick, 0));
+            }
+            if role == Role::Fox {
+                // The tip of the tail, which comes last, swishes.
+                let (dx, dz) = rot_cell(0, 1, turned);
+                cells.last_mut()?.5 = turn_code(dx, dz);
+            }
+            Some(CritterPlan { limb: ix, cells, supports })
+        })
+    }
+
+    fn plan_turtle(
+        &self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        seed: i32,
+        taken: &[(i32, i32, i32)],
+        reserved: &[(i32, i32, i32)],
+    ) -> Option<CritterPlan> {
+        let base = (NX / 2 + hx.round() as i32, NZ / 2 + hz.round() as i32);
+        let tangent = water::POND.0.atan2(-water::POND.1);
+        for attempt in 0..96 {
+            let ang = tangent + (h3(seed, attempt, 53) - 0.5) * 0.4;
+            let dist = 7.4 + h3(seed, attempt, 55) * 0.7;
+            let (ux, uz) = (ang.cos(), ang.sin());
+            let cx = (water::POND.0 + ux * dist).round() as i32;
+            let cz = (water::POND.1 + uz * dist).round() as i32;
+            let (hdx, hdz) = if ux.abs() >= uz.abs() { (-ux.signum() as i32, 0) } else { (0, -uz.signum() as i32) };
+            let (mut supports, mut cells) = (Vec::new(), Vec::new());
+            let mut ok = true;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let (ax, az) = column_sample(base, cx, cz, dx, dz);
+                    if self.cube_at(ax, OY - 1, az).is_none_or(|cube| cube.role != Role::Grass) || !flower_space(ax, az)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    supports.push((ax, OY - 1, az, Role::Grass));
+                    let center = dx == 0 && dz == 0;
+                    let pick = if ((dx + dz) & 1) == 0 { 0 } else { 1 };
+                    if !self.spot_free(ax, OY, az, taken, reserved) {
+                        ok = false;
+                        break;
+                    }
+                    cells.push((ax, OY, az, Role::Turtle, pick, 0));
+                    if center {
+                        if !self.spot_free(ax, OY + 1, az, taken, reserved) {
+                            ok = false;
+                            break;
+                        }
+                        cells.push((ax, OY + 1, az, Role::Turtle, 0, 0));
+                    }
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let (ax, az) = column_sample(base, cx, cz, hdx * 2, hdz * 2);
+            if self.cube_at(ax, OY - 1, az).is_none_or(|cube| cube.role != Role::Grass)
+                || !flower_space(ax, az)
+                || !self.spot_free(ax, OY, az, taken, reserved)
+            {
+                continue;
+            }
+            supports.push((ax, OY - 1, az, Role::Grass));
+            cells.push((ax, OY, az, Role::Turtle, 2, 0));
+            return Some(CritterPlan { limb: ix, cells, supports });
+        }
+        None
+    }
+
+    fn plan_bird(
+        &self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        seed: i32,
+        taken: &[(i32, i32, i32)],
+        reserved: &[(i32, i32, i32)],
+    ) -> Option<CritterPlan> {
+        const COLS: [(i32, i32, &[u8]); 3] = [(0, 0, &[2]), (1, 0, &[0, 0]), (2, 0, &[0, 0, 0])];
+        let base = (NX / 2 + hx.round() as i32, NZ / 2 + hz.round() as i32);
+        let mut best: Option<(f32, i32, i32, i32, bool)> = None;
+        for wood in &self.all {
+            if wood.role != Role::Wood || wood.bridge || wood.limb != limb_id(ix) {
+                continue;
+            }
+            let (tx, ty, tz) = (wood.x as i32, wood.y as i32, wood.z as i32);
+            let lx = tx - base.0;
+            let lz = tz - base.1;
+            let reach = if ix == 0 { 2.5 } else { 1.6 };
+            if (lx as f32).hypot(lz as f32) < reach {
+                continue;
+            }
+            for along_z in [false, true] {
+                let (sx, sz) = if along_z { (0, 1) } else { (1, 0) };
+                let mut patch = true;
+                for step in 0..3 {
+                    let (px, pz) = (tx + sx * step, tz + sz * step);
+                    if self
+                        .cube_at(px, ty, pz)
+                        .is_none_or(|cube| cube.role != Role::Wood || cube.bridge || cube.limb != wood.limb)
+                    {
+                        patch = false;
+                    }
+                }
+                if !patch {
+                    continue;
+                }
+                let mut ok = true;
+                for (dx, dz, picks) in COLS {
+                    let (col_x, col_z) = if along_z { (dz, dx) } else { (dx, dz) };
+                    for level in 0..picks.len() {
+                        if !self.tree_spot_free(tx + col_x, ty + 1 + level as i32, tz + col_z, taken, reserved) {
+                            ok = false;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let score = h3(tx * 13 + seed, ty * 7 + 3 + along_z as i32, tz * 11 - seed);
+                if best.is_none_or(|(old, ..)| score > old) {
+                    best = Some((score, tx, ty, tz, along_z));
+                }
+            }
+        }
+        let (_, tx, ty, tz, along_z) = best?;
+        let (sx, sz) = if along_z { (0, 1) } else { (1, 0) };
+        let mut supports = Vec::new();
+        let mut cells = Vec::new();
+        for (dx, dz, picks) in COLS {
+            let (col_x, col_z) = if along_z { (dz, dx) } else { (dx, dz) };
+            supports.push((tx + col_x, ty, tz + col_z, Role::Wood));
+            for (level, pick) in picks.iter().enumerate() {
+                cells.push((tx + col_x, ty + 1 + level as i32, tz + col_z, Role::Bird, *pick, 0));
+            }
+        }
+        let beak = (tx + sx * 3, ty + 3, tz + sz * 3);
+        if self.tree_spot_free(beak.0, beak.1, beak.2, taken, reserved) {
+            cells.push((beak.0, beak.1, beak.2, Role::Bird, 1, 0));
+        }
+        Some(CritterPlan { limb: ix, cells, supports })
+    }
+
+    fn plan_fish(
+        &self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        seed: i32,
+        taken: &[(i32, i32, i32)],
+        reserved: &[(i32, i32, i32)],
+    ) -> Option<CritterPlan> {
+        if ix != 0 {
+            return None;
+        }
+        let base = (NX / 2 + hx.round() as i32, NZ / 2 + hz.round() as i32);
+        for attempt in 0..64 {
+            let ang = h3(seed, attempt, 71) * TAU;
+            let rad = 0.6 + h3(seed, attempt, 73) * 2.0;
+            let lx = (water::POND.0 + ang.cos() * rad).round() as i32;
+            let lz = (water::POND.1 + ang.sin() * rad).round() as i32;
+            let (ax, az) = (base.0 + lx, base.1 + lz);
+            if self.cube_at(ax, OY - 1, az).is_none_or(|cube| cube.role != Role::Water) {
+                continue;
+            }
+            let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+            let start = (h3(seed, attempt, 79) * 4.0) as usize & 3;
+            for k in 0..4 {
+                let (dx, dz) = dirs[(start + k) & 3];
+                let (nx, nz) = (ax + dx, az + dz);
+                if self.cube_at(nx, OY - 1, nz).is_none_or(|cube| cube.role != Role::Water) {
+                    continue;
+                }
+                if !self.spot_free(ax, OY, az, taken, reserved) || !self.spot_free(nx, OY, nz, taken, reserved) {
+                    continue;
+                }
+                let supports = vec![(ax, OY - 1, az, Role::Water), (nx, OY - 1, nz, Role::Water)];
+                let cells = vec![(ax, OY, az, Role::Fish, 0, turn_code(dx, dz))];
+                return Some(CritterPlan { limb: ix, cells, supports });
+            }
+        }
+        None
+    }
+
+    fn place_animals(&mut self, plans: &[CritterPlan]) {
+        for plan in plans {
+            let supports_ok = plan.supports.iter().all(|(x, y, z, role)| {
+                self.cube_at(*x, *y, *z)
+                    .is_some_and(|cube| cube.role == *role && (*role != Role::Grass || cube.flower == 0))
+            });
+            if !supports_ok {
+                continue;
+            }
+            if plan.cells.iter().any(|cell| !self.cell_free(cell.0, cell.1, cell.2)) {
+                continue;
+            }
+            for cell in &plan.cells {
+                let mut turn = cell.5;
+                if turn != 0 {
+                    let (dx, dz) = turn_delta(turn);
+                    if !self.cell_free(cell.0 + dx, cell.1, cell.2 + dz) {
+                        turn = 0;
+                    }
+                }
+                self.set_cube(Cube {
+                    x: as_u8(cell.0),
+                    y: as_u8(cell.1),
+                    z: as_u8(cell.2),
+                    limb: limb_id(plan.limb),
+                    leaf: NO_LEAF,
+                    role: cell.3,
+                    pick: cell.4,
+                    born: -100_000.0,
+                    prio: 2,
+                    ready: true,
+                    flower: 0,
+                    bridge: false,
+                    turn,
+                });
+            }
         }
     }
 
@@ -1256,7 +1723,7 @@ pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f3
 }
 
 fn extent_of(cubes: &[Cube]) -> (f32, f32, f32) {
-    let ends = cubes.iter().fold((0.0f32, NY, 0), |(reach, low, high), cube| {
+    let ends = cubes.iter().filter(|cube| !cube.role.is_animal()).fold((0.0f32, NY, 0), |(reach, low, high), cube| {
         let (x, z) = ((cube.x as i32 - NX / 2) as f32, (cube.z as i32 - NZ / 2) as f32);
         (reach.max(x.hypot(z)), low.min(cube.y as i32), high.max(cube.y as i32))
     });
@@ -1326,7 +1793,7 @@ impl Voxels {
         flow: f32,
     ) -> VoxelFrame<'_> {
         let now = clean(now, 0.0);
-        self.sync(tree, shape);
+        self.sync_with(tree, shape, self.animals);
         if tree.limbs.is_empty() || self.cubes.is_empty() {
             self.facets_buf.clear();
             return VoxelFrame { facets: &self.facets_buf, moving: false, alive: false };
@@ -1427,7 +1894,7 @@ impl Voxels {
             let size = self.cube_size(cube, now, motion, show);
             self.sizes[ix] = size;
             if size >= 0.98 {
-                self.occ[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = 1;
+                self.occ[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = if cube.role.is_animal() { 2 } else { 1 };
             }
             if motion {
                 moving |= size > 0.02 && size < 1.0;
@@ -1447,8 +1914,15 @@ impl Voxels {
         let pulse = if motion { ((now * 2.2).floor() as i64).rem_euclid(4) } else { 0 };
         let pn = [0u8, 1, 2, 1][pulse.rem_euclid(4) as usize];
         let phase = water::flow_phase(now * flow.max(0.0), motion) as i32;
+        let animate = motion
+            && (0..tree.limbs.len()).any(|ix| {
+                self.built.shown.get(ix).copied().unwrap_or(false) && tree.limbs[ix].state == Growth::Growing
+            });
         for ix in 0..self.cubes.len() {
             let cube = self.cubes[ix];
+            if cube.turn != 0 && animal_shift(&cube, now, animate).is_some() {
+                continue;
+            }
             let key = (sy * cube.y as i32, sx * cube.x as i32, sz * cube.z as i32);
             while dyn_at < dyn_cubes.len() && dyn_cubes[dyn_at].key <= key {
                 let d = dyn_cubes[dyn_at];
@@ -1460,9 +1934,11 @@ impl Voxels {
                 continue;
             }
             let k = cell(cube.x as i32, cube.y as i32, cube.z as i32);
-            let fx = self.occ.get((k as i32 + sx) as usize).copied().unwrap_or(0) == 0;
-            let fy = self.occ.get((k as i32 + sy * NX) as usize).copied().unwrap_or(0) == 0;
-            let fz = self.occ.get((k as i32 + sz * NX * NY) as usize).copied().unwrap_or(0) == 0;
+            let animal = cube.role.is_animal();
+            let clear = |value: u8| if animal { value == 0 } else { value != 1 };
+            let fx = clear(self.occ.get((k as i32 + sx) as usize).copied().unwrap_or(0));
+            let fy = clear(self.occ.get((k as i32 + sy * NX) as usize).copied().unwrap_or(0));
+            let fz = clear(self.occ.get((k as i32 + sz * NX * NY) as usize).copied().unwrap_or(0));
             if !fx && !fy && !fz {
                 continue;
             }
@@ -1489,7 +1965,7 @@ impl Voxels {
                     tone: Tone { role: r, pick: p, face, glow: g },
                     limb: cube.limb,
                     leaf,
-                    island: !cube.bridge,
+                    island: !cube.bridge && !cube.role.is_animal(),
                 });
             };
             if fx {
@@ -1523,6 +1999,25 @@ impl Voxels {
     fn dyn_cubes(&self, tree: &Tree, now: f32, motion: bool, flow: f32, view: &View) -> Vec<DynCube> {
         let mut out: Vec<DynCube> = Vec::new();
         let phase = water::flow_phase(now * flow.max(0.0), motion);
+        let animate = motion
+            && (0..tree.limbs.len()).any(|ix| {
+                self.built.shown.get(ix).copied().unwrap_or(false) && tree.limbs[ix].state == Growth::Growing
+            });
+        if animate {
+            for cube in &self.built.movers {
+                let Some((dx, dz)) = animal_shift(cube, now, animate) else { continue };
+                let gx = cube.x as f32 + dx as f32;
+                let gz = cube.z as f32 + dz as f32;
+                out.push(DynCube {
+                    key: (view.sy * cube.y as i32, view.sx * gx as i32, view.sz * gz as i32),
+                    centre: view.origin + view.ex * gx + view.ey * cube.y as f32 + view.ez * gz,
+                    half: 0.5 + 0.035,
+                    pick: cube.pick,
+                    role: cube.role,
+                    limb: cube.limb,
+                });
+            }
+        }
         for ix in self.dyn_agents(tree) {
             if tree.limbs[ix].state != Growth::Growing {
                 continue;
@@ -1555,6 +2050,7 @@ impl Voxels {
             centre: view.origin + view.ex * gx + view.ey * gy + view.ez * gz,
             half: 0.5 * s + 0.035,
             pick,
+            role: Role::Signal,
             limb: limb_id(ix),
         }
     }
@@ -1564,7 +2060,7 @@ impl Voxels {
         let mut push = |corners: [V2; 4], face: u8| {
             self.facets_buf.push(Facet {
                 corners,
-                tone: Tone { role: Role::Signal, pick: d.pick, face, glow: 1.0 },
+                tone: Tone { role: d.role, pick: d.pick, face, glow: 1.0 },
                 limb: d.limb,
                 leaf: None,
                 island: false,
@@ -1579,7 +2075,7 @@ impl Voxels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::LimbInput;
+    use crate::tree::{LeafInput, LimbInput};
 
     #[test]
     fn the_extent_follows_the_grid() {
@@ -1638,6 +2134,174 @@ mod tests {
                 assert_eq!(seen.len(), cells.len(), "{shape:?} {ix} has loose cubes");
             }
         }
+    }
+
+    type AnimalPart = (i32, i32, i32, Role);
+
+    fn animal_components(voxels: &Voxels) -> Vec<(usize, Vec<AnimalPart>)> {
+        use std::collections::{HashMap, HashSet};
+        let cells: HashMap<(i32, i32, i32), (usize, Role)> = voxels
+            .all
+            .iter()
+            .filter(|c| c.role.is_animal())
+            .map(|c| ((c.x as i32, c.y as i32, c.z as i32), (c.limb as usize, c.role)))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for &at in cells.keys() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let mut queue = vec![at];
+            let mut part = Vec::new();
+            while let Some((x, y, z)) = queue.pop() {
+                let (_, role) = cells[&(x, y, z)];
+                part.push((x, y, z, role));
+                for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                    let next = (x + dx, y + dy, z + dz);
+                    if cells.contains_key(&next) && seen.insert(next) {
+                        queue.push(next);
+                    }
+                }
+            }
+            out.push((cells[&at].0, part));
+        }
+        out
+    }
+
+    #[test]
+    fn animals_rest_and_stay_clear_of_work() {
+        for shape in [Shape::Banyan, Shape::Layered] {
+            for subs in [0usize, 1, 4, 12] {
+                let mut states = vec![Growth::Growing];
+                let kinds = [Growth::Growing, Growth::Done, Growth::Waiting, Growth::Failed, Growth::Resting];
+                states.extend((0..subs).map(|ix| kinds[ix % kinds.len()]));
+                let tree = grove(&states);
+                let mut voxels = Voxels::default();
+                voxels.sync_with(&tree, shape, true);
+                let components = animal_components(&voxels);
+                let lead = components.iter().filter(|(limb, _)| *limb == 0).count();
+                assert_eq!(lead, 4, "{shape:?} {subs}");
+                for (limb, part) in &components {
+                    if *limb > 0 {
+                        assert_eq!(
+                            components.iter().filter(|(one, _)| one == limb).count(),
+                            1,
+                            "{shape:?} {subs} limb {limb} has more than one animal"
+                        );
+                    }
+                    if part.iter().any(|cell| cell.3 == Role::Fish) {
+                        assert_eq!(part.len(), 1, "{shape:?} {subs} fish is one cube");
+                    } else {
+                        assert!((6..=20).contains(&part.len()), "{shape:?} {subs} animal has {} cubes", part.len());
+                    }
+                }
+                for cube in voxels.all.iter().filter(|c| c.role.is_animal()) {
+                    let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
+                    // Heads and tails reach out, held by the rest of the animal.
+                    let Some(support) = voxels.cube_at(x, y - 1, z) else { continue };
+                    assert!(!support.bridge, "{shape:?} animal rests on a bridge");
+                    if support.role.is_animal() {
+                        assert_eq!(support.limb, cube.limb, "animals of two islands touch");
+                        continue;
+                    }
+                    assert!(
+                        matches!(support.role, Role::Grass | Role::Wood | Role::Water),
+                        "{shape:?} animal stands on {:?}",
+                        support.role
+                    );
+                    assert!(support.flower == 0, "animal overlaps a flower");
+                }
+                let animal_cells: std::collections::HashSet<_> =
+                    voxels.all.iter().filter(|c| c.role.is_animal()).map(|c| (c.x, c.y, c.z)).collect();
+                for cube in &voxels.all {
+                    if cube.role.is_animal() {
+                        continue;
+                    }
+                    assert!(
+                        !animal_cells.contains(&(cube.x, cube.y, cube.z)),
+                        "{shape:?} animal shares a cell with {:?}",
+                        cube.role
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn animals_keep_their_places_when_the_tree_grows() {
+        for shape in [Shape::Banyan, Shape::Layered] {
+            let states = vec![Growth::Growing; 5];
+            let before = grove(&states);
+            let mut voxels = Voxels::default();
+            voxels.sync_with(&before, shape, true);
+            let first: Vec<(u16, Role, u8, u8, u8)> =
+                voxels.all.iter().filter(|c| c.role.is_animal()).map(|c| (c.limb, c.role, c.x, c.y, c.z)).collect();
+            let calls: Vec<LeafInput> = (0..80)
+                .map(|ix| LeafInput {
+                    key: format!("call_{ix}"),
+                    limb: ix % 5,
+                    role: Role::Edit,
+                    born: -10.0 + ix as f32 * 0.01,
+                    failed: false,
+                    live: false,
+                })
+                .collect();
+            let mut grown_tree = Tree::new(-90.0);
+            let limbs: Vec<LimbInput> = (0..5)
+                .map(|ix| LimbInput {
+                    id: format!("ses_{ix}"),
+                    parent: (ix > 0).then_some(0),
+                    born: -20.0,
+                    ended: None,
+                    state: Growth::Growing,
+                })
+                .collect();
+            grown_tree.sync(&limbs, &calls);
+            let mut grown = Voxels::default();
+            grown.sync_with(&grown_tree, shape, true);
+            let second: Vec<(u16, Role, u8, u8, u8)> =
+                grown.all.iter().filter(|c| c.role.is_animal()).map(|c| (c.limb, c.role, c.x, c.y, c.z)).collect();
+            for cell in &second {
+                assert!(first.contains(cell), "{shape:?} animal moved to {cell:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn animals_only_move_while_agents_work() {
+        let mut camera = Camera::new(v3(0.0, 2.4, 0.0), 60.0);
+        camera.viewport = v2(1200.0, 800.0);
+        camera.yaw.snap(RESTING.0);
+        camera.pitch.snap(RESTING.1);
+        let signature = |tree: &Tree, voxels: &mut Voxels, now: f32, motion: bool| {
+            voxels.facets(tree, Shape::Banyan, now, &camera, motion, 1.0);
+            let mut out: Vec<(u8, u8, [u32; 4])> = voxels
+                .drawn()
+                .iter()
+                .filter(|facet| facet.tone.role.is_animal())
+                .map(|facet| {
+                    (
+                        facet.tone.role as u8,
+                        facet.tone.pick,
+                        facet.corners.map(|corner| corner.x.to_bits() ^ corner.y.to_bits().rotate_left(7)),
+                    )
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let working = grove(&[Growth::Growing, Growth::Growing]);
+        let mut voxels = Voxels::default();
+        voxels.sync_with(&working, Shape::Banyan, true);
+        let still = signature(&working, &mut voxels, 0.0, true);
+        assert_ne!(still, signature(&working, &mut voxels, 8.0, true), "animals move while working");
+        assert_eq!(still, signature(&working, &mut voxels, 8.0, false), "motion off keeps animals still");
+        let idle = grove(&[Growth::Done, Growth::Done]);
+        let mut voxels = Voxels::default();
+        voxels.sync_with(&idle, Shape::Banyan, true);
+        let still = signature(&idle, &mut voxels, 0.0, true);
+        assert_eq!(still, signature(&idle, &mut voxels, 8.0, true), "idle animals stay still");
     }
 
     #[test]

@@ -57,6 +57,16 @@ impl ApiError {
         Self { status: None, kind: kind.into(), message: message.into() }
     }
 
+    /// The service answers, but is not done starting: itself, or the plugins of a folder it just opened.
+    pub fn starting(&self) -> bool {
+        self.status == Some(503)
+    }
+
+    /// Worth asking again soon: still starting, or too busy opening folders to answer at all.
+    pub fn may_pass(&self) -> bool {
+        self.starting() || matches!(self.kind.as_str(), "Network" | "Timeout")
+    }
+
     pub(crate) fn network(error: &reqwest::Error) -> Self {
         if error.is_timeout() {
             return Self::new("Timeout", "The BanyanCode service took too long to answer.");
@@ -525,6 +535,14 @@ impl Api {
 
     pub fn models(&self, dir: &str) -> impl Future<Output = Result<Vec<ModelInfo>, ApiError>> + Send + 'static + use<> {
         list(self.located(&["api", "model"], dir))
+    }
+
+    /// What a new session uses when neither the user nor its agent names a model.
+    pub fn default_model(
+        &self,
+        dir: &str,
+    ) -> impl Future<Output = Result<Option<ModelInfo>, ApiError>> + Send + 'static + use<> {
+        data(self.located(&["api", "model", "default"], dir))
     }
 
     pub fn providers(
@@ -1036,6 +1054,8 @@ mod tests {
             })
         });
         assert_eq!(half.message, "Could not reach the BanyanCode service.");
+        assert!(half.may_pass());
+        assert!(!locked.may_pass() && !page.may_pass());
     }
 
     #[test]

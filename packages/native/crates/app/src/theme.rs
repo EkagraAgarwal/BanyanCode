@@ -8,7 +8,9 @@ use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Global, Hsla, Pixels, Rgba, Role, SharedString, TestSupportExt, Window, div, px, rgb};
 
-use crate::settings::{Appearance, CustomScheme, Settings};
+use banyan_scene::tree::Role as SceneRole;
+
+use crate::settings::{Appearance, CustomScheme, Settings, TreeSeason};
 
 /// Declares the palette once, so settings can list and edit every role by name.
 macro_rules! palette {
@@ -280,12 +282,42 @@ impl Palette {
     }
 }
 
-/// Colours for the tree and its islands: seventeen roles, each in three tones
-/// (`pick`), each tone shaded for the top, 0.8 side and 0.62 side faces.
+/// One row per scene colour role, including the animals.
+pub const SCENE_ROLES: usize = 22;
+
+/// Where a role and flower pick sit in the scene colour table.
+pub fn scene_row(role: SceneRole, pick: u8) -> usize {
+    match role {
+        SceneRole::Grass => 0,
+        SceneRole::Soil => 1,
+        SceneRole::Stone => 2,
+        SceneRole::Sand => 3,
+        SceneRole::Wood | SceneRole::Shell => 4,
+        SceneRole::Foliage | SceneRole::Edit => 5,
+        SceneRole::Water => 6,
+        SceneRole::Flower => 7 + (pick.min(2) as usize),
+        SceneRole::Dry => 10,
+        SceneRole::Signal | SceneRole::Read => 11,
+        SceneRole::Attention => 12,
+        SceneRole::Sap | SceneRole::Verify => 13,
+        SceneRole::Error => 14,
+        SceneRole::Worker | SceneRole::Agent => 15,
+        SceneRole::Search => 16,
+        SceneRole::Web => 9,
+        SceneRole::Bird => 17,
+        SceneRole::Fox => 18,
+        SceneRole::Turtle => 19,
+        SceneRole::Fish => 20,
+        SceneRole::Rabbit => 21,
+    }
+}
+
+/// Colours for the tree and its islands: every role in three tones (`pick`),
+/// each tone shaded for the top, 0.8 side and 0.62 side faces.
 /// Separate from the interface palette so the tree keeps its own look.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneColours {
-    pub tones: [[[Hsla; 3]; 3]; 17],
+    pub tones: [[[Hsla; 3]; 3]; SCENE_ROLES],
 }
 
 const FACE_LIGHT: [f32; 3] = [1.0, 0.8, 0.62];
@@ -297,6 +329,30 @@ fn scene_tones(bases: [[u32; 3]; 17]) -> [[[Hsla; 3]; 3]; 17] {
             let c = rgb(*hex);
             for (face, light) in FACE_LIGHT.iter().enumerate() {
                 tones[ix][pick][face] = Rgba { r: c.r * light, g: c.g * light, b: c.b * light, a: c.a }.into();
+            }
+        }
+    }
+    tones
+}
+
+const ANIMAL_BASES: [[u32; 3]; 5] = [
+    [0x4f9fe8, 0xf2c94c, 0x2e5f9e],
+    [0xe08a3c, 0xf2e2c4, 0x5a3a28],
+    [0xc08f45, 0x94652f, 0xa8d860],
+    [0xf08a34, 0xf6c45c, 0xc75a28],
+    [0xc9b9a6, 0xe3d8ca, 0xb39c86],
+];
+
+fn pad_animals(base: [[[Hsla; 3]; 3]; 17]) -> [[[Hsla; 3]; 3]; SCENE_ROLES] {
+    let mut tones = [[[Hsla::default(); 3]; 3]; SCENE_ROLES];
+    for (ix, row) in base.iter().enumerate() {
+        tones[ix] = *row;
+    }
+    for (animal, bases) in ANIMAL_BASES.iter().enumerate() {
+        for (pick, hex) in bases.iter().enumerate() {
+            let c = rgb(*hex);
+            for (face, light) in FACE_LIGHT.iter().enumerate() {
+                tones[17 + animal][pick][face] = Rgba { r: c.r * light, g: c.g * light, b: c.b * light, a: c.a }.into();
             }
         }
     }
@@ -333,7 +389,7 @@ impl SceneColours {
     /// Deep forest: the default tree colours, dark readable on white or black.
     pub fn deep_forest() -> Self {
         Self {
-            tones: scene_tones([
+            tones: pad_animals(scene_tones([
                 [0x247d66, 0x1c6858, 0x155a4e],
                 [0x6d4733, 0x55382a, 0x412a21],
                 [0x6a7684, 0x525e6c, 0x3f4a57],
@@ -351,7 +407,7 @@ impl SceneColours {
                 [0xff7268, 0xee504a, 0xcf3a39],
                 [0xeeeade, 0xd6d1c1, 0xb8b19f],
                 [0xc4e8fa, 0x9dd3ef, 0x7bb9dc],
-            ]),
+            ])),
         }
     }
 
@@ -360,31 +416,31 @@ impl SceneColours {
         match choice {
             TreeColours::DeepForest => Self::deep_forest(),
             TreeColours::DarkGrass => Self {
-                tones: mid_tones([
+                tones: pad_animals(mid_tones([
                     0x356b43, 0x6b4a2f, 0x7a8288, 0xd8c79a, 0x8a5a33, 0x6fbb47, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
                     0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
-                ]),
+                ])),
             },
             TreeColours::LightGrass => Self {
-                tones: mid_tones([
+                tones: pad_animals(mid_tones([
                     0xcfe08f, 0x8a6f4d, 0x9aa0a3, 0xe6d7ae, 0x9c7748, 0x3d6630, 0x4a90c2, 0xe8566b, 0x4f8ceb, 0xa56ff0,
                     0xa08c4f, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xe8e2d4, 0x9dd3ef,
-                ]),
+                ])),
             },
             TreeColours::Golden => Self {
-                tones: mid_tones([
+                tones: pad_animals(mid_tones([
                     0x356b43, 0x6b4a2f, 0x7a8288, 0xd8c79a, 0x8a5a33, 0xd9a03c, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
                     0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
-                ]),
+                ])),
             },
             TreeColours::Moss => Self {
-                tones: mid_tones([
+                tones: pad_animals(mid_tones([
                     0x556b2f, 0x5d4630, 0x7a8288, 0xd8c79a, 0x6e4f30, 0x265638, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
                     0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
-                ]),
+                ])),
             },
             TreeColours::Scheme => Self {
-                tones: [
+                tones: pad_animals([
                     tone3(palette.grass),
                     tone3(palette.soil),
                     tone3(palette.muted),
@@ -402,10 +458,182 @@ impl SceneColours {
                     tone3(palette.coral),
                     tone3(mix(palette.text, palette.bg, 0.15)),
                     tone3(palette.sky_light),
-                ],
+                ]),
             },
         }
     }
+
+    /// Applies a season over whatever tree colours are chosen. Off is untouched.
+    pub fn in_season(mut self, season: TreeSeason, month: u32) -> Self {
+        let season = match season {
+            TreeSeason::Off => return self,
+            TreeSeason::Date => season_for_month(month),
+            other => other,
+        };
+        let row = |old: &[[Hsla; 3]; 3], bases: [u32; 3], snow_top: bool| season_row(old, bases, snow_top);
+        match season {
+            TreeSeason::Spring => {
+                self.tones[0] = row(&self.tones[0], [0x9be586, 0x7dd472, 0x63c05c], false);
+                self.tones[5] = row(&self.tones[5], [0xa8e896, 0x7ddb7f, 0xf2a9c9], false);
+                self.tones[7] = row(&self.tones[7], [0xffc0d8; 3], false);
+                self.tones[8] = row(&self.tones[8], [0xffe59a; 3], false);
+                self.tones[9] = row(&self.tones[9], [0xd9c4ff; 3], false);
+                self.tones[10] = row(&self.tones[10], [0xb6d68a, 0x9cc67a, 0x83b06c], false);
+            }
+            TreeSeason::Summer => {
+                self.tones[0] = row(&self.tones[0], [0x4bb86a, 0x3aa25c, 0x2d8950], false);
+                self.tones[5] = row(&self.tones[5], [0x3fbf6c, 0x2da05b, 0x22884d], false);
+                self.tones[7] = row(&self.tones[7], [0xff6f7d; 3], false);
+                self.tones[8] = row(&self.tones[8], [0xffd24d; 3], false);
+                self.tones[9] = row(&self.tones[9], [0xc28fff; 3], false);
+                self.tones[10] = row(&self.tones[10], [0x9aa25e, 0x848c4e, 0x6f7641], false);
+            }
+            TreeSeason::Autumn => {
+                self.tones[0] = row(&self.tones[0], [0xb9a65f, 0x9f8d50, 0x827341], false);
+                self.tones[5] = row(&self.tones[5], [0xe3a53a, 0xd9772f, 0xa94f2c], false);
+                self.tones[7] = row(&self.tones[7], [0xd98a4a; 3], false);
+                self.tones[8] = row(&self.tones[8], [0xe6b54a; 3], false);
+                self.tones[9] = row(&self.tones[9], [0xb36a3e; 3], false);
+                self.tones[10] = row(&self.tones[10], [0xa68a4c, 0x8d7440, 0x736035], false);
+            }
+            TreeSeason::Winter => {
+                self.tones[0] = row(&self.tones[0], [0x869c8f, 0x738b80, 0x617a72], true);
+                self.tones[5] = row(&self.tones[5], [0x7fa394, 0x6d8f85, 0x5e7e77], true);
+                self.tones[7] = row(&self.tones[7], [0xdce8f2; 3], false);
+                self.tones[8] = row(&self.tones[8], [0xbdd9ec; 3], false);
+                self.tones[9] = row(&self.tones[9], [0xe9f0f5; 3], false);
+                self.tones[10] = row(&self.tones[10], [0x8b9188, 0x787f78, 0x666e69], true);
+                self.tones[6] = row(&self.tones[6], [0xa9d6ea, 0x8ec4de, 0x74b1d0], false);
+            }
+            TreeSeason::Off | TreeSeason::Date => {}
+        }
+        self
+    }
+
+    /// Applies the flat time of day. Midday is untouched; night stays readable on both backgrounds.
+    pub fn at_hour(self, hour: u32) -> Self {
+        let phase = TimeOfDay::at(hour);
+        if phase == TimeOfDay::Day {
+            return self;
+        }
+        let mut out = self;
+        for (ix, row) in out.tones.iter_mut().enumerate() {
+            let lamp = matches!(ix, 7..=9 | 11..=14);
+            for tone in row.iter_mut().flatten() {
+                *tone = match phase {
+                    TimeOfDay::Day => *tone,
+                    TimeOfDay::Morning => morning(*tone),
+                    TimeOfDay::Evening => evening(*tone),
+                    TimeOfDay::Night if lamp => clamp_luma(tone.to_rgb(), 0.44, 0.56),
+                    TimeOfDay::Night => night(cool(tone.to_rgb())),
+                };
+            }
+        }
+        out
+    }
+}
+
+/// Northern meteorological seasons by month.
+pub fn season_for_month(month: u32) -> TreeSeason {
+    match month {
+        3..=5 => TreeSeason::Spring,
+        6..=8 => TreeSeason::Summer,
+        9..=11 => TreeSeason::Autumn,
+        _ => TreeSeason::Winter,
+    }
+}
+
+/// Blue enough to stand out from a white window.
+const SNOW: [u32; 3] = [0xdfe9f2, 0xcfdde9, 0xbfd0df];
+
+fn season_row(old: &[[Hsla; 3]; 3], bases: [u32; 3], snow_top: bool) -> [[Hsla; 3]; 3] {
+    let mut out = [[Hsla::default(); 3]; 3];
+    for pick in 0..3 {
+        let target: Hsla = rgb(bases[pick]).into();
+        // A little of the chosen tree colour keeps each colour choice recognisable.
+        let mixed = mix(target, old[pick][0], 0.12).to_rgb();
+        for face in 0..3 {
+            out[pick][face] = if snow_top && face == 0 {
+                rgb(SNOW[pick]).into()
+            } else {
+                let light = FACE_LIGHT[face];
+                Rgba {
+                    r: (mixed.r * light).min(1.0),
+                    g: (mixed.g * light).min(1.0),
+                    b: (mixed.b * light).min(1.0),
+                    a: 1.0,
+                }
+                .into()
+            };
+        }
+    }
+    out
+}
+
+/// Four flat steps of the computer's local clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeOfDay {
+    Morning,
+    Day,
+    Evening,
+    Night,
+}
+
+impl TimeOfDay {
+    pub fn at(hour: u32) -> Self {
+        match hour % 24 {
+            6..=11 => Self::Morning,
+            12..=17 => Self::Day,
+            18..=20 => Self::Evening,
+            _ => Self::Night,
+        }
+    }
+}
+
+fn morning(color: Hsla) -> Hsla {
+    let c = color.to_rgb();
+    Rgba { r: (c.r * 1.04 + 0.01).min(1.0), g: c.g, b: c.b * 0.95, a: c.a }.into()
+}
+
+fn evening(color: Hsla) -> Hsla {
+    let c = color.to_rgb();
+    Rgba { r: (c.r * 0.99).min(1.0), g: c.g * 0.84, b: c.b * 0.68, a: c.a }.into()
+}
+
+fn cool(color: Rgba) -> Rgba {
+    Rgba { r: color.r * 0.66, g: color.g * 0.78, b: (color.b * 0.95).min(1.0), a: color.a }
+}
+
+fn to_linear(part: f32) -> f32 {
+    if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) }
+}
+
+fn from_linear(part: f32) -> f32 {
+    let part = part.clamp(0.0, 1.0);
+    if part <= 0.0031308 { part * 12.92 } else { 1.055 * part.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn luma(lin: [f32; 3]) -> f32 {
+    0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+}
+
+fn with_luma(color: Rgba, target: f32) -> Hsla {
+    let lin = [to_linear(color.r), to_linear(color.g), to_linear(color.b)];
+    let y = luma(lin).max(1e-6);
+    let k = target / y;
+    Rgba { r: from_linear(lin[0] * k), g: from_linear(lin[1] * k), b: from_linear(lin[2] * k), a: color.a }.into()
+}
+
+/// Darkens without ever reaching the window's own black, and keeps lighter tones lighter.
+fn night(color: Rgba) -> Hsla {
+    let y = luma([to_linear(color.r), to_linear(color.g), to_linear(color.b)]);
+    with_luma(color, 0.04 + 0.2 * y / (y + 0.25))
+}
+
+fn clamp_luma(color: Rgba, lo: f32, hi: f32) -> Hsla {
+    let lin = [to_linear(color.r), to_linear(color.g), to_linear(color.b)];
+    let y = luma(lin);
+    if y >= lo && y <= hi { color.into() } else { with_luma(color, y.clamp(lo, hi)) }
 }
 
 /// The palette in use, worked out once per change instead of on every paint.
@@ -599,6 +827,119 @@ pub fn install(window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scene_choices() -> Vec<SceneColours> {
+        use crate::settings::TreeColours;
+        let palette = SCHEMES[0].palette(true);
+        [
+            TreeColours::DeepForest,
+            TreeColours::DarkGrass,
+            TreeColours::LightGrass,
+            TreeColours::Golden,
+            TreeColours::Moss,
+            TreeColours::Scheme,
+        ]
+        .into_iter()
+        .map(|choice| SceneColours::for_choice(choice, &palette))
+        .collect()
+    }
+
+    #[test]
+    fn seasons_are_off_by_default_and_winter_snows_the_tops() {
+        for base in scene_choices() {
+            assert_eq!(base.in_season(TreeSeason::Off, 10), base);
+            for season in [TreeSeason::Spring, TreeSeason::Summer, TreeSeason::Autumn, TreeSeason::Winter] {
+                assert_ne!(base.in_season(season, 1), base, "{season:?}");
+            }
+            let winter = base.in_season(TreeSeason::Winter, 1);
+            for role in [SceneRole::Foliage, SceneRole::Grass] {
+                let row = scene_row(role, 0);
+                for (pick, faces) in winter.tones[row].iter().enumerate() {
+                    assert_eq!(faces[0], rgb(SNOW[pick]).into(), "{role:?} pick {pick} top is snow");
+                    for side in faces.iter().skip(1) {
+                        assert_ne!(*side, faces[0], "{role:?} side is not snow");
+                    }
+                }
+            }
+            let spring = base.in_season(TreeSeason::Spring, 4);
+            let row = scene_row(SceneRole::Foliage, 0);
+            let pink = (0..3).any(|pick| {
+                let color = spring.tones[row][pick][0].to_rgb();
+                color.r > color.g * 1.1 && color.b > color.g * 1.02
+            });
+            assert!(pink, "spring has pink blossom cubes among the leaves");
+        }
+    }
+
+    #[test]
+    fn dates_follow_the_northern_calendar_by_month() {
+        let base = SceneColours::deep_forest();
+        for (month, season) in [
+            (1, TreeSeason::Winter),
+            (2, TreeSeason::Winter),
+            (3, TreeSeason::Spring),
+            (4, TreeSeason::Spring),
+            (5, TreeSeason::Spring),
+            (6, TreeSeason::Summer),
+            (7, TreeSeason::Summer),
+            (8, TreeSeason::Summer),
+            (9, TreeSeason::Autumn),
+            (10, TreeSeason::Autumn),
+            (11, TreeSeason::Autumn),
+            (12, TreeSeason::Winter),
+        ] {
+            assert_eq!(season_for_month(month), season, "month {month}");
+            assert_eq!(base.in_season(TreeSeason::Date, month), base.in_season(season, month), "month {month}");
+        }
+    }
+
+    #[test]
+    fn hours_step_in_flat_bands_with_a_readable_night() {
+        let base = SceneColours::deep_forest();
+        for (hour, step) in [
+            (0, TimeOfDay::Night),
+            (5, TimeOfDay::Night),
+            (6, TimeOfDay::Morning),
+            (11, TimeOfDay::Morning),
+            (12, TimeOfDay::Day),
+            (17, TimeOfDay::Day),
+            (18, TimeOfDay::Evening),
+            (20, TimeOfDay::Evening),
+            (21, TimeOfDay::Night),
+            (23, TimeOfDay::Night),
+        ] {
+            assert_eq!(TimeOfDay::at(hour), step, "hour {hour}");
+        }
+        assert_eq!(base.at_hour(12), base);
+        assert_eq!(base.at_hour(16), base);
+        assert_ne!(base.at_hour(8), base);
+        assert_ne!(base.at_hour(19), base);
+        assert_ne!(base.at_hour(23), base);
+        let dark_bg = parse_hex("#181818").unwrap();
+        let light_bg = parse_hex("#ffffff").unwrap();
+        for season in [TreeSeason::Off, TreeSeason::Spring, TreeSeason::Summer, TreeSeason::Autumn, TreeSeason::Winter]
+        {
+            for base in scene_choices() {
+                let night = base.in_season(season, 1).at_hour(23);
+                for (row, picks) in night.tones.iter().enumerate() {
+                    for (pick, faces) in picks.iter().enumerate() {
+                        for (face, tone) in faces.iter().enumerate() {
+                            assert!(
+                                contrast(*tone, dark_bg) >= 1.5,
+                                "{season:?} row {row} pick {pick} face {face} {} vanishes on dark",
+                                to_hex(*tone)
+                            );
+                            assert!(
+                                contrast(*tone, light_bg) >= 1.5,
+                                "{season:?} row {row} pick {pick} face {face} {} vanishes on white",
+                                to_hex(*tone)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn hex_round_trips_and_rejects_junk() {

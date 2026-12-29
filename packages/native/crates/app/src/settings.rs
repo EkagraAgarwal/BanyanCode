@@ -38,6 +38,12 @@ pub struct Effects {
     pub water_follows: bool,
     /// The tree slowly turns while agents work.
     pub turning: bool,
+    /// Optional seasonal palette over the tree.
+    pub tree_season: TreeSeason,
+    /// Warmer mornings and evenings and a cooler, darker night.
+    pub day_night: bool,
+    /// Small decorative animals on the islands.
+    pub animals: bool,
 }
 
 impl Default for Effects {
@@ -50,6 +56,9 @@ impl Default for Effects {
             tree_names: TreeNames::Under,
             water_follows: false,
             turning: false,
+            tree_season: TreeSeason::Off,
+            day_night: false,
+            animals: false,
         }
     }
 }
@@ -74,6 +83,20 @@ pub enum TreeColours {
     Golden,
     Moss,
     Scheme,
+}
+
+/// Seasonal colours for the tree. Dates use the northern calendar by month.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TreeSeason {
+    #[default]
+    Off,
+    /// Northern meteorological seasons, by month.
+    Date,
+    Spring,
+    Summer,
+    Autumn,
+    Winter,
 }
 
 /// Where island names show.
@@ -767,6 +790,43 @@ mod tests {
         assert_eq!((settings.font_size, settings.radius), (14.0, 4.0));
         assert_eq!(Settings::parse(r#"{"radius":9.0}"#, false).radius, 9.0);
         assert!(settings.custom_schemes.is_empty());
+    }
+
+    #[test]
+    fn tree_extras_default_off_and_old_files_keep_them_off() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.effects.tree_season, TreeSeason::Off);
+        assert!(!defaults.effects.day_night);
+        assert!(!defaults.effects.animals);
+        let old = r#"{"effects":{"tree_shape":"layered","tree_colours":"golden"}}"#;
+        let loaded = Settings::parse(old, false);
+        assert_eq!(loaded.effects.tree_shape, TreeShape::Layered);
+        assert_eq!(loaded.effects.tree_colours, TreeColours::Golden);
+        assert_eq!(loaded.effects.tree_season, TreeSeason::Off);
+        assert!(!loaded.effects.day_night);
+        assert!(!loaded.effects.animals);
+    }
+
+    #[test]
+    fn tree_season_reads_choices_and_unknowns_fall_back_off() {
+        let choices = [
+            ("off", TreeSeason::Off),
+            ("date", TreeSeason::Date),
+            ("spring", TreeSeason::Spring),
+            ("summer", TreeSeason::Summer),
+            ("autumn", TreeSeason::Autumn),
+            ("winter", TreeSeason::Winter),
+        ];
+        for (text, season) in choices {
+            let text = format!(r#"{{"effects":{{"tree_season":"{text}","day_night":true,"animals":true}}}}"#);
+            let settings = Settings::parse(&text, false);
+            assert_eq!(settings.effects.tree_season, season, "{text}");
+            assert!(settings.effects.day_night && settings.effects.animals, "{text}");
+        }
+        let settings =
+            Settings::parse(r#"{"effects":{"tree_season":"monsoon","day_night":true,"animals":false}}"#, false);
+        assert_eq!(settings.effects.tree_season, TreeSeason::Off);
+        assert!(settings.effects.day_night && !settings.effects.animals);
     }
 
     #[test]

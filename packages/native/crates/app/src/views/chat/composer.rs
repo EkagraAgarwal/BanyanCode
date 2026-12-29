@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use banyan_client::api::{Delivery, Prompt, PromptFile};
-use banyan_client::{Change, Id, ModelRef};
+use banyan_client::{Change, Id, ModelInfo, ModelRef};
 use base64::Engine;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -131,9 +131,19 @@ impl Composer {
                     this.focus(window, cx);
                     cx.notify();
                 }
-                Signal::Store(Change::Inbox(_) | Change::Session(_) | Change::Sessions | Change::Catalog) => {
+                Signal::Store(Change::Catalog) => {
+                    // A menu opened before the lists arrived fills now, keeping the row already picked.
+                    if this.menu.is_some() {
+                        let picked = this.selected;
+                        this.fill(cx);
+                        if picked < this.entries.len() && !matches!(this.entries[picked].pick, Pick::Heading) {
+                            this.selected = picked;
+                            this.scroll.scroll_to_item(picked, ScrollStrategy::Nearest);
+                        }
+                    }
                     cx.notify()
                 }
+                Signal::Store(Change::Inbox(_) | Change::Session(_) | Change::Sessions) => cx.notify(),
                 Signal::Ask(text) => {
                     this.input.update(cx, |input, cx| input.insert(text.clone(), window, cx));
                     this.focus(window, cx);
@@ -353,19 +363,11 @@ impl Composer {
     }
 
     fn model(&self, cx: &App) -> Option<ModelRef> {
-        let state = self.state.read(cx);
-        match state.shown() {
-            Some(id) => state.store.session(id).and_then(|session| session.info.model.clone()),
-            None => state.new_model.clone(),
-        }
+        self.state.read(cx).model_in_use()
     }
 
     fn agent(&self, cx: &App) -> Option<String> {
-        let state = self.state.read(cx);
-        match state.shown() {
-            Some(id) => state.store.session(id).and_then(|session| session.info.agent.clone()),
-            None => state.new_agent.clone(),
-        }
+        self.state.read(cx).agent_in_use()
     }
 
     /// Lists what the open menu offers.
@@ -409,6 +411,29 @@ impl Composer {
                     .collect();
                 models.sort_by(|a, b| a.provider.cmp(&b.provider).then_with(|| a.name.cmp(&b.name)));
                 let mut entries = Vec::with_capacity(models.len() + 8);
+                let row = |model: &ModelInfo| {
+                    entry(
+                        model.name.clone(),
+                        match model.variants.len() {
+                            0 => String::new(),
+                            1 => "1 variant".to_owned(),
+                            many => format!("{many} variants"),
+                        },
+                        Pick::Model(ModelRef { id: model.id.clone(), provider: model.provider.clone(), variant: None }),
+                    )
+                };
+                let favourites: Vec<_> = state
+                    .favourites
+                    .iter()
+                    .filter_map(|wanted| {
+                        models.iter().find(|model| model.id == wanted.id && model.provider == wanted.provider)
+                    })
+                    .map(|model| row(model))
+                    .collect();
+                if !favourites.is_empty() {
+                    entries.push(entry("Favourites".to_owned(), String::new(), Pick::Heading));
+                    entries.extend(favourites);
+                }
                 let mut provider = "";
                 for model in models {
                     if model.provider != provider {
@@ -420,15 +445,7 @@ impl Composer {
                             Pick::Heading,
                         ));
                     }
-                    entries.push(entry(
-                        model.name.clone(),
-                        match model.variants.len() {
-                            0 => String::new(),
-                            1 => "1 variant".to_owned(),
-                            many => format!("{many} variants"),
-                        },
-                        Pick::Model(ModelRef { id: model.id.clone(), provider: model.provider.clone(), variant: None }),
-                    ));
+                    entries.push(row(model));
                 }
                 entries
             }
@@ -637,7 +654,13 @@ impl Composer {
                 .occlude()
                 .when(menu == Menu::Models, |list| list.child(Input::new(&self.search).small()))
                 .when(count == 0, |list| {
-                    list.child(div().px_2().py_1().text_sm().text_color(p.faint).child("Nothing matches"))
+                    list.child(div().px_2().py_1().text_sm().text_color(p.faint).child(
+                        if self.state.read(cx).opening {
+                            "The service is still opening this folder"
+                        } else {
+                            "Nothing matches"
+                        },
+                    ))
                 })
                 .when(count > 0, |list| list.child(rows))
                 .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
@@ -701,6 +724,7 @@ impl Render for Composer {
         let model_name = match (&model, known) {
             (_, Some(known)) => known.name.clone(),
             (Some(model), None) => model.id.clone(),
+            (None, None) if state.opening => "Loading models".to_owned(),
             (None, None) => "Default model".to_owned(),
         };
         let variant = known

@@ -2,14 +2,17 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
 use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, store::Store};
 use futures::channel::oneshot;
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
+
+use crate::views::sessions::tool_client;
 
 /// Messages fetched per page. Older ones load when the user scrolls up.
 const PAGE: u32 = 80;
@@ -17,6 +20,11 @@ const SESSIONS: u32 = 200;
 /// Subagents whose steps load with their lead, newest first.
 const SUBAGENTS: usize = 24;
 const SEARCH_EVERY: Duration = Duration::from_secs(3);
+/// A folder with many logins, plugins and skills can take most of a minute to open on a busy computer.
+const FOLDER_PATIENCE: Duration = Duration::from_secs(120);
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+/// One login changes several lists at once, so their news is collected before asking again.
+const NEWS_SETTLES: Duration = Duration::from_millis(400);
 
 /// Resolves when the server took a message, or with why it did not.
 // Wrapped so a view that does not care is not warned about an unused future.
@@ -93,12 +101,24 @@ pub struct AppState {
     pub playhead: Option<Millis>,
     /// The project folder new sessions and tools run in.
     pub directory: String,
+    /// Opened without a folder: the session list has to say where to go first.
+    find_folder: bool,
+    /// Counts folder loads, so an answer for an earlier one is dropped.
+    folder_load: u64,
+    /// Lists the service said have changed, waiting to be fetched again together.
+    stale: HashSet<Part>,
+    _stale: Option<Task<()>>,
     /// A listing of sessions is on its way, so the list shows it is loading.
     pub listing_sessions: bool,
     pub demo: Option<Arc<demo::Seed>>,
     /// Picked in the composer for the next new session. None leaves the server's default.
     pub new_agent: Option<String>,
     pub new_model: Option<ModelRef>,
+    default_model: Option<ModelRef>,
+    /// Favourites from the terminal app, offered first.
+    pub favourites: Vec<ModelRef>,
+    /// The service is still opening this folder, so an empty list means little.
+    pub opening: bool,
     /// Questions that were waiting when their folder was first read, so not news.
     pub found: HashSet<String>,
     read: HashSet<(&'static str, String)>,
@@ -129,11 +149,18 @@ impl AppState {
             focus: None,
             stage: Stage::Grove,
             playhead: None,
-            directory: std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default(),
+            directory: String::new(),
+            find_folder: false,
+            folder_load: 0,
+            stale: HashSet::new(),
+            _stale: None,
             listing_sessions: false,
             demo: None,
             new_agent: None,
             new_model: None,
+            default_model: None,
+            favourites: Vec::new(),
+            opening: false,
             found: HashSet::new(),
             read: HashSet::new(),
             loading: HashMap::new(),
@@ -143,11 +170,14 @@ impl AppState {
             _link: None,
         };
         match source {
-            Source::Demo => state.start_demo(cx),
+            Source::Demo => {
+                state.directory = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
+                state.start_demo(cx);
+            }
             Source::Service { directory } => {
-                if let Some(directory) = directory {
-                    state.directory = directory;
-                }
+                let start = directory.or_else(started_in);
+                state.find_folder = start.is_none();
+                state.directory = start.or_else(home).unwrap_or_default();
                 state.connect(cx);
             }
         }
@@ -170,6 +200,31 @@ impl AppState {
 
     pub fn is_live(&self) -> bool {
         self.playhead.is_none()
+    }
+
+    /// The agent the shown session has, or a new one would get. The service lists its default first.
+    pub fn agent_in_use(&self) -> Option<String> {
+        let chosen = match self.shown() {
+            Some(id) => self.store.session(id).and_then(|session| session.info.agent.clone()),
+            None => self.new_agent.clone(),
+        };
+        let first = || self.store.agents.iter().find(|agent| !agent.hidden && agent.mode != "subagent");
+        chosen.or_else(|| first().map(|agent| agent.id.clone()))
+    }
+
+    /// The model the shown session has, or a new one would get, by the service's own order.
+    pub fn model_in_use(&self) -> Option<ModelRef> {
+        let chosen = match self.shown() {
+            Some(id) => self.store.session(id).and_then(|session| session.info.model.clone()),
+            None => self.new_model.clone(),
+        };
+        chosen
+            .or_else(|| {
+                let agent = self.agent_in_use()?;
+                let named = self.store.agents.iter().find(|known| known.id == agent)?.model.clone()?;
+                self.store.model(&named).is_some_and(|model| model.enabled).then_some(named)
+            })
+            .or_else(|| self.default_model.clone())
     }
 
     /// The session whose transcript the chat shows.
@@ -207,6 +262,7 @@ impl AppState {
             return;
         }
         self.directory = directory;
+        self.find_folder = false;
         if self.api.is_some() {
             self.load_folder(cx);
         }
@@ -533,6 +589,7 @@ impl AppState {
 
     pub fn apply(&mut self, event: &Event, cx: &mut Context<Self>) {
         let changes = self.store.apply(event);
+        self.hear_catalog(event, cx);
         if !event.kind.ends_with(".delta")
             && let Some(load) = event.str("sessionID").and_then(|id| self.loading.get_mut(id))
         {
@@ -551,6 +608,29 @@ impl AppState {
             cx.emit(Signal::Store(change));
         }
         cx.notify();
+    }
+
+    /// A login, plugin or agent changed in this folder, here or in another program.
+    fn hear_catalog(&mut self, event: &Event, cx: &mut Context<Self>) {
+        let Some(part) = Part::told_by(&event.kind) else { return };
+        let here = event.location.as_ref().is_some_and(|location| location.directory == self.directory);
+        if !here || self.api.is_none() {
+            return;
+        }
+        self.stale.insert(part);
+        if self._stale.is_some() {
+            return;
+        }
+        self._stale = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NEWS_SETTLES).await;
+            this.update(cx, |state, cx| {
+                state._stale = None;
+                for part in std::mem::take(&mut state.stale) {
+                    state.load_part(part, cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     fn forget(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -642,6 +722,7 @@ impl AppState {
             move |state, answer, cx| {
                 let Ok(page) = answer else {
                     state.listing_sessions = false;
+                    state.settle_folder(cx);
                     cx.notify();
                     return;
                 };
@@ -651,6 +732,7 @@ impl AppState {
                 let change = state.store.set_sessions(page.items);
                 cx.emit(Signal::Store(change));
                 cx.notify();
+                state.settle_folder(cx);
                 if first || page.older.is_none() {
                     state.call_then(
                         "see what is running",
@@ -720,35 +802,38 @@ impl AppState {
         .detach();
     }
 
+    /// Opened without a folder, for example from the Start menu: go where the user last worked.
+    fn settle_folder(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.find_folder) {
+            return;
+        }
+        if let Some(last) = last_folder(&self.store) {
+            self.directory = last;
+        }
+        self.load_folder(cx);
+        cx.emit(Signal::Store(Change::Catalog));
+        cx.notify();
+    }
+
     fn load_folder(&mut self, cx: &mut Context<Self>) {
-        self.fetch(
-            "list agents",
-            Change::Catalog,
-            cx,
-            |api, dir| api.agents(dir),
-            |state, _, it| state.store.agents = it,
-        );
-        self.fetch(
-            "list models",
-            Change::Catalog,
-            cx,
-            |api, dir| api.models(dir),
-            |state, _, it| state.store.models = it,
-        );
-        self.fetch(
-            "list providers",
-            Change::Catalog,
-            cx,
-            |api, dir| api.providers(dir),
-            |state, _, it| state.store.providers = it,
-        );
-        self.fetch(
-            "list commands",
-            Change::Catalog,
-            cx,
-            |api, dir| api.commands(dir),
-            |state, _, it| state.store.commands = it,
-        );
+        // Opening a folder is slow for the service, so the right one is found first.
+        if self.find_folder {
+            return;
+        }
+        self.folder_load += 1;
+        self.opening = true;
+        cx.spawn(async move |this, cx| {
+            let favourites = discovery::favourites().await;
+            this.update(cx, |state, cx| {
+                state.favourites = favourites;
+                cx.emit(Signal::Store(Change::Catalog));
+            })
+            .ok();
+        })
+        .detach();
+        for part in [Part::Agents, Part::Models, Part::Providers, Part::Commands] {
+            self.load_part(part, cx);
+        }
         self.fetch(
             "read permissions",
             Change::Permissions,
@@ -769,6 +854,10 @@ impl AppState {
                 state.store.set_forms(dir, it);
             },
         );
+        self.load_limits(cx);
+    }
+
+    pub fn load_limits(&mut self, cx: &mut Context<Self>) {
         self.fetch(
             "read usage limits",
             Change::Catalog,
@@ -778,6 +867,54 @@ impl AppState {
         );
     }
 
+    fn load_part(&mut self, part: Part, cx: &mut Context<Self>) {
+        let change = Change::Catalog;
+        match part {
+            Part::Agents => self.fetch(
+                "list agents",
+                change,
+                cx,
+                |api, dir| api.agents(dir),
+                |state, _, it| state.store.agents = it,
+            ),
+            Part::Models => {
+                self.fetch(
+                    "find the default model",
+                    change.clone(),
+                    cx,
+                    |api, dir| api.default_model(dir),
+                    |state, _, it| {
+                        state.default_model = it.map(|it| ModelRef { id: it.id, provider: it.provider, variant: None });
+                    },
+                );
+                self.fetch(
+                    "list models",
+                    change,
+                    cx,
+                    |api, dir| api.models(dir),
+                    |state, _, it| {
+                        state.store.models = it;
+                        state.opening = false;
+                    },
+                );
+            }
+            Part::Providers => self.fetch(
+                "list providers",
+                change,
+                cx,
+                |api, dir| api.providers(dir),
+                |state, _, it| state.store.providers = it,
+            ),
+            Part::Commands => self.fetch(
+                "list commands",
+                change,
+                cx,
+                |api, dir| api.commands(dir),
+                |state, _, it| state.store.commands = it,
+            ),
+        }
+    }
+
     /// The first list of a folder only shows what was already waiting there.
     fn take_note<'a>(&mut self, dir: &str, kind: &'static str, ids: impl Iterator<Item = &'a String>) {
         if self.read.insert((kind, dir.to_owned())) {
@@ -785,29 +922,106 @@ impl AppState {
         }
     }
 
+    /// Asks for one list of the open folder, and waits while the service is still opening that folder.
     fn fetch<T, F>(
         &mut self,
         what: &'static str,
         change: Change,
         cx: &mut Context<Self>,
-        request: impl FnOnce(&Api, &str) -> F,
+        request: impl Fn(&Api, &str) -> F + 'static,
         put: impl FnOnce(&mut Self, &str, T) + 'static,
     ) where
         T: 'static,
         F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
     {
-        let dir = self.directory.clone();
-        self.call_then(what, cx, |api| request(api, &dir), {
-            let dir = dir.clone();
-            move |state, answer, cx| {
-                if state.directory != dir {
+        let Some(api) = self.api.clone() else { return };
+        let (dir, load, asked) = (self.directory.clone(), self.folder_load, Instant::now());
+        cx.spawn(async move |this, cx| {
+            let answer = loop {
+                let answer = request(&api, &dir).await;
+                let early = matches!(&answer, Err(error) if error.may_pass());
+                if !early || asked.elapsed() > FOLDER_PATIENCE {
+                    break answer;
+                }
+                cx.background_executor().timer(ASK_AGAIN).await;
+                // Another folder or a new connection asks for itself.
+                if !this.read_with(cx, |state, _| state.folder_load == load).unwrap_or(false) {
                     return;
                 }
-                put(state, &dir, answer);
-                cx.emit(Signal::Store(change));
-            }
-        });
+            };
+            this.update(cx, |state, cx| {
+                if state.folder_load != load {
+                    return;
+                }
+                match answer {
+                    Ok(answer) => {
+                        put(state, &dir, answer);
+                        cx.emit(Signal::Store(change));
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        state.opening = false;
+                        state.notice(format!("Could not {what}: {error}"), cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
+}
+
+/// One of the lists a folder's plugins decide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Part {
+    Agents,
+    Models,
+    Providers,
+    Commands,
+}
+
+impl Part {
+    fn told_by(kind: &str) -> Option<Self> {
+        match kind {
+            "agent.updated" => Some(Self::Agents),
+            "model.updated" => Some(Self::Models),
+            "provider.updated" => Some(Self::Providers),
+            "command.updated" => Some(Self::Commands),
+            _ => None,
+        }
+    }
+}
+
+/// The folder the app was started in, unless that only says where the app itself is.
+fn started_in() -> Option<String> {
+    let here = std::env::current_dir().ok()?;
+    let program = std::env::current_exe().ok()?;
+    let system = std::env::var_os("SystemRoot").map(PathBuf::from);
+    chosen(&here, &program, system.as_deref()).then(|| here.display().to_string())
+}
+
+/// Shortcuts start an app in its own folder, and Windows starts some in its system folder.
+fn chosen(here: &Path, program: &Path, system: Option<&Path>) -> bool {
+    // Windows gives the same folder in different letter cases.
+    let plain = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let own = program.parent().is_some_and(|folder| plain(folder) == plain(here));
+    let windows = system.is_some_and(|system| plain(here).starts_with(plain(system)));
+    !own && !windows && here.parent().is_some()
+}
+
+fn home() -> Option<String> {
+    dirs::home_dir().map(|home| home.display().to_string())
+}
+
+/// Where the user's newest own session worked, if that folder still exists.
+fn last_folder(store: &Store) -> Option<String> {
+    store
+        .roots()
+        .into_iter()
+        .filter(|session| tool_client(&session.info.metadata).is_none())
+        .map(|session| &session.info.location.directory)
+        .find(|folder| Path::new(folder.as_str()).is_dir())
+        .cloned()
 }
 
 async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
@@ -888,5 +1102,44 @@ async fn find_again(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
         })
         .ok();
         return;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shortcut_does_not_choose_the_folder() {
+        let program = Path::new("/Users/me/Programs/BanyanCode/banyancode-desktop");
+        let system = Path::new("/Windows");
+        let start = |here: &str| chosen(Path::new(here), program, Some(system));
+        assert!(start("/work/harbor"));
+        assert!(start("/Users/me"));
+        assert!(!start("/Users/me/Programs/BanyanCode"));
+        assert!(!start("/users/me/programs/banyancode"));
+        assert!(!start("/Windows/System32"));
+        assert!(!start("/"));
+    }
+
+    #[test]
+    fn the_last_folder_is_the_newest_own_one_that_exists() {
+        let here = std::env::current_dir().unwrap().display().to_string();
+        let session = |id: &str, updated: f64, folder: &str, tool: bool| -> SessionInfo {
+            let metadata = if tool { serde_json::json!({ "origin": "banyan-mcp" }) } else { serde_json::json!({}) };
+            serde_json::from_value(serde_json::json!({
+                "id": id, "projectID": "p", "title": id, "metadata": metadata,
+                "location": { "directory": folder }, "time": { "created": 1.0, "updated": updated },
+            }))
+            .unwrap()
+        };
+        let mut store = Store::default();
+        assert_eq!(last_folder(&store), None);
+        store.set_sessions(vec![
+            session("tool", 9.0, &std::env::temp_dir().display().to_string(), true),
+            session("gone", 8.0, "/no/such/folder", false),
+            session("mine", 7.0, &here, false),
+        ]);
+        assert_eq!(last_folder(&store), Some(here));
     }
 }

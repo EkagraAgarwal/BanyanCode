@@ -35,7 +35,8 @@ export function locationErrors<A, E, R>(effect: Effect.Effect<A, E, R>) {
 
 export const awaitPlugins = Plugin.awaitActivation.pipe(
   Effect.timeoutOrElse({
-    duration: "5 seconds",
+    // Real setups with several logins, plugins and skills take 10 to 20 seconds to open a folder.
+    duration: "30 seconds",
     orElse: () =>
       Effect.fail(
         new ServiceUnavailableError({

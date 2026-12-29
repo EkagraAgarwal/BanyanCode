@@ -483,14 +483,14 @@ impl Status {
             "agent" => {
                 let agent = match session {
                     Some(session) => session.info.agent.clone(),
-                    None => state.new_agent.clone(),
+                    None => state.agent_in_use(),
                 }?;
                 Shown::new("agent", agent, p.muted, "Agent. Click to search for another").act(Act::Search)
             }
             "model" => {
                 let reference = match session {
                     Some(session) => session.info.model.clone(),
-                    None => state.new_model.clone(),
+                    None => state.model_in_use(),
                 }?;
                 let name = store.model(&reference).map(|model| model.name.clone()).filter(|name| !name.is_empty());
                 let tip = format!("{}. Click to search for another", reference.label());

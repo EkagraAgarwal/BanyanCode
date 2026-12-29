@@ -198,37 +198,14 @@ impl Fuel {
         };
         if let Some(limits) = limits {
             self.arrived(limits, at, cx);
-        } else if at - self.pulled >= PULL_EVERY {
-            self.pull(cx);
+        }
+        // The answer lands in the store, which wakes this view.
+        if at - self.pulled >= PULL_EVERY {
+            self.pulled = at;
+            self.state.update(cx, |state, cx| state.load_limits(cx));
         }
         let spent = self.spent_now(cx);
         self.gauges = self.plan(at, spent);
-    }
-
-    fn pull(&mut self, cx: &mut Context<Self>) {
-        self.pulled = now();
-        if self.state.read(cx).api.is_none() {
-            return;
-        }
-        let directory = self.state.read(cx).directory.clone();
-        let me = cx.weak_entity();
-        self.state.update(cx, |state, cx| {
-            state.call_then(
-                "read the usage limits",
-                cx,
-                |api| api.limits(&directory),
-                move |_, usage, cx| {
-                    let Some(go) = usage.and_then(|usage| usage.go) else { return };
-                    me.update(cx, |fuel, cx| {
-                        fuel.arrived(go, now(), cx);
-                        let spent = fuel.spent_now(cx);
-                        fuel.gauges = fuel.plan(now(), spent);
-                        cx.notify();
-                    })
-                    .ok();
-                },
-            );
-        });
     }
 
     fn arrived(&mut self, limits: GoLimits, at: Millis, cx: &mut Context<Self>) {

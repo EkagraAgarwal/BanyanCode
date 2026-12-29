@@ -10,31 +10,7 @@ use gpui_kit::{
     Bounds, FillOptions, FillRule, Hsla, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, Window, point, px,
 };
 
-use crate::theme::SceneColours;
-
-/// Where a role and tone sit in the scene colour table: grass, soil, stone,
-/// sand, wood, leaves, water, the three flowers, dry grass, blue, amber,
-/// green, red, the worker, foam.
-fn scene_ix(role: Role, pick: u8) -> usize {
-    match role {
-        Role::Grass => 0,
-        Role::Soil => 1,
-        Role::Stone => 2,
-        Role::Sand => 3,
-        Role::Wood | Role::Shell => 4,
-        Role::Foliage | Role::Edit => 5,
-        Role::Water => 6,
-        Role::Flower => 7 + (pick.min(2) as usize),
-        Role::Dry => 10,
-        Role::Signal | Role::Read => 11,
-        Role::Attention => 12,
-        Role::Sap | Role::Verify => 13,
-        Role::Error => 14,
-        Role::Worker | Role::Agent => 15,
-        Role::Search => 16,
-        Role::Web => 9,
-    }
-}
+use crate::theme::{SCENE_ROLES, SceneColours, scene_row};
 
 /// Eases a camera to an angle the short way round, however often it has been turned.
 pub fn turn_to(camera: &mut Camera, yaw: f32, pitch: f32) {
@@ -69,7 +45,7 @@ pub fn lit(color: Hsla, light: f32) -> Hsla {
 pub struct Shapes {
     origin: Point<Pixels>,
     /// Scene colours by role, tone and face. Only the tree has them.
-    scene: Option<Box<[[[Rgba; 3]; 3]; 17]>>,
+    scene: Option<Box<[[[Rgba; 3]; 3]; SCENE_ROLES]>>,
     clip: Bounds<Pixels>,
     runs: Vec<(u32, Hsla, PathBuilder)>,
     /// Paths built once by a cached picture, painted in order before any runs.
@@ -115,7 +91,7 @@ impl Shapes {
     /// The colour of a tree face.
     pub fn tone(&self, tone: &Tone) -> Option<Hsla> {
         // Flat colour per face from the scene table; glow only pulses live calls.
-        let ix = scene_ix(tone.role, tone.pick);
+        let ix = scene_row(tone.role, tone.pick);
         let pick = if tone.role == Role::Flower { 0 } else { tone.pick.min(2) as usize };
         let color = self.scene.as_ref()?[ix][pick][tone.face.min(2) as usize];
         let part = |own: f32| (own * tone.glow).min(1.0);
