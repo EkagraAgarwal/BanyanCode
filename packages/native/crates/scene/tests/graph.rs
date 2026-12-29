@@ -72,6 +72,13 @@ fn assert_clusters_disjoint(graph: &Graph) {
         for j in (i + 1)..graph.clusters.len() {
             let a = &graph.clusters[i];
             let b = &graph.clusters[j];
+            if a.flat && b.flat {
+                // Rectangular districts: separated on at least one axis.
+                let apart_x = (a.center.x - b.center.x).abs() >= a.half.x + b.half.x - 1e-3;
+                let apart_y = (a.center.y - b.center.y).abs() >= a.half.y + b.half.y - 1e-3;
+                assert!(apart_x || apart_y, "districts {} and {} overlap", a.path, b.path);
+                continue;
+            }
             let dist = a.center.distance(b.center);
             assert!(
                 dist >= a.radius + b.radius - 1e-3,
@@ -84,6 +91,102 @@ fn assert_clusters_disjoint(graph: &Graph) {
         }
     }
 }
+#[test]
+fn district_merging_packs_a_large_repo_into_readable_blocks() {
+    // 2400 files in 400 small folders under twelve top folders.
+    let mut files = Vec::new();
+    let mut ix = 0u32;
+    for top in 0..12 {
+        for mid in 0..10 {
+            for leaf in 0..4 {
+                for i in 0..5 {
+                    files.push(file(&format!("top{top}/mid{mid}/leaf{leaf}/f{i}.rs"), 2 + (ix % 9)));
+                    ix += 1;
+                }
+            }
+        }
+    }
+    let total = files.len() as u32;
+    let mut edges = Vec::new();
+    for i in 0..total - 1 {
+        if i % 97 != 0 {
+            edges.push(edge(i, i + 1, 1.0));
+        }
+    }
+    let graph = Graph::layout(files, edges, 2);
+    assert_finite(&graph);
+    assert_eq!(graph.nodes.len(), 2400);
+    // Hundreds of folders become a few dozen districts, all rectangular.
+    assert!(graph.clusters.len() <= 44, "expected at most 44 districts, got {}", graph.clusters.len());
+    assert!(graph.clusters.iter().all(|cluster| cluster.flat), "districts are rectangular");
+    assert!(graph.clusters.iter().all(|cluster| !cluster.subs.is_empty()), "folders keep inner plates");
+    assert_clusters_disjoint(&graph);
+    // Plates stay close to square, and touching districts never share a hue
+    // (or a near-identical one: the two greens and the two reds).
+    for cluster in &graph.clusters {
+        let ratio = (2.0 * cluster.half.x) / (2.0 * cluster.half.y);
+        assert!((0.45..2.2).contains(&ratio), "district {} ratio {ratio}", cluster.path);
+    }
+    for i in 0..graph.clusters.len() {
+        for j in (i + 1)..graph.clusters.len() {
+            let (a, b) = (&graph.clusters[i], &graph.clusters[j]);
+            let touching = (a.center.x - b.center.x).abs() < a.half.x + b.half.x + 1.2
+                && (a.center.y - b.center.y).abs() < a.half.y + b.half.y + 1.2;
+            if touching {
+                let similar = matches!((a.hue.min(b.hue), a.hue.max(b.hue)), (0, 5) | (4, 5) | (4, 7));
+                assert!(!(a.hue == b.hue || similar), "neighbours {} and {} share hue {}", a.path, b.path, a.hue);
+            }
+        }
+    }
+    // Files inside a district never overlap: rectangles are packed with a gap.
+    for node in &graph.nodes {
+        let cluster = &graph.clusters[node.cluster as usize];
+        assert!(
+            node.at.x - node.radius >= cluster.center.x - cluster.half.x - 1e-4
+                && node.at.x + node.radius <= cluster.center.x + cluster.half.x + 1e-4
+                && node.at.y - node.radius >= cluster.center.y - cluster.half.y - 1e-4
+                && node.at.y + node.radius <= cluster.center.y + cluster.half.y + 1e-4,
+            "node {} at {:?} r {} escapes its district {} centre {:?} half {:?}",
+            node.name,
+            node.at,
+            node.radius,
+            cluster.path,
+            cluster.center,
+            cluster.half
+        );
+    }
+    let ratio = worst_node_ratio(&graph);
+    let mut worst_pair = (0u32, 0u32);
+    let mut worst_seen = f32::INFINITY;
+    for i in 0..graph.nodes.len() {
+        for j in (i + 1)..graph.nodes.len() {
+            let (a, b) = (&graph.nodes[i], &graph.nodes[j]);
+            let seen = a.at.distance(b.at) / (a.radius + b.radius);
+            if seen < worst_seen {
+                worst_seen = seen;
+                worst_pair = (i as u32, j as u32);
+            }
+        }
+    }
+    let (wa, wb) = (&graph.nodes[worst_pair.0 as usize], &graph.nodes[worst_pair.1 as usize]);
+    // Drawn blocks are narrower than their layout circles, and a squeezed
+    // district packs at 85% pitch, so 0.80 of the circle sum still leaves streets.
+    assert!(
+        ratio >= 0.80,
+        "worst node ratio {ratio}: {:?} in {} half {:?} near {:?} in {} half {:?}",
+        wa.path,
+        graph.clusters[wa.cluster as usize].path,
+        graph.clusters[wa.cluster as usize].half,
+        wb.path,
+        graph.clusters[wb.cluster as usize].path,
+        graph.clusters[wb.cluster as usize].half
+    );
+    let (lo, hi) = graph.bounds();
+    let aspect = (hi.x - lo.x) / (hi.y - lo.y).max(1e-4);
+    // The default frame is a square city; the app frames it wider for its window.
+    assert!((0.75..1.35).contains(&aspect), "city aspect {aspect}");
+}
+
 #[test]
 fn deterministic_spacing_and_aspect() {
     let (files, edges) = repo_180();
@@ -365,13 +468,19 @@ fn detail_respects_budget_and_label_spacing() {
     }
     assert_labels_do_not_overlap(&graph, &zoomed, low, high, 160.0);
 
+    // Zoomed right out, files are still listed (drawn as flat tiles by the
+    // caller), up to half the budget, busiest first. District names come first.
     let out = graph.detail(low, high, 2.0, 80);
     assert!(total(&out) <= 80);
-    assert!(out.nodes.is_empty());
-    assert!(out.node_labels.is_empty());
+    assert!(!out.nodes.is_empty() && out.nodes.len() <= 40);
     assert!(!out.cluster_labels.is_empty());
+    let mut chosen_out = vec![false; graph.nodes.len()];
+    for ix in out.nodes.iter() {
+        chosen_out[*ix as usize] = true;
+    }
     for eix in out.edges.iter() {
-        assert!(graph.edges[*eix as usize].bridge);
+        let edge = &graph.edges[*eix as usize];
+        assert!(chosen_out[edge.from as usize] && chosen_out[edge.to as usize]);
     }
     let weights: Vec<f32> = out.edges.iter().map(|eix| graph.edges[*eix as usize].weight).collect();
     assert!(weights.windows(2).all(|pair| pair[0] >= pair[1]));
