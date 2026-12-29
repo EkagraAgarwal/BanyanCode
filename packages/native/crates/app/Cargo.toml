@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 # In-process UI driver used by the screenshot and interaction checks.
-driver = ["gpui-kit/driver"]
+driver = ["gpui-kit/driver", "banyan-client/driver"]
 # The same driver in a release build, for measuring frame cost as shipped.
 driver-in-release = ["driver", "gpui-kit/driver-in-release"]
 

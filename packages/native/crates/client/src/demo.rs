@@ -67,12 +67,40 @@ const M_REVIEWER_1: &str = "msg_demo_reviewer_1";
 const M_REVIEWER_2: &str = "msg_demo_reviewer_2";
 const CALL_SERVER_EDIT: &str = "call_demo_server_edit_1";
 
+/// A graph file named by BANYANCODE_DEMO_GRAPH, made by script/demo-graph.py.
+/// Only driver builds read it, so a release demo never loads a stray file. A
+/// missing or unreadable file leaves the built-in demo graph in place.
+#[cfg(feature = "driver")]
+fn loaded_graph() -> Option<(Vec<GraphFile>, Vec<GraphNode>, Vec<GraphEdge>)> {
+    #[derive(serde::Deserialize)]
+    struct Loaded {
+        #[serde(default)]
+        files: Vec<GraphFile>,
+        #[serde(default)]
+        nodes: Vec<GraphNode>,
+        #[serde(default)]
+        edges: Vec<GraphEdge>,
+    }
+    let path = std::env::var_os("BANYANCODE_DEMO_GRAPH")?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let loaded: Loaded = serde_json::from_str(&text).ok()?;
+    if loaded.files.is_empty() {
+        return None;
+    }
+    Some((loaded.files, loaded.nodes, loaded.edges))
+}
+
+#[cfg(not(feature = "driver"))]
+fn loaded_graph() -> Option<(Vec<GraphFile>, Vec<GraphNode>, Vec<GraphEdge>)> {
+    None
+}
+
 pub fn seed(now: Millis) -> Seed {
     let (mut sessions, mut messages) = demo_seed(now);
     let (other_sessions, other_messages) = other_seed(now);
     sessions.extend(other_sessions);
     messages.extend(other_messages);
-    let (files, nodes, edges) = graph();
+    let (files, nodes, edges) = loaded_graph().unwrap_or_else(graph);
     Seed {
         sessions,
         messages,
