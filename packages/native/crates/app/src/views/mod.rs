@@ -12,6 +12,7 @@ pub mod review;
 pub mod sessions;
 pub mod settings;
 pub mod settings_agents;
+pub mod settings_connections;
 pub mod settings_engine;
 pub mod terminal;
 pub mod timeline;

@@ -22,6 +22,7 @@ use crate::state::{AppState, Connection};
 use crate::theme::{self, Palette, ROLES, SCHEMES};
 use crate::views::find::SHORTCUTS;
 use crate::views::palette::ACTIONS;
+use crate::views::settings_connections::{ConnectionsView, Part as ConnectionsPart};
 
 const SYSTEM_FONT: &str = "System font";
 
@@ -29,6 +30,7 @@ const SYSTEM_FONT: &str = "System font";
 pub enum Page {
     Agents,
     Engine,
+    Connections(ConnectionsPart),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,13 +42,14 @@ enum Section {
     Behaviour,
     Agents,
     Engine,
+    Connections,
     Shortcuts,
     Own,
     About,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str); 10] = [
+    const ALL: [(Self, &'static str); 11] = [
         (Self::Appearance, "Appearance"),
         (Self::Window, "Window"),
         (Self::Text, "Text and shape"),
@@ -54,6 +57,7 @@ impl Section {
         (Self::Behaviour, "Behaviour"),
         (Self::Agents, "Agents"),
         (Self::Engine, "Engine"),
+        (Self::Connections, "Connections"),
         (Self::Shortcuts, "Shortcuts"),
         (Self::Own, "Make it yours"),
         (Self::About, "About"),
@@ -88,6 +92,7 @@ pub struct SettingsView {
     editing_colors: bool,
     colors: Option<Colors>,
     fonts: Option<Fonts>,
+    connections: Option<Entity<ConnectionsView>>,
     name: Entity<InputState>,
     /// Said under the scheme buttons after saving, importing and so on.
     note: Option<SharedString>,
@@ -108,20 +113,25 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 
 /// Opens settings straight on one of the pages the command palette names.
 pub fn open_page(state: Entity<AppState>, page: Page, window: &mut Window, cx: &mut App) {
-    let section = match page {
-        Page::Agents => Section::Agents,
-        Page::Engine => Section::Engine,
-    };
-    open_section(state, Some(section), window, cx);
+    open_section(state, Some(page), window, cx);
 }
 
-fn open_section(state: Entity<AppState>, initial: Option<Section>, window: &mut Window, cx: &mut App) {
+fn open_section(state: Entity<AppState>, page: Option<Page>, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         window.close_all_dialogs(cx);
     }
     let view = cx.new(|cx| SettingsView::new(state, window, cx));
-    if let Some(section) = initial {
-        view.update(cx, |view, cx| view.show(section, window, cx));
+    if let Some(page) = page {
+        view.update(cx, |view, cx| match page {
+            Page::Agents => view.show(Section::Agents, window, cx),
+            Page::Engine => view.show(Section::Engine, window, cx),
+            Page::Connections(part) => {
+                view.show(Section::Connections, window, cx);
+                if let Some(connections) = &view.connections {
+                    connections.update(cx, |connections, cx| connections.show_part(part, cx));
+                }
+            }
+        });
     }
     window.open_dialog(cx, move |dialog: Dialog, window, _| {
         let size = window.viewport_size();
@@ -164,6 +174,7 @@ impl SettingsView {
             editing_colors: false,
             colors: None,
             fonts: None,
+            connections: None,
             name,
             note: None,
             confirm_delete: false,
@@ -208,6 +219,10 @@ impl SettingsView {
         if section == Section::Engine && self.engine.is_none() {
             let state = self.state.clone();
             self.engine = Some(cx.new(|cx| crate::views::settings_engine::EnginePage::new(state, window, cx)));
+        }
+        if section == Section::Connections && self.connections.is_none() {
+            let state = self.state.clone();
+            self.connections = Some(cx.new(|cx| ConnectionsView::new(state, ConnectionsPart::Providers, window, cx)));
         }
         cx.notify();
     }
@@ -835,6 +850,9 @@ impl Render for SettingsView {
                 .as_ref()
                 .map(|page| page.clone().into_any_element())
                 .unwrap_or_else(|| div().into_any_element()),
+            Section::Connections => {
+                self.connections.clone().map(|view| view.into_any_element()).unwrap_or_else(|| div().into_any_element())
+            }
             Section::Shortcuts => self.shortcuts_page(p, window).into_any_element(),
             Section::Own => crate::own::hub::page(&self.state, p, cx).into_any_element(),
             Section::About => self.about_page(p, cx).into_any_element(),
