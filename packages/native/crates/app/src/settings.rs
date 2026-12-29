@@ -115,6 +115,31 @@ impl Density {
     }
 }
 
+/// How long a session stays out of the Archive group. This only decides
+/// where the sessions list shows a session; it never archives on the server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArchiveAfter {
+    #[default]
+    SevenDays,
+    ThirtyDays,
+    Never,
+}
+
+impl ArchiveAfter {
+    pub const ALL: [(Self, &'static str); 3] =
+        [(Self::SevenDays, "7 days"), (Self::ThirtyDays, "30 days"), (Self::Never, "Never")];
+
+    /// Sessions last used longer ago than this belong to the Archive group.
+    pub fn days(self) -> Option<f64> {
+        match self {
+            Self::SevenDays => Some(7.0),
+            Self::ThirtyDays => Some(30.0),
+            Self::Never => None,
+        }
+    }
+}
+
 /// A colour scheme the user saved: every role, for both modes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -163,6 +188,12 @@ pub struct Settings {
     pub radius: f32,
     pub density: Density,
     pub group_by_project: bool,
+    /// Move sessions to the Archive group of the sessions list after this long.
+    pub archive_after: ArchiveAfter,
+    /// Sessions list groups whose fold differs from their default: day and
+    /// project groups start open, tool and archive groups start folded.
+    /// Empty means those defaults.
+    pub folded_groups: BTreeSet<String>,
     /// Palette entries chosen lately, most recent first.
     pub palette_recent: Vec<String>,
     /// Insight lenses the user turned on, by id. All are off at first.
@@ -199,6 +230,8 @@ impl Default for Settings {
             radius: 4.0,
             density: Density::Comfortable,
             group_by_project: false,
+            archive_after: ArchiveAfter::default(),
+            folded_groups: BTreeSet::new(),
             palette_recent: Vec::new(),
             insight: BTreeSet::new(),
             insight_open: String::new(),
@@ -300,6 +333,22 @@ impl Settings {
 
     pub fn overrides(&self, dark: bool) -> &BTreeMap<String, String> {
         if dark { &self.dark_colors } else { &self.light_colors }
+    }
+
+    /// Whether the sessions list group `key` is folded, given the fold it
+    /// starts with. `folded_groups` holds only groups moved away from that.
+    pub fn group_folded(&self, key: &str, default_folded: bool) -> bool {
+        default_folded ^ self.folded_groups.contains(key)
+    }
+
+    /// Sets one sessions list group's fold, forgetting the move when it
+    /// matches the group's default again.
+    pub fn set_group_folded(&mut self, key: &str, folded: bool, default_folded: bool) {
+        if folded == default_folded {
+            self.folded_groups.remove(key);
+        } else {
+            self.folded_groups.insert(key.to_owned());
+        }
     }
 
     pub fn get(cx: &App) -> &Self {
@@ -666,6 +715,30 @@ mod tests {
         assert_eq!((settings.font_size, settings.radius), (14.0, 4.0));
         assert_eq!(Settings::parse(r#"{"radius":9.0}"#, false).radius, 9.0);
         assert!(settings.custom_schemes.is_empty());
+    }
+
+    #[test]
+    fn archive_after_defaults_to_seven_days_and_reads_the_choices() {
+        assert_eq!(Settings::default().archive_after, ArchiveAfter::SevenDays);
+        assert_eq!(Settings::parse("{}", false).archive_after.days(), Some(7.0));
+        assert_eq!(Settings::parse(r#"{"archive_after":"thirty-days"}"#, false).archive_after.days(), Some(30.0));
+        assert_eq!(Settings::parse(r#"{"archive_after":"never"}"#, false).archive_after.days(), None);
+        assert_eq!(survivors(r#"{"archive_after":"whenever"}"#).archive_after, ArchiveAfter::SevenDays);
+    }
+
+    #[test]
+    fn folded_groups_remember_only_moves_away_from_the_default() {
+        let mut settings = Settings::default();
+        assert!(!settings.group_folded("today", false));
+        assert!(settings.group_folded("tool:claude-code", true));
+        settings.set_group_folded("today", true, false);
+        settings.set_group_folded("tool:claude-code", false, true);
+        assert!(settings.group_folded("today", false));
+        assert!(!settings.group_folded("tool:claude-code", true));
+        assert_eq!(settings.folded_groups.len(), 2);
+        settings.set_group_folded("today", false, false);
+        assert!(!settings.group_folded("today", false));
+        assert_eq!(settings.folded_groups, BTreeSet::from(["tool:claude-code".to_owned()]));
     }
 
     #[test]

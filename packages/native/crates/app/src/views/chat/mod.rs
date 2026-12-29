@@ -284,14 +284,16 @@ impl Chat {
                 (false, Some(_)) => "Nothing had happened yet",
                 (false, None) => "No messages yet",
             };
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(p.faint)
-                .child(text)
-                .into_any_element();
+            let placeholder = div().flex_1().flex().items_center().justify_center().text_color(p.faint).child(text);
+            if loading {
+                return v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(crate::views::progress::bar(p, "transcript-loading", cx))
+                    .child(placeholder)
+                    .into_any_element();
+            }
+            return placeholder.into_any_element();
         }
         let chat = cx.entity().downgrade();
         div()

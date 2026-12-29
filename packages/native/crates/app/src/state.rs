@@ -93,6 +93,8 @@ pub struct AppState {
     pub playhead: Option<Millis>,
     /// The project folder new sessions and tools run in.
     pub directory: String,
+    /// A listing of sessions is on its way, so the list shows it is loading.
+    pub listing_sessions: bool,
     pub demo: Option<Arc<demo::Seed>>,
     /// Picked in the composer for the next new session. None leaves the server's default.
     pub new_agent: Option<String>,
@@ -128,6 +130,7 @@ impl AppState {
             stage: Stage::Grove,
             playhead: None,
             directory: std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default(),
+            listing_sessions: false,
             demo: None,
             new_agent: None,
             new_model: None,
@@ -616,12 +619,20 @@ impl AppState {
     /// Lists every session page by page. `known` holds those from before that no page has named yet.
     fn list_sessions(&mut self, cursor: Option<String>, mut known: HashMap<Id, Millis>, cx: &mut Context<Self>) {
         let first = cursor.is_none();
+        if first {
+            self.listing_sessions = true;
+        }
         let query = SessionQuery { parent: Some(None), limit: SESSIONS, cursor, ..Default::default() };
-        self.call_then(
+        self.attempt(
             "list sessions",
             cx,
             |api| api.sessions(query),
-            move |state, page, cx| {
+            move |state, answer, cx| {
+                let Ok(page) = answer else {
+                    state.listing_sessions = false;
+                    cx.notify();
+                    return;
+                };
                 for info in &page.items {
                     known.remove(&info.id);
                 }
@@ -642,7 +653,10 @@ impl AppState {
                 }
                 match page.older {
                     Some(cursor) => state.list_sessions(Some(cursor), known, cx),
-                    None => state.drop_missing(known, cx),
+                    None => {
+                        state.listing_sessions = false;
+                        state.drop_missing(known, cx);
+                    }
                 }
             },
         );
