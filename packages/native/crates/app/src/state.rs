@@ -939,7 +939,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let answer = loop {
                 let answer = request(&api, &dir).await;
-                let early = matches!(&answer, Err(error) if error.starting());
+                let early = matches!(&answer, Err(error) if error.may_pass());
                 if !early || asked.elapsed() > FOLDER_PATIENCE {
                     break answer;
                 }

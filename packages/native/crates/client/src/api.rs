@@ -62,6 +62,11 @@ impl ApiError {
         self.status == Some(503)
     }
 
+    /// Worth asking again soon: still starting, or too busy opening folders to answer at all.
+    pub fn may_pass(&self) -> bool {
+        self.starting() || matches!(self.kind.as_str(), "Network" | "Timeout")
+    }
+
     pub(crate) fn network(error: &reqwest::Error) -> Self {
         if error.is_timeout() {
             return Self::new("Timeout", "The BanyanCode service took too long to answer.");
@@ -1049,6 +1054,8 @@ mod tests {
             })
         });
         assert_eq!(half.message, "Could not reach the BanyanCode service.");
+        assert!(half.may_pass());
+        assert!(!locked.may_pass() && !page.may_pass());
     }
 
     #[test]
