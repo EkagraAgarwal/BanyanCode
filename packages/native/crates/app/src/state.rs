@@ -1,0 +1,862 @@
+//! Everything the views share: the live store, the open session, the playhead.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
+use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, store::Store};
+use futures::channel::oneshot;
+use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
+
+/// Messages fetched per page. Older ones load when the user scrolls up.
+const PAGE: u32 = 80;
+const SESSIONS: u32 = 200;
+/// Subagents whose steps load with their lead, newest first.
+const SUBAGENTS: usize = 24;
+const SEARCH_EVERY: Duration = Duration::from_secs(3);
+
+/// Resolves when the server took a message, or with why it did not.
+// Wrapped so a view that does not care is not warned about an unused future.
+pub struct Receipt(pub oneshot::Receiver<Result<(), String>>);
+
+/// One message waiting for its session, and where its outcome goes.
+type Pending = (Prompt, oneshot::Sender<Result<(), String>>);
+
+pub enum Source {
+    Demo,
+    Service { directory: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Connection {
+    Starting(SharedString),
+    Live,
+    Lost(SharedString),
+    Failed(SharedString),
+    Demo,
+}
+
+/// The main area beside the chat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Stage {
+    #[default]
+    Grove,
+    Map,
+    Fleet,
+    Review,
+    Terminal,
+}
+
+impl Stage {
+    pub const ALL: [(Self, &'static str); 5] = [
+        (Self::Grove, "Grove"),
+        (Self::Map, "Code map"),
+        (Self::Fleet, "Agents"),
+        (Self::Review, "Review"),
+        (Self::Terminal, "Terminal"),
+    ];
+}
+
+/// What a view subscribes to. Ignore what you do not show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Signal {
+    Store(Change),
+    /// Another session is open.
+    Active,
+    /// The user picked out one agent (a limb, a card, a timeline row).
+    Focus,
+    Stage,
+    Connection,
+    /// The time machine moved, or went back to live.
+    Playhead,
+    /// The chat input should take over this text.
+    Ask(SharedString),
+    /// Something failed that the user should read.
+    Notice(SharedString),
+}
+
+pub struct AppState {
+    pub store: Store,
+    pub api: Option<Api>,
+    pub connection: Connection,
+    /// The session whose tree and chat are open. Always a root.
+    pub active: Option<Id>,
+    /// The agent picked out inside the open tree, whose chat shows.
+    pub focus: Option<Id>,
+    pub stage: Stage,
+    /// The moment being looked at, or None while following live.
+    pub playhead: Option<Millis>,
+    /// The project folder new sessions and tools run in.
+    pub directory: String,
+    pub demo: Option<Arc<demo::Seed>>,
+    /// Picked in the composer for the next new session. None leaves the server's default.
+    pub new_agent: Option<String>,
+    pub new_model: Option<ModelRef>,
+    /// Questions that were waiting when their folder was first read, so not news.
+    pub found: HashSet<String>,
+    read: HashSet<(&'static str, String)>,
+    /// Transcripts on their way: which request, and whether something happened to them meanwhile.
+    loading: HashMap<Id, (u64, bool)>,
+    loads: u64,
+    /// Messages sent before the server has made their session, each with where its answer goes.
+    starting: Option<Rc<RefCell<Vec<Pending>>>>,
+    /// Looks for a service that came back at another address.
+    _search: Option<Task<()>>,
+    /// The connection to the service; dropping it disconnects.
+    _link: Option<Task<()>>,
+}
+
+impl EventEmitter<Signal> for AppState {}
+
+pub fn now() -> Millis {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0
+}
+
+impl AppState {
+    pub fn new(source: Source, cx: &mut Context<Self>) -> Self {
+        let mut state = Self {
+            store: Store::default(),
+            api: None,
+            connection: Connection::Starting("Starting".into()),
+            active: None,
+            focus: None,
+            stage: Stage::Grove,
+            playhead: None,
+            directory: std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default(),
+            demo: None,
+            new_agent: None,
+            new_model: None,
+            found: HashSet::new(),
+            read: HashSet::new(),
+            loading: HashMap::new(),
+            loads: 0,
+            starting: None,
+            _search: None,
+            _link: None,
+        };
+        match source {
+            Source::Demo => state.start_demo(cx),
+            Source::Service { directory } => {
+                if let Some(directory) = directory {
+                    state.directory = directory;
+                }
+                state.connect(cx);
+            }
+        }
+        state
+    }
+
+    /// Finds or starts the service and follows its events. Called again to retry.
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.connection = Connection::Starting("Looking for the BanyanCode service".into());
+        self._link = Some(cx.spawn(async move |this, cx| connect(this, cx).await));
+        cx.emit(Signal::Connection);
+        cx.notify();
+    }
+
+    /// The moment views should draw: the playhead, or now.
+    /// Timeline and fleet views draw this; chat reads the playhead itself.
+    pub fn moment(&self) -> Millis {
+        self.playhead.unwrap_or_else(now)
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.playhead.is_none()
+    }
+
+    /// The session whose transcript the chat shows.
+    pub fn shown(&self) -> Option<&Id> {
+        self.focus.as_ref().or(self.active.as_ref())
+    }
+
+    /// The open session and all its subagents, parents before children.
+    pub fn family(&self) -> Vec<Id> {
+        let mut family: Vec<Id> = self.active.iter().cloned().collect();
+        let mut ix = 0;
+        while ix < family.len() {
+            let children: Vec<Id> =
+                self.store.children(&family[ix]).iter().map(|child| child.info.id.clone()).collect();
+            family.extend(children.into_iter().filter(|child| !family.contains(child)).collect::<Vec<_>>());
+            ix += 1;
+        }
+        family
+    }
+
+    pub fn open(&mut self, id: Id, cx: &mut Context<Self>) {
+        let root = self.store.root_of(&id).map_or_else(|| id.clone(), |root| root.info.id.clone());
+        self.focus = (root != id).then_some(id);
+        self.starting = None;
+        if self.active.as_ref() != Some(&root) {
+            self.active = Some(root.clone());
+            self.playhead = None;
+            let directory = self.store.session(&root).map(|session| session.info.location.directory.clone());
+            if let Some(directory) = directory.filter(|directory| !directory.is_empty()) {
+                self.enter(directory, cx);
+            }
+            self.load_family(root, cx);
+        }
+        if let Some(focus) = self.focus.clone() {
+            self.load(focus, cx);
+        }
+        cx.emit(Signal::Active);
+        cx.notify();
+    }
+
+    pub fn enter(&mut self, directory: String, cx: &mut Context<Self>) {
+        if self.directory == directory {
+            return;
+        }
+        self.directory = directory;
+        if self.api.is_some() {
+            self.load_folder(cx);
+        }
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.active = None;
+        self.focus = None;
+        self.starting = None;
+        self.playhead = None;
+        cx.emit(Signal::Active);
+        cx.notify();
+    }
+
+    pub fn focus_on(&mut self, id: Option<Id>, cx: &mut Context<Self>) {
+        let next = id.filter(|id| Some(id) != self.active.as_ref());
+        if self.focus == next {
+            return;
+        }
+        if let Some(id) = &next {
+            self.load(id.clone(), cx);
+        }
+        self.focus = next;
+        cx.emit(Signal::Focus);
+        cx.notify();
+    }
+
+    /// Mentions a file in the chat input, ready for a question about it.
+    pub fn ask(&mut self, path: &str, cx: &mut Context<Self>) {
+        cx.emit(Signal::Ask(format!("@{path} ").into()));
+    }
+
+    pub fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        self.stage = stage;
+        cx.emit(Signal::Stage);
+        cx.notify();
+    }
+
+    pub fn seek(&mut self, to: Option<Millis>, cx: &mut Context<Self>) {
+        if self.playhead == to {
+            return;
+        }
+        self.playhead = to;
+        cx.emit(Signal::Playhead);
+        cx.notify();
+    }
+
+    pub fn notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        cx.emit(Signal::Notice(text.into()));
+    }
+
+    /// Runs one API call and reports a failure to the user. Results arrive as events.
+    pub fn call<T, F>(&mut self, what: &'static str, cx: &mut Context<Self>, request: impl FnOnce(&Api) -> F)
+    where
+        T: 'static,
+        F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
+    {
+        self.call_then(what, cx, request, |_, _, _| {});
+    }
+
+    /// Like [`Self::call`], and hands the answer back on the UI thread.
+    pub fn call_then<T, F>(
+        &mut self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&Api) -> F,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) where
+        T: 'static,
+        F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
+    {
+        self.attempt(what, cx, request, |state, answer, cx| {
+            if let Ok(value) = answer {
+                then(state, value, cx);
+            }
+        });
+    }
+
+    /// Like [`Self::call_then`], and also hands back why it failed, after telling the user.
+    fn attempt<T, F>(
+        &mut self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&Api) -> F,
+        then: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+    ) where
+        T: 'static,
+        F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
+    {
+        let Some(api) = &self.api else {
+            let reason = if self.demo.is_some() { "not available in the demo" } else { "the service is not connected" };
+            let message = format!("Could not {what}: {reason}.");
+            self.notice(message.clone(), cx);
+            return then(self, Err(message), cx);
+        };
+        let request = request(api);
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |state, cx| {
+                let answer = answer.map_err(|error| format!("Could not {what}: {error}"));
+                if let Err(message) = &answer {
+                    state.notice(message.clone(), cx);
+                }
+                then(state, answer, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sends a message to the shown session, or starts a new one in the current folder.
+    /// The receipt says whether it arrived, so the composer can give the text back.
+    pub fn send(&mut self, prompt: Prompt, cx: &mut Context<Self>) -> Receipt {
+        let (done, receipt) = oneshot::channel();
+        self.seek(None, cx);
+        if self.demo.is_some() {
+            let sent = match self.shown().cloned() {
+                Some(id) => {
+                    self.play(demo::reply(&id, &prompt.text, now()), cx);
+                    Ok(())
+                }
+                None => Err("The demo cannot start new sessions. Open the sample session to try sending.".to_owned()),
+            };
+            let _ = done.send(sent);
+            return Receipt(receipt);
+        }
+        if let Some(id) = self.shown().cloned() {
+            self.deliver(id, VecDeque::from([(prompt, done)]), cx);
+            return Receipt(receipt);
+        }
+        if let Some(waiting) = &self.starting {
+            waiting.borrow_mut().push((prompt, done));
+            return Receipt(receipt);
+        }
+        let create = CreateSession {
+            directory: Some(self.directory.clone()),
+            agent: self.new_agent.clone(),
+            model: self.new_model.clone(),
+            ..Default::default()
+        };
+        let waiting = Rc::new(RefCell::new(vec![(prompt, done)]));
+        self.starting = Some(waiting.clone());
+        self.attempt(
+            "start a session",
+            cx,
+            |api| api.create_session(create),
+            move |state, answer, cx| {
+                // The user may have gone to another session since.
+                let here = state.starting.as_ref().is_some_and(|starting| Rc::ptr_eq(starting, &waiting));
+                if here {
+                    state.starting = None;
+                }
+                let prompts = waiting.take();
+                let info = match answer {
+                    Ok(info) => info,
+                    Err(reason) => {
+                        for (_, done) in prompts {
+                            let _ = done.send(Err(reason.clone()));
+                        }
+                        return;
+                    }
+                };
+                let id = info.id.clone();
+                state.store.put_session(info);
+                state.store.set_messages(&id, Vec::new(), None);
+                cx.emit(Signal::Store(Change::Sessions));
+                if here {
+                    state.open(id.clone(), cx);
+                }
+                state.deliver(id, prompts.into(), cx);
+            },
+        );
+        Receipt(receipt)
+    }
+
+    /// A known `/name` runs that command, everything else is a prompt. Each message waits for the one before.
+    fn deliver(&mut self, id: Id, mut prompts: VecDeque<Pending>, cx: &mut Context<Self>) {
+        let Some((prompt, done)) = prompts.pop_front() else { return };
+        let command = prompt.text.strip_prefix('/').and_then(|text| {
+            let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+            self.store.commands.iter().any(|command| command.name == name).then(|| (name.to_owned(), rest.to_owned()))
+        });
+        if let Some((name, text)) = command {
+            let request = {
+                let id = id.clone();
+                move |api: &Api| api.run_command(&id, &name, Prompt { text, ..prompt })
+            };
+            self.attempt("run the command", cx, request, move |_, answer, _| {
+                let _ = done.send(answer.map(|_| ()));
+            });
+            // A command answers only once its work is done, so the next message goes now.
+            return self.deliver(id, prompts, cx);
+        }
+        let request = {
+            let id = id.clone();
+            move |api: &Api| api.prompt(&id, prompt)
+        };
+        self.attempt("send the message", cx, request, move |state, answer, cx| {
+            let _ = done.send(answer.map(|_| ()));
+            state.deliver(id, prompts, cx);
+        });
+    }
+
+    pub fn interrupt(&mut self, id: &Id, cx: &mut Context<Self>) {
+        self.call("stop the agent", cx, |api| api.interrupt(id));
+    }
+
+    /// Tells a running agent something before its next step.
+    pub fn steer(&mut self, id: &Id, text: String, cx: &mut Context<Self>) {
+        let prompt = Prompt { text, delivery: Some(Delivery::Steer), ..Default::default() };
+        if self.demo.is_some() {
+            return self.play(demo::reply(id, &prompt.text, now()), cx);
+        }
+        self.call("steer the agent", cx, |api| api.prompt(id, prompt));
+    }
+
+    pub fn load_older(&mut self, id: &Id, cx: &mut Context<Self>) {
+        let Some(cursor) = self.store.transcript(id).and_then(|transcript| transcript.older.clone()) else { return };
+        self.load_page("load older messages", id.clone(), Some(cursor), Store::prepend_messages, cx);
+    }
+
+    fn load(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.demo.is_some() || self.store.transcript(&id).is_some_and(|known| known.loaded) {
+            return;
+        }
+        self.reload(id, cx);
+    }
+
+    fn reload(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.load_page("load the session", id, None, Store::set_messages, cx);
+    }
+
+    fn load_page(
+        &mut self,
+        what: &'static str,
+        id: Id,
+        cursor: Option<String>,
+        put: fn(&mut Store, &Id, Vec<Message>, Option<String>) -> Change,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(api) = &self.api else { return };
+        if self.loading.contains_key(&id) {
+            return;
+        }
+        self.loads += 1;
+        let (load, whole) = (self.loads, cursor.is_none());
+        self.loading.insert(id.clone(), (load, false));
+        let request = api.messages(&id, PAGE, cursor);
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |state, cx| {
+                // A reconnect asks again, and the first answer no longer counts.
+                let Some(&(_, changed)) = state.loading.get(&id).filter(|(latest, _)| *latest == load) else { return };
+                state.loading.remove(&id);
+                match answer {
+                    Ok(page) => {
+                        let change = put(&mut state.store, &id, page.items, page.older);
+                        cx.emit(Signal::Store(change));
+                        cx.notify();
+                        if changed && whole {
+                            state.reload(id, cx);
+                        }
+                    }
+                    Err(error) => state.notice(format!("Could not {what}: {error}"), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Loads a session with its subagents, so the whole tree has its leaves.
+    fn load_family(&mut self, root: Id, cx: &mut Context<Self>) {
+        self.load(root.clone(), cx);
+        if self.api.is_some() {
+            self.load_agents(root.clone(), VecDeque::from([(root, None)]), cx);
+        }
+    }
+
+    /// Lists the subagents of each session in turn, and those of the subagents after them.
+    fn load_agents(&mut self, root: Id, mut parents: VecDeque<(Id, Option<String>)>, cx: &mut Context<Self>) {
+        if self.active.as_ref() != Some(&root) {
+            return;
+        }
+        let Some((parent, cursor)) = parents.pop_front() else { return };
+        let query =
+            SessionQuery { parent: Some(Some(parent.to_string())), limit: SESSIONS, cursor, ..Default::default() };
+        self.call_then(
+            "load its agents",
+            cx,
+            |api| api.sessions(query),
+            move |state, page, cx| {
+                let mut children: Vec<_> = page.items.iter().map(|info| (info.time.created, info.id.clone())).collect();
+                children.sort_by(|a, b| b.0.total_cmp(&a.0));
+                parents.extend(page.older.map(|cursor| (parent, Some(cursor))));
+                parents.extend(children.iter().map(|(_, child)| (child.clone(), None)));
+                if !children.is_empty() {
+                    let change = state.store.set_sessions(page.items);
+                    for (_, child) in children.into_iter().take(SUBAGENTS) {
+                        state.load(child, cx);
+                    }
+                    cx.emit(Signal::Store(change));
+                    cx.notify();
+                }
+                state.load_agents(root, parents, cx);
+            },
+        );
+    }
+
+    pub fn apply(&mut self, event: &Event, cx: &mut Context<Self>) {
+        let changes = self.store.apply(event);
+        if !event.kind.ends_with(".delta")
+            && let Some(load) = event.str("sessionID").and_then(|id| self.loading.get_mut(id))
+        {
+            load.1 = true;
+        }
+        if event.kind == "session.deleted" {
+            self.forget(event.str("sessionID").unwrap_or_default(), cx);
+        }
+        for change in changes {
+            // A subagent that starts while its lead is open belongs on the tree at once.
+            if change == Change::Sessions {
+                for id in self.family() {
+                    self.load(id, cx);
+                }
+            }
+            cx.emit(Signal::Store(change));
+        }
+        cx.notify();
+    }
+
+    fn forget(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.active.as_deref() == Some(id) {
+            return self.close(cx);
+        }
+        if self.focus.as_deref() == Some(id) {
+            self.focus_on(None, cx);
+        }
+    }
+
+    fn play(&mut self, beats: Vec<demo::Beat>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for beat in beats {
+                if beat.after > 0 {
+                    cx.background_executor().timer(Duration::from_millis(beat.after)).await;
+                }
+                if this.update(cx, |state, cx| state.apply(&beat.event, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_demo(&mut self, cx: &mut Context<Self>) {
+        let at = now();
+        let seed = demo::seed(at);
+        self.store.set_sessions(seed.sessions.clone());
+        for (id, messages) in &seed.messages {
+            self.store.set_messages(id, messages.clone(), None);
+        }
+        self.store.projects = seed.projects.clone();
+        self.store.agents = seed.agents.clone();
+        self.store.models = seed.models.clone();
+        self.store.providers = seed.providers.clone();
+        self.store.commands = seed.commands.clone();
+        self.store.limits = Some(seed.limits.clone());
+        self.connection = Connection::Demo;
+        let active = seed.active.clone();
+        self.demo = Some(Arc::new(seed));
+        self.open(active, cx);
+        self.play(demo::script(at), cx);
+    }
+
+    /// Fetches everything that is not tied to one open session.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let known = self.store.roots().iter().map(|known| (known.info.id.clone(), known.info.time.updated)).collect();
+        self.list_sessions(None, known, cx);
+        self.call_then(
+            "list projects",
+            cx,
+            |api| api.projects(),
+            |state, projects, cx| {
+                state.store.projects = projects;
+                cx.emit(Signal::Store(Change::Catalog));
+            },
+        );
+        self.load_folder(cx);
+        let family = self.family();
+        self.store.keep_transcripts(&family);
+        for id in family {
+            self.loading.remove(&id);
+            self.reload(id, cx);
+        }
+        if let Some(root) = self.active.clone() {
+            self.load_family(root, cx);
+        }
+    }
+
+    /// Lists every session page by page. `known` holds those from before that no page has named yet.
+    fn list_sessions(&mut self, cursor: Option<String>, mut known: HashMap<Id, Millis>, cx: &mut Context<Self>) {
+        let first = cursor.is_none();
+        let query = SessionQuery { parent: Some(None), limit: SESSIONS, cursor, ..Default::default() };
+        self.call_then(
+            "list sessions",
+            cx,
+            |api| api.sessions(query),
+            move |state, page, cx| {
+                for info in &page.items {
+                    known.remove(&info.id);
+                }
+                let change = state.store.set_sessions(page.items);
+                cx.emit(Signal::Store(change));
+                cx.notify();
+                if first || page.older.is_none() {
+                    state.call_then(
+                        "see what is running",
+                        cx,
+                        |api| api.active_sessions(),
+                        |state, active, cx| {
+                            state.store.set_active(&active);
+                            cx.emit(Signal::Store(Change::Sessions));
+                            cx.notify();
+                        },
+                    );
+                }
+                match page.older {
+                    Some(cursor) => state.list_sessions(Some(cursor), known, cx),
+                    None => state.drop_missing(known, cx),
+                }
+            },
+        );
+    }
+
+    /// Forgets sessions that were deleted or archived elsewhere while disconnected.
+    fn drop_missing(&mut self, known: HashMap<Id, Millis>, cx: &mut Context<Self>) {
+        let before = self.store.sessions.len();
+        for (id, updated) in known {
+            // One used since the listing began may have moved past the page being read.
+            if self.store.session(&id).is_none_or(|session| session.info.time.updated != updated) {
+                continue;
+            }
+            if self.active.as_ref() == Some(&id) {
+                self.check_open(id, cx);
+                continue;
+            }
+            self.store.sessions.shift_remove(&id);
+            self.store.transcripts.remove(&id);
+            self.store.inbox.remove(&id);
+        }
+        if self.store.sessions.len() != before {
+            cx.emit(Signal::Store(Change::Sessions));
+            cx.notify();
+        }
+    }
+
+    /// The open session is not listed: it stays when it was archived, and closes when it is gone.
+    fn check_open(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(api) = &self.api else { return };
+        let request = api.session(&id);
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |state, cx| match answer {
+                Ok(info) => {
+                    state.store.put_session(info);
+                    cx.emit(Signal::Store(Change::Sessions));
+                    cx.notify();
+                }
+                Err(error) if error.status == Some(404) => {
+                    state.store.sessions.shift_remove(&id);
+                    state.forget(&id, cx);
+                    cx.emit(Signal::Store(Change::Sessions));
+                }
+                Err(_) => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_folder(&mut self, cx: &mut Context<Self>) {
+        self.fetch(
+            "list agents",
+            Change::Catalog,
+            cx,
+            |api, dir| api.agents(dir),
+            |state, _, it| state.store.agents = it,
+        );
+        self.fetch(
+            "list models",
+            Change::Catalog,
+            cx,
+            |api, dir| api.models(dir),
+            |state, _, it| state.store.models = it,
+        );
+        self.fetch(
+            "list providers",
+            Change::Catalog,
+            cx,
+            |api, dir| api.providers(dir),
+            |state, _, it| state.store.providers = it,
+        );
+        self.fetch(
+            "list commands",
+            Change::Catalog,
+            cx,
+            |api, dir| api.commands(dir),
+            |state, _, it| state.store.commands = it,
+        );
+        self.fetch(
+            "read permissions",
+            Change::Permissions,
+            cx,
+            |api, dir| api.permissions(dir),
+            |state, dir, it| {
+                state.take_note(dir, "permission", it.iter().map(|ask| &ask.id));
+                state.store.set_permissions(dir, it);
+            },
+        );
+        self.fetch(
+            "read questions",
+            Change::Forms,
+            cx,
+            |api, dir| api.forms(dir),
+            |state, dir, it| {
+                state.take_note(dir, "form", it.iter().map(|form| &form.id));
+                state.store.set_forms(dir, it);
+            },
+        );
+        self.fetch(
+            "read usage limits",
+            Change::Catalog,
+            cx,
+            |api, dir| api.limits(dir),
+            |state, _, it| state.store.limits = it,
+        );
+    }
+
+    /// The first list of a folder only shows what was already waiting there.
+    fn take_note<'a>(&mut self, dir: &str, kind: &'static str, ids: impl Iterator<Item = &'a String>) {
+        if self.read.insert((kind, dir.to_owned())) {
+            self.found.extend(ids.cloned());
+        }
+    }
+
+    fn fetch<T, F>(
+        &mut self,
+        what: &'static str,
+        change: Change,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&Api, &str) -> F,
+        put: impl FnOnce(&mut Self, &str, T) + 'static,
+    ) where
+        T: 'static,
+        F: Future<Output = Result<T, banyan_client::ApiError>> + 'static,
+    {
+        let dir = self.directory.clone();
+        self.call_then(what, cx, |api| request(api, &dir), {
+            let dir = dir.clone();
+            move |state, answer, cx| {
+                if state.directory != dir {
+                    return;
+                }
+                put(state, &dir, answer);
+                cx.emit(Signal::Store(change));
+            }
+        });
+    }
+}
+
+async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
+    let (progress, steps) = async_channel::unbounded::<String>();
+    let watcher = this.clone();
+    let _progress = cx.spawn(async move |cx| {
+        while let Ok(step) = steps.recv().await {
+            let shown = watcher.update(cx, |state, cx| {
+                state.connection = Connection::Starting(step.into());
+                cx.emit(Signal::Connection);
+                cx.notify();
+            });
+            if shown.is_err() {
+                return;
+            }
+        }
+    });
+    let found = discovery::ensure(move |step| {
+        let _ = progress.try_send(step.to_owned());
+    })
+    .await
+    .and_then(Api::new);
+    let api = match found {
+        Ok(api) => api,
+        Err(error) => {
+            this.update(cx, |state, cx| {
+                state.connection = Connection::Failed(error.to_string().into());
+                cx.emit(Signal::Connection);
+                cx.notify();
+            })
+            .ok();
+            return;
+        }
+    };
+    let stream = events::subscribe(api.clone());
+    if this.update(cx, |state, _| state.api = Some(api)).is_err() {
+        return;
+    }
+    while let Ok(item) = stream.recv().await {
+        let alive = this.update(cx, |state, cx| match item {
+            StreamItem::Connected => {
+                state.connection = Connection::Live;
+                cx.emit(Signal::Connection);
+                state.refresh(cx);
+                cx.notify();
+            }
+            StreamItem::Event(event) => state.apply(&event, cx),
+            StreamItem::Disconnected { reason } => {
+                state.connection = Connection::Lost(reason.into());
+                state._search = Some(cx.spawn(async move |this, cx| find_again(this, cx).await));
+                cx.emit(Signal::Connection);
+                cx.notify();
+            }
+        });
+        if alive.is_err() {
+            return;
+        }
+    }
+}
+
+/// A restarted service may have a new address or password, which the old stream would never try.
+async fn find_again(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
+    loop {
+        cx.background_executor().timer(SEARCH_EVERY).await;
+        let known = this.read_with(cx, |state, _| {
+            let known = state.api.as_ref().map(|api| (api.endpoint().url.clone(), api.endpoint().password.clone()));
+            known.filter(|_| matches!(state.connection, Connection::Lost(_)))
+        });
+        let Ok(Some(known)) = known else { return };
+        let Ok(Some(found)) = discovery::discover().await else { continue };
+        if (found.url, found.password) == known {
+            continue;
+        }
+        this.update(cx, |state, cx| {
+            if matches!(state.connection, Connection::Lost(_)) {
+                state.connect(cx);
+            }
+        })
+        .ok();
+        return;
+    }
+}

@@ -480,3 +480,91 @@ jobs:
           if [ "${CHANNEL}" = "dev" ]; then
             echo "dev canary: published to the npm \`dev\` dist-tag only (no GitHub release)."
           fi
+
+  # BanyanCode Native (preview), Windows only. Separate job on purpose:
+  # `needs: publish` means the main release exists first (latest/next), and
+  # `continue-on-error` means a native build failure never blocks or delays
+  # the version and npm publishing above. Version and npm publishing are
+  # unchanged.
+  #
+  # latest/next: the publish job already created the GitHub release, so this
+  # job only uploads the zip and its checksum to it.
+  # dev: the publish job creates no GitHub release (npm `dev` dist-tag
+  # only), so this job creates a prerelease release for the tag carrying
+  # only the native Windows package.
+  # dry_run: the package is still built and packed, but nothing is uploaded.
+  native-windows:
+    name: Native Windows package
+    needs: [version, publish]
+    if: github.repository == 'EkagraAgarwal/BanyanCode' && needs.version.outputs.version != ''
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CHANNEL: ${{ needs.version.outputs.channel }}
+      DRY_RUN: ${{ needs.version.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-tags: true
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: "1.4.4"
+          install-flags: ''
+
+      - name: Setup Rust (pinned toolchain)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          CHANNEL="$(sed -n 's/.*channel *= *"\([^"]*\)".*/\1/p' packages/native/rust-toolchain.toml | head -n 1)"
+          rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt,clippy
+          rustup default "$CHANNEL"
+          cargo --version
+
+      - name: Restore cargo build cache
+        id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: packages/native/target
+          key: native-release-${{ runner.os }}-${{ hashFiles('packages/native/Cargo.lock', 'packages/native/rust-toolchain.toml') }}
+          restore-keys: |
+            native-release-${{ runner.os }}-
+
+      - name: Build and package BanyanCode Native (Windows)
+        shell: bash
+        run: bun packages/native/script/package.ts --target=windows-x64 --jobs=4
+
+      - name: Save cargo build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: packages/native/target
+          key: native-release-${{ runner.os }}-${{ hashFiles('packages/native/Cargo.lock', 'packages/native/rust-toolchain.toml') }}
+
+      - name: Upload native package to the GitHub release
+        if: env.DRY_RUN != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          ZIP="packages/native/dist/banyancode-native-windows-x64.zip"
+          ls -la "$ZIP" "$ZIP.sha256"
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release $TAG exists; uploading native assets."
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --prerelease \
+              --title "BanyanCode ${VERSION}" \
+              --notes "BanyanCode ${VERSION}. The main dev build is published to npm (dev dist-tag); this release carries the BanyanCode Native (preview) Windows package." \
+              --repo "$GH_REPO"
+          fi
+          gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber --repo "$GH_REPO"
