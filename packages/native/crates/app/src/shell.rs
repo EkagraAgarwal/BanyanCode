@@ -7,8 +7,8 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement, Subscription,
-    SystemNotification, TestSupportExt, Window, actions, div, px,
+    App, Context, Div, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement,
+    Subscription, SystemNotification, TestSupportExt, Window, actions, div, px,
 };
 
 use crate::alerts::Alerts;
@@ -186,7 +186,7 @@ impl Shell {
                 .w_full()
                 .pr_2()
                 .gap_3()
-                .child(
+                .child(clickable(
                     Button::new("toggle-sessions")
                         .ghost()
                         .small()
@@ -194,7 +194,7 @@ impl Shell {
                         .selected(settings.show_sessions)
                         .tooltip("Sessions")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
-                )
+                ))
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
@@ -202,23 +202,23 @@ impl Shell {
                 .when_some(context, |bar, used| {
                     bar.child(div().text_sm().text_color(p.muted).child(format!("{:.0}% of context", used * 100.0)))
                 })
-                .child(
+                .child(clickable(
                     Button::new("open-palette")
                         .ghost()
                         .small()
                         .icon(IconName::Search)
                         .tooltip("Search commands, sessions and files")
                         .on_click(cx.listener(|this, _, window, cx| palette::open(this.state.clone(), window, cx))),
-                )
-                .child(
+                ))
+                .child(clickable(
                     Button::new("open-settings")
                         .ghost()
                         .small()
                         .icon(IconName::Settings)
                         .tooltip("Settings")
                         .on_click(cx.listener(|this, _, window, cx| settings::open(this.state.clone(), window, cx))),
-                )
-                .child(
+                ))
+                .child(clickable(
                     Button::new("toggle-chat")
                         .ghost()
                         .small()
@@ -226,7 +226,7 @@ impl Shell {
                         .selected(settings.show_chat)
                         .tooltip("Chat")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat)),
-                ),
+                )),
         )
     }
 
@@ -446,4 +446,10 @@ impl Render for Shell {
                     })),
             )
     }
+}
+
+/// Keeps a control on the title bar out of the drag area behind it. Windows takes every press there as a
+/// window move, so without this a click never reaches the control.
+fn clickable(control: impl IntoElement) -> Div {
+    div().flex_none().occlude().child(control)
 }
