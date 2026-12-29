@@ -374,11 +374,17 @@ pub struct LimitsView {
     pub max_subagents: u32,
     pub limit: u32,
     pub default: u32,
+    pub swarm_mode: bool,
 }
 
 impl Default for LimitsView {
     fn default() -> Self {
-        Self { max_subagents: DEFAULT_MAX_SUBAGENTS, limit: MAX_SUBAGENTS_LIMIT, default: DEFAULT_MAX_SUBAGENTS }
+        Self {
+            max_subagents: DEFAULT_MAX_SUBAGENTS,
+            limit: MAX_SUBAGENTS_LIMIT,
+            default: DEFAULT_MAX_SUBAGENTS,
+            swarm_mode: false,
+        }
     }
 }
 
@@ -392,7 +398,8 @@ pub fn parse_limits(value: &Value) -> LimitsView {
         .min(limit);
     let max_subagents =
         number("maxSubagents").map(|number| clamp_subagents(number.trunc() as i64)).unwrap_or(default).min(limit);
-    LimitsView { max_subagents, limit, default }
+    let swarm_mode = value.get("swarmMode").and_then(Value::as_bool).unwrap_or(false);
+    LimitsView { max_subagents, limit, default, swarm_mode }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -697,12 +704,13 @@ mod tests {
         assert_eq!(parse_limits(&json!({})), LimitsView::default());
         assert_eq!(
             parse_limits(&json!({ "maxSubagents": -3, "maxSubagentsLimit": 50, "maxSubagentsDefault": "x" })),
-            LimitsView { max_subagents: 1, limit: 20, default: 5 }
+            LimitsView { max_subagents: 1, limit: 20, default: 5, swarm_mode: false }
         );
         assert_eq!(
             parse_limits(&json!({ "maxSubagents": 9, "maxSubagentsLimit": 12, "maxSubagentsDefault": 12 })),
-            LimitsView { max_subagents: 9, limit: 12, default: 12 }
+            LimitsView { max_subagents: 9, limit: 12, default: 12, swarm_mode: false }
         );
+        assert!(parse_limits(&json!({ "swarmMode": true })).swarm_mode);
         let bad = parse_limits_set(&json!({ "ok": false, "error": "Max subagents must be between 1 and 20" }));
         assert!(!bad.ok);
         assert_eq!(bad.error.as_deref(), Some("Max subagents must be between 1 and 20"));

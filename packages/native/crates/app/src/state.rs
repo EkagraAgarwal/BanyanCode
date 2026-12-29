@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
-use banyan_client::{Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, store::Store};
+use banyan_client::{
+    Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, session_tools, store::Store,
+};
 use futures::channel::oneshot;
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 
@@ -84,6 +86,8 @@ pub enum Signal {
     Playhead,
     /// The chat input should take over this text.
     Ask(SharedString),
+    /// Something the user asked for is done.
+    Done(SharedString),
     /// Something failed that the user should read.
     Notice(SharedString),
 }
@@ -295,6 +299,201 @@ impl AppState {
         cx.emit(Signal::Ask(format!("@{path} ").into()));
     }
 
+    /// Goes back to before the last user message and puts its text back in the message box.
+    pub fn undo_last_message(&mut self, cx: &mut Context<Self>) {
+        if self.demo.is_some() {
+            self.notice("Undoing a message is not available in the demo.", cx);
+            return;
+        }
+        let Some(id) = self.shown().cloned() else {
+            self.notice("Open a session first.", cx);
+            return;
+        };
+        let revert = self
+            .store
+            .session(&id)
+            .and_then(|session| session.info.revert.as_ref().map(|revert| revert.message.clone()));
+        let target = self
+            .store
+            .transcript(&id)
+            .and_then(|transcript| session_tools::undo_target(&transcript.messages, revert.as_deref()));
+        let Some((message, text)) = target else {
+            self.notice("There is no earlier message to undo.", cx);
+            return;
+        };
+        let Some(api) = self.api.clone() else {
+            self.notice("Could not undo the last message: the service is not connected.", cx);
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                api.interrupt(&id).await?;
+                api.wait_session(&id).await?;
+                api.stage_revert(&id, &message, true).await?;
+                Ok::<(), banyan_client::ApiError>(())
+            }
+            .await;
+            this.update(cx, |state, cx| match result {
+                // The banner over the message box says what happened.
+                Ok(()) => cx.emit(Signal::Ask(text.clone().into())),
+                Err(error) => state.notice(format!("Could not undo the last message: {error}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Steps forward from the last undo, or clears the revert mark at the end.
+    pub fn redo_message(&mut self, cx: &mut Context<Self>) {
+        if self.demo.is_some() {
+            self.notice("Redoing a message is not available in the demo.", cx);
+            return;
+        }
+        let Some(id) = self.shown().cloned() else {
+            self.notice("Open a session first.", cx);
+            return;
+        };
+        let revert = self
+            .store
+            .session(&id)
+            .and_then(|session| session.info.revert.as_ref().map(|revert| revert.message.clone()));
+        let messages = self.store.transcript(&id).map(|transcript| transcript.messages.as_slice()).unwrap_or_default();
+        let Some(action) = session_tools::redo_target(messages, revert.as_deref()) else {
+            self.notice("There is nothing to redo.", cx);
+            return;
+        };
+        match action {
+            session_tools::Redo::Clear => self.call_then(
+                "redo the last message",
+                cx,
+                |api| api.clear_revert(&id),
+                |state, (), cx| state.done("Went forward to the latest message.", cx),
+            ),
+            session_tools::Redo::Stage { message } => self.call_then(
+                "redo the last message",
+                cx,
+                |api| api.stage_revert(&id, &message, true),
+                |state, _, cx| state.done("Went forward one message.", cx),
+            ),
+        }
+    }
+
+    /// Asks the service to compact the open conversation.
+    pub fn compact_session(&mut self, cx: &mut Context<Self>) {
+        if self.demo.is_some() {
+            self.notice("Compacting the conversation is not available in the demo.", cx);
+            return;
+        }
+        let Some(id) = self.shown().cloned() else {
+            self.notice("Open a session first.", cx);
+            return;
+        };
+        self.call_then(
+            "compact the conversation",
+            cx,
+            |api| api.compact(&id),
+            |state, (), cx| state.done("Asked the service to compact this conversation.", cx),
+        );
+    }
+
+    /// Forks the open session and opens the copy.
+    pub fn fork_shown(&mut self, cx: &mut Context<Self>) {
+        if self.demo.is_some() {
+            self.notice("Forking a session is not available in the demo.", cx);
+            return;
+        }
+        let Some(id) = self.shown().cloned() else {
+            self.notice("Open a session first.", cx);
+            return;
+        };
+        self.call_then(
+            "fork the session",
+            cx,
+            |api| api.fork_session(&id, None),
+            |state, info, cx| {
+                let id = info.id.clone();
+                state.store.put_session(info);
+                cx.emit(Signal::Store(Change::Sessions));
+                state.open(id, cx);
+                state.done("Forked the session.", cx);
+            },
+        );
+    }
+
+    /// Re-reads configuration, then refreshes the lists the app shows.
+    pub fn reload_configuration(&mut self, cx: &mut Context<Self>) {
+        if self.demo.is_some() {
+            self.notice("Reloading configuration is not available in the demo.", cx);
+            return;
+        }
+        self.call_then(
+            "reload configuration",
+            cx,
+            |api| api.reload_configuration(),
+            |state, (), cx| {
+                state.refresh(cx);
+                state.done("Reloaded configuration and refreshed the lists.", cx);
+            },
+        );
+    }
+
+    /// Stops and starts the managed service, then connects again.
+    pub fn restart_service(&mut self, cx: &mut Context<Self>) {
+        if self.demo.is_some() {
+            self.notice("Restarting the service is not available in the demo.", cx);
+            return;
+        }
+        if discovery::uses_named_server() {
+            self.notice("The app is connected to a server address you set, so it cannot restart it.", cx);
+            return;
+        }
+        if self.api.is_none() {
+            self.notice("Could not restart the service: it is not connected.", cx);
+            return;
+        }
+        let (progress, steps) = async_channel::unbounded::<String>();
+        self._link = Some(cx.spawn(async move |this, cx| {
+            let watcher = this.clone();
+            let _progress = cx.spawn(async move |cx| {
+                while let Ok(step) = steps.recv().await {
+                    let shown = watcher.update(cx, |state, cx| {
+                        state.connection = Connection::Starting(step.into());
+                        cx.emit(Signal::Connection);
+                        cx.notify();
+                    });
+                    if shown.is_err() {
+                        return;
+                    }
+                }
+            });
+            let result = discovery::restart(move |step| {
+                let _ = progress.try_send(step.to_owned());
+            })
+            .await;
+            match result {
+                Ok(_) => {
+                    this.update(cx, |state, cx| {
+                        state.done("Restarted the service. Connecting again.", cx);
+                        state.connect(cx);
+                    })
+                    .ok();
+                }
+                Err(error) => {
+                    this.update(cx, |state, cx| {
+                        state.connection = Connection::Lost(error.to_string().into());
+                        cx.emit(Signal::Connection);
+                        state.notice(format!("Could not restart the service: {error}"), cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        }));
+        self.connection = Connection::Starting("Restarting the BanyanCode service".into());
+        cx.emit(Signal::Connection);
+        cx.notify();
+    }
+
     pub fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
         cx.emit(Signal::Stage);
@@ -318,6 +517,10 @@ impl AppState {
             self.focus_on(Some(session.clone()), cx);
         }
         self.seek(at, cx);
+    }
+
+    pub fn done(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        cx.emit(Signal::Done(text.into()));
     }
 
     pub fn notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

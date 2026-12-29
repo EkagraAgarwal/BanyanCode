@@ -783,6 +783,15 @@ pub struct ServerInfo {
     pub version: String,
     pub pid: u32,
     pub hostname: Option<String>,
+    pub urls: Vec<String>,
+}
+
+/// A single-use code that lets another device connect to this service.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PairingCode {
+    pub code: String,
+    pub expires_in: u64,
 }
 
 #[cfg(test)]

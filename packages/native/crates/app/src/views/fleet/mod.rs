@@ -1,6 +1,6 @@
 //! Agents: every agent in the open session, and races between lanes.
 
-mod card;
+pub(crate) mod card;
 mod compare;
 mod race;
 mod race_board;
@@ -67,7 +67,7 @@ impl Fleet {
                 this.refresh_remote(window, cx);
                 cx.notify();
             }
-            Signal::Notice(_) => {}
+            Signal::Done(_) | Signal::Notice(_) => {}
             _ => cx.notify(),
         })];
         let tick = cx.spawn(async move |this, cx| {

@@ -232,6 +232,35 @@ impl EnginePage {
         );
     }
 
+    fn set_swarm(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.demo(cx) {
+            self.limits.swarm_mode = on;
+            self.note = Some(
+                if on { "Turned swarm mode on in the demo." } else { "Turned swarm mode off in the demo." }.into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.send(
+            if on { "turn swarm mode on" } else { "turn swarm mode off" },
+            cx,
+            move |api, dir| api.swarm_mode_set(&dir, on),
+            move |this, answer, _cx| match answer {
+                Ok(value) => {
+                    let parsed = engine::parse_limits_set(&value);
+                    if parsed.ok {
+                        this.limits = parsed.limits;
+                        this.note = Some(if on { "Swarm mode is on." } else { "Swarm mode is off." }.into());
+                    } else {
+                        let reason = parsed.error.unwrap_or_else(|| "The service did not change swarm mode.".into());
+                        this.error = Some(reason.into());
+                    }
+                }
+                Err(_) => this.note = None,
+            },
+        );
+    }
+
     fn set_lsp(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.demo(cx) {
             if let Some(lsp) = &mut self.lsp {
@@ -590,6 +619,34 @@ impl Render for EnginePage {
                             .disabled(busy || max >= limit)
                             .on_click(cx.listener(move |this, _, _, cx| this.set_max(max + 1, cx))),
                     ),
+            )
+            .child(heading("Swarm mode", p))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(theme::toggle(
+                                "engine-swarm",
+                                "Swarm mode",
+                                self.limits.swarm_mode,
+                                busy,
+                                p,
+                                {
+                                    let view = cx.entity().downgrade();
+                                    move |on, _, cx| {
+                                        view.update(cx, |this, cx| this.set_swarm(on, cx)).ok();
+                                    }
+                                },
+                            ))
+                            .child(div().text_sm().child(if self.limits.swarm_mode { "On" } else { "Off" })),
+                    )
+                    .child(hint(
+                        "Lets agents split a task across helpers that work at the same time.",
+                        p,
+                    )),
             )
             .child(heading("Language servers", p))
             .child(

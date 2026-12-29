@@ -92,6 +92,9 @@ impl Shell {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe_in(&state, window, |shell, _, signal, window, cx| match signal {
+                Signal::Done(text) => {
+                    window.push_notification(Notification::success(text.clone()).shadow(Vec::new()), cx);
+                }
                 Signal::Notice(text) => {
                     window.push_notification(Notification::warning(text.clone()).shadow(Vec::new()), cx);
                 }

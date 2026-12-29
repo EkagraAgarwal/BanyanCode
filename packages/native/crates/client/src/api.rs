@@ -235,11 +235,11 @@ impl Api {
         }
     }
 
-    fn get(&self, segments: &[&str]) -> RequestBuilder {
+    pub(crate) fn get(&self, segments: &[&str]) -> RequestBuilder {
         self.request(Method::GET, segments).timeout(TIMEOUT)
     }
 
-    fn post(&self, segments: &[&str]) -> RequestBuilder {
+    pub(crate) fn post(&self, segments: &[&str]) -> RequestBuilder {
         self.request(Method::POST, segments).timeout(TIMEOUT)
     }
 
@@ -900,7 +900,7 @@ fn unreadable() -> ApiError {
     ApiError::new("Decode", "The BanyanCode service sent a response this app could not read.")
 }
 
-async fn decoded<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, ApiError> {
+pub(crate) async fn decoded<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, ApiError> {
     serde_json::from_slice(&send(request).await?).map_err(|error| {
         tracing::warn!(%error, "a response had an unexpected shape");
         unreadable()

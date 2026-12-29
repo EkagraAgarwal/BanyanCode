@@ -49,6 +49,64 @@ pub async fn discover() -> anyhow::Result<Option<Endpoint>> {
     Ok(runtime::spawn(find()).await)
 }
 
+/// True when the user pointed the app at a server with `BANYANCODE_SERVER_URL`.
+pub fn uses_named_server() -> bool {
+    named().is_some()
+}
+
+/// Ways the managed service can be restarted: stops the service this app manages and starts it again.
+pub async fn restart(on_progress: impl Fn(&str) + Send + Sync + 'static) -> anyhow::Result<Endpoint> {
+    runtime::spawn(async move {
+        if named().is_some() {
+            bail!("The app is connected to a server address you set, so it cannot restart that server.");
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let program = executable(std::env::split_paths(&path)).context(NOT_INSTALLED)?;
+        on_progress("Restarting the BanyanCode service");
+
+        let log = std::env::temp_dir().join(format!("banyancode-restart-{}.log", std::process::id()));
+        let mut command = tokio::process::Command::new(&program);
+        command
+            .args(["service", "restart"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from));
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = command.spawn().with_context(|| format!("Could not run {}.", program.display()))?;
+
+        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+        let mut failure = None;
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                if status.success() {
+                    if let Some(endpoint) = find().await {
+                        let _ = tokio::fs::remove_file(&log).await;
+                        return Ok(endpoint);
+                    }
+                    failure = Some(None);
+                } else {
+                    failure = Some(last_line(&log).await);
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let _ = tokio::fs::remove_file(&log).await;
+        match failure {
+            Some(Some(line)) => bail!("The BanyanCode service did not restart: {line}"),
+            Some(None) => {
+                bail!("The BanyanCode service did not restart. Run banyancode service restart to see why.")
+            }
+            None => {
+                let _ = child.start_kill();
+                bail!("The BanyanCode service did not restart within 30 seconds. Try again in a moment.")
+            }
+        }
+    })
+    .await
+}
+
 /// Like [`discover`], but runs `banyancode service start` when nothing answers.
 pub async fn ensure(on_progress: impl Fn(&str) + Send + Sync + 'static) -> anyhow::Result<Endpoint> {
     runtime::spawn(async move {

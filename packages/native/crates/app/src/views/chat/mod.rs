@@ -83,7 +83,12 @@ impl Chat {
                     }
                     Signal::Store(Change::Session(_) | Change::Sessions | Change::Catalog) => true,
                     Signal::Active | Signal::Focus | Signal::Playhead => true,
-                    Signal::Store(_) | Signal::Stage | Signal::Connection | Signal::Notice(_) | Signal::Ask(_) => false,
+                    Signal::Store(_)
+                    | Signal::Stage
+                    | Signal::Connection
+                    | Signal::Done(_)
+                    | Signal::Notice(_)
+                    | Signal::Ask(_) => false,
                 };
                 if relevant {
                     this.dirty = true;
