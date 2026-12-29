@@ -408,7 +408,7 @@ impl Render for Fleet {
             let mut list = v_flex()
                 .gap_2()
                 .p_4()
-                .rounded(px(10.))
+                .rounded(p.corners.large)
                 .border_1()
                 .border_color(p.line)
                 .bg(p.raised)
@@ -441,7 +441,7 @@ impl Render for Fleet {
                 v_flex()
                     .gap_2()
                     .p_4()
-                    .rounded(px(10.))
+                    .rounded(p.corners.large)
                     .border_1()
                     .border_color(p.line)
                     .bg(p.raised)
@@ -644,10 +644,9 @@ impl Fleet {
         if data.tools.is_empty() {
             inner = inner.child(div().text_xs().text_color(p.faint).child("No tool calls yet"));
         } else {
-            let strip = data
-                .tools
-                .iter()
-                .map(|kind| div().w(px(10.)).h(px(4.)).rounded_full().flex_none().bg(p.tool(*kind)).into_any_element());
+            let strip = data.tools.iter().map(|kind| {
+                div().w(px(10.)).h(px(4.)).rounded(p.corners.small).flex_none().bg(p.tool(*kind)).into_any_element()
+            });
             inner = inner.child(h_flex().gap(px(2.)).children(strip));
         }
         let label = changes_label(self.diffs.get(&data.id).map(|diffs| diffs.as_slice()));
@@ -710,7 +709,7 @@ impl Fleet {
             );
         }
         let mut outer = div()
-            .rounded(px(10.))
+            .rounded(p.corners.large)
             .border_1()
             .border_color(if data.bucket == Bucket::NeedsYou { p.amber } else { p.line })
             .bg(p.raised)

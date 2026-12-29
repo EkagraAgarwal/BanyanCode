@@ -10,10 +10,21 @@
 mod marks;
 mod shape;
 mod voxel;
+mod water;
 
-pub use marks::{Neighbour, Sapling, Tag, saplings};
+pub use marks::Tag;
 pub use shape::Tree;
-pub use voxel::{Facet, Tone, VoxelFrame, Voxels, orbit, pan, zoom_at};
+pub use voxel::{Facet, RESTING, Tone, VoxelFrame, Voxels, orbit, pan, zoom_at};
+
+/// Which tree the lead and each subagent gets. The grove's "Tree shape" setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// Wide banyan: fluted trunk, two rings of limbs, lobed canopy.
+    #[default]
+    Banyan,
+    /// Stacked pads on a straight trunk, one crown per layer.
+    Layered,
+}
 
 /// What a limb's agent is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +59,20 @@ pub enum Role {
     Grass,
     /// Sides of the island.
     Soil,
+    /// Grey stone in the soil and as rocks.
+    Stone,
+    /// Pale rim around the pond.
+    Sand,
+    /// Dry grass on a failed agent's island.
+    Dry,
+    /// Pond, stream and waterfall. Its tones shift with the flow, see `water`.
+    Water,
+    /// A small flower cube on the grass. `pick` chooses among three colours.
+    Flower,
+    /// Blue packets and lamps that show an agent is working.
+    Signal,
+    /// The little figure standing on a subagent island.
+    Worker,
 }
 
 /// One agent. `parent` is an index into the same slice; the first entry is the lead.

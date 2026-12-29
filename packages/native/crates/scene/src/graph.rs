@@ -6,6 +6,7 @@
 //! near O(n log n): neighbour searches go through spatial grids, not
 //! all-pairs scans (except inside tiny clusters, where that is cheaper).
 
+use crate::cells::{Cells, Key};
 use crate::math::{Rng, V2, V3, v2, v3};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -37,12 +38,26 @@ pub struct Node {
     pub degree_out: u32,
 }
 
+/// One folder inside a district, as the rectangle its files were packed into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubRect {
+    pub path: String,
+    /// Low corner in ground coordinates (x, y-as-ground).
+    pub low: V2,
+    pub high: V2,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cluster {
     pub path: String,
     pub label: String,
     pub center: V3,
     pub radius: f32,
+    /// Half extents of a flat district plate. Round clusters use (radius, radius).
+    pub half: V2,
+    /// Whether this cluster is a flat rectangular district rather than a round folder cluster.
+    pub flat: bool,
+    pub subs: Vec<SubRect>,
     pub depth: u32,
     pub members: Vec<u32>,
     /// Stable hue slot 0..7 by top folder.
@@ -72,23 +87,79 @@ pub struct Graph {
     pub clusters: Vec<Cluster>,
     pub edges: Vec<Edge>,
     adj: Vec<Vec<(u32, bool)>>,
-    out_adj: Vec<Vec<u32>>,
     in_adj: Vec<Vec<u32>>,
     path_map: HashMap<String, u32>,
     path_map_lower: HashMap<String, u32>,
     lower_paths: Vec<String>,
-    grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Files by name in small letters, for paths that lost their first folders.
+    by_name: HashMap<String, Vec<u32>>,
+    grid: FlatGrid,
     grid_cell: f32,
     edge_order: Vec<u32>,
+    /// Every file, the busiest first, and where each one stands in that order.
+    node_order: Vec<u32>,
+    node_rank: Vec<u32>,
     cluster_order: Vec<u32>,
     median_radius: f32,
     max_radius: f32,
     box_bounds: (V3, V3),
 }
 
-const GOLDEN: f32 = 2.3999632;
+/// Items by cell, sorted, so the cells of a view can be walked without asking for the empty ones.
+#[derive(Clone, Debug, PartialEq)]
+struct FlatGrid {
+    /// Cells that hold something and where their items start in `items`.
+    cells: Vec<((i32, i32), u32)>,
+    items: Vec<u32>,
+}
 
-type Grid3 = HashMap<(i32, i32, i32), Vec<u32>>;
+impl FlatGrid {
+    fn new(keys: impl Iterator<Item = (i32, i32)>) -> Self {
+        let mut placed: Vec<((i32, i32), u32)> = keys.zip(0u32..).collect();
+        placed.sort_unstable();
+        let mut cells: Vec<((i32, i32), u32)> = Vec::new();
+        for (start, (key, _)) in placed.iter().enumerate() {
+            if cells.last().is_none_or(|(known, _)| known != key) {
+                cells.push((*key, start as u32));
+            }
+        }
+        Self { cells, items: placed.into_iter().map(|(_, item)| item).collect() }
+    }
+
+    /// The items of every cell from `low` to `high`, both included, a cell at a time.
+    fn within(&self, low: (i32, i32), high: (i32, i32)) -> impl Iterator<Item = &[u32]> {
+        let after = |key: (i32, i32)| self.cells.partition_point(|(known, _)| *known < key);
+        let mut ix = after(low);
+        std::iter::from_fn(move || {
+            loop {
+                let ((x, y), start) = *self.cells.get(ix)?;
+                if x > high.0 || low.1 > high.1 {
+                    return None;
+                }
+                if y < low.1 {
+                    ix = after((x, low.1));
+                } else if y > high.1 {
+                    ix = after((x + 1, low.1));
+                } else {
+                    ix += 1;
+                    let end = self.cells.get(ix).map_or(self.items.len(), |(_, end)| *end as usize);
+                    return Some(&self.items[start as usize..end]);
+                }
+            }
+        })
+    }
+}
+
+/// The place of every item of an order.
+fn rank_of(order: &[u32]) -> Vec<u32> {
+    let mut rank = vec![0; order.len()];
+    for (place, ix) in order.iter().enumerate() {
+        rank[*ix as usize] = place as u32;
+    }
+    rank
+}
+
+const GOLDEN: f32 = 2.3999632;
 
 type SearchKey = (u8, usize, usize, usize, u32, u32);
 
@@ -98,6 +169,11 @@ fn normalize(path: &str) -> String {
         out.pop();
     }
     out
+}
+
+/// Without the "./" that some tools write in front.
+fn from_here(path: &str) -> &str {
+    path.trim_start_matches("./")
 }
 
 fn is_absolute(path: &str) -> bool {
@@ -145,7 +221,14 @@ fn sanitize_weight(weight: f32) -> f32 {
 }
 
 fn cell_of(value: f32, cell: f32) -> i32 {
-    (value / cell).floor().clamp(-1_000_000.0, 1_000_000.0) as i32
+    // Not `floor`: on x86-64 without SSE4.1 that is a library call, and a layout does millions of these.
+    let scaled = (value / cell).clamp(-1_000_000.0, 1_000_000.0);
+    let cut = scaled as i32;
+    cut - i32::from(scaled < cut as f32)
+}
+
+fn cell_at(pos: V3, cell: f32, three_d: bool) -> Key {
+    (cell_of(pos.x, cell), cell_of(pos.y, cell), if three_d { cell_of(pos.z, cell) } else { 0 })
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -193,6 +276,7 @@ struct Folder {
     direct: Vec<u32>,
 }
 
+#[derive(Clone)]
 struct RawCluster {
     path: String,
     members: Vec<u32>,
@@ -256,6 +340,429 @@ fn build_clusters(files: &[FileInput]) -> Vec<RawCluster> {
         cluster.members.sort_unstable();
     }
     raw
+}
+
+/// The first `depth` folders of a path, or the whole path when it is shallower.
+fn prefix_of(path: &str, depth: usize) -> String {
+    components(path).into_iter().take(depth).collect::<Vec<_>>().join("/")
+}
+
+/// Enough districts to read on one screen: about 24 for a thousand files,
+/// about 41 for seven thousand, never more than 44.
+fn district_target(files: usize) -> usize {
+    (((files as f32).sqrt() * 0.5) as usize).clamp(24, 44)
+}
+
+/// Groups folder clusters into districts by a shared folder prefix, then
+/// merges districts that hold only a handful of files into their parent, so
+/// a large repository reads as a few dozen blocks instead of hundreds of dots.
+fn district_groups(raw: Vec<RawCluster>, total: usize) -> Vec<RawCluster> {
+    let target = district_target(total);
+    if raw.len() <= target {
+        return raw;
+    }
+    // Split by top folder first, then go as deep inside each top folder as
+    // that folder's share of the district budget allows. One big top folder
+    // (a whole monorepo under `packages/`) must not become a single plate.
+    let mut tops: BTreeMap<String, Vec<RawCluster>> = BTreeMap::new();
+    for cluster in raw {
+        let top = components(&cluster.path).first().copied().unwrap_or("").to_string();
+        tops.entry(top).or_default().push(cluster);
+    }
+    let mut groups: BTreeMap<String, Vec<RawCluster>> = BTreeMap::new();
+    for (top, clusters) in tops {
+        if top.is_empty() {
+            groups.insert(String::new(), clusters);
+            continue;
+        }
+        let inside: usize = clusters.iter().map(|cluster| cluster.members.len()).sum();
+        let share = ((target as f32 * inside as f32 / total.max(1) as f32).round() as usize).max(1);
+        let mut depth = 1usize;
+        for candidate in 2..=8usize {
+            let mut keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for cluster in &clusters {
+                keys.insert(prefix_of(&cluster.path, candidate));
+            }
+            if keys.len() <= share {
+                depth = candidate;
+            } else {
+                break;
+            }
+        }
+        for cluster in clusters {
+            groups.entry(prefix_of(&cluster.path, depth)).or_default().push(cluster);
+        }
+    }
+    let size = |clusters: &[RawCluster]| clusters.iter().map(|cluster| cluster.members.len()).sum::<usize>();
+    // Keep splitting the district with the most files into its child folders,
+    // until there are enough districts and none holds more than about 6% of
+    // the files. One top folder must never become a single plate.
+    let tiny_split = (total / 300).max(6);
+    loop {
+        if groups.len() >= 45 {
+            break;
+        }
+        let pick = groups
+            .iter()
+            .max_by(|a, b| size(a.1).cmp(&size(b.1)).then_with(|| b.0.cmp(a.0)))
+            .map(|(path, clusters)| (path.clone(), (*clusters).clone()));
+        let Some((path, clusters)) = pick else { break };
+        if groups.len() >= 25 && size(&clusters) * 100 <= total * 6 {
+            break;
+        }
+        let depth = components(&path).len();
+        let mut children: BTreeMap<String, Vec<RawCluster>> = BTreeMap::new();
+        for cluster in &clusters {
+            let key = if components(&cluster.path).len() > depth {
+                prefix_of(&cluster.path, depth + 1)
+            } else {
+                path.clone()
+            };
+            children.entry(key).or_default().push(cluster.clone());
+        }
+        // Child folders too small for a plate stay in their parent district.
+        let keys: Vec<String> = children.keys().cloned().collect();
+        for key in keys {
+            if key == path {
+                continue;
+            }
+            if size(&children[&key]) < tiny_split {
+                let rest = children.remove(&key).unwrap_or_default();
+                children.entry(path.clone()).or_default().extend(rest);
+            }
+        }
+        if children.len() < 2 {
+            // Nothing peels off: walk down when every file sits under one child folder.
+            let only = children.keys().next().cloned().unwrap_or_default();
+            if only == path {
+                break;
+            }
+            groups.remove(&path);
+            groups.entry(only).or_default().extend(clusters);
+            continue;
+        }
+        groups.remove(&path);
+        for (child, members) in children {
+            groups.entry(child).or_default().extend(members);
+        }
+    }
+    // Tiny districts join their parent, so no plate is left with a few files.
+    let tiny = (total / target / 14).max(6);
+    loop {
+        let pick = groups
+            .iter()
+            .filter(|(path, clusters)| !path.is_empty() && size(clusters) < tiny)
+            .min_by(|a, b| size(a.1).cmp(&size(b.1)).then_with(|| a.0.cmp(b.0)));
+        let Some((path, clusters)) = pick.map(|(path, clusters)| (path.clone(), (*clusters).clone())) else { break };
+        groups.remove(&path);
+        let parent = parent_of(&path);
+        groups.entry(parent).or_default().extend(clusters);
+    }
+    // A shallow repository can still have too many top folders; merge the smallest upward.
+    while groups.len() > target {
+        let pick = groups
+            .iter()
+            .filter(|(path, _)| !path.is_empty())
+            .min_by(|a, b| size(a.1).cmp(&size(b.1)).then_with(|| a.0.cmp(b.0)));
+        let Some((path, clusters)) = pick.map(|(path, clusters)| (path.clone(), (*clusters).clone())) else { break };
+        groups.remove(&path);
+        let parent = parent_of(&path);
+        groups.entry(parent).or_default().extend(clusters);
+    }
+    groups
+        .into_iter()
+        .map(|(path, clusters)| {
+            let mut members: Vec<u32> = clusters.into_iter().flat_map(|cluster| cluster.members).collect();
+            members.sort_unstable();
+            RawCluster { path, members }
+        })
+        .collect()
+}
+
+/// The short distinctive tail of a district path: "core/src" for a deep
+/// district, just "session-ui" for a district one folder under the root.
+fn district_label(path: &str) -> String {
+    let parts = components(path);
+    match parts.len() {
+        0 => "root".to_string(),
+        1 | 2 => parts[parts.len() - 1].to_string(),
+        _ => format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]),
+    }
+}
+
+/// Packs every district into a tidy rectangle (files in rows inside their
+/// folder rows) and shelves the rectangles into one wide city. Plain shelf
+/// packing, no relaxation: the layout is O(n log n) and never overlaps.
+/// How wide a block is drawn, in radii. Matches the app's SIDE.
+const DRAWN_SIDE: f32 = 1.45;
+/// A block side as a share of its cell, so plate shows between blocks.
+const BLOCK_SHARE: f32 = 0.70;
+
+fn place_rect_districts(nodes: &mut [Node], clusters: &mut [Cluster], aspect: f32) {
+    if nodes.is_empty() || clusters.is_empty() {
+        return;
+    }
+    let mut radii: Vec<f32> = nodes.iter().map(|node| node.radius).collect();
+    radii.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median_r = radii[radii.len() / 2];
+    let cell = |r: f32| DRAWN_SIDE * r / BLOCK_SHARE;
+    let median_cell = cell(median_r);
+    let gutter = median_cell * 1.15;
+    let pad = median_cell * 0.85;
+
+    // One area per district, from the cells its files need plus the plate margin.
+    let mut areas: Vec<f32> = Vec::with_capacity(clusters.len());
+    for cluster in clusters.iter() {
+        let cells: f32 = cluster
+            .members
+            .iter()
+            .map(|m| {
+                let c = cell(nodes[*m as usize].radius);
+                c * c
+            })
+            .sum();
+        let inner = (cells * 1.65).sqrt() + 2.0 * pad + gutter;
+        areas.push(inner * inner);
+    }
+    // A squarified treemap over the city rectangle: districts stay close to
+    // square, and the rectangle ratio is chosen so the city's projection
+    // fills a wide window.
+    let total_area: f32 = areas.iter().sum();
+    let city_w = (total_area * aspect.clamp(0.2, 4.0)).sqrt().max(1.0);
+    let city_h = (total_area / city_w).max(1.0);
+    let rects = squarify(city_w, city_h, &areas);
+
+    // Hues first, busiest neighbourhoods first, so touching districts never
+    // share one (or a near-identical green or red).
+    let rect_of = |ix: usize| -> (V2, V2) {
+        let (rx, ry, rw, rh) = rects[ix];
+        let size = v2((rw - gutter).max(median_cell), (rh - gutter).max(median_cell));
+        (v2(rx + (rw - size.x) * 0.5, ry + (rh - size.y) * 0.5), size)
+    };
+    let neighbours = |a: usize, b: usize| -> bool {
+        let (oa, sa) = rect_of(a);
+        let (ob, sb) = rect_of(b);
+        (oa.x + sa.x * 0.5 - (ob.x + sb.x * 0.5)).abs() < (sa.x + sb.x) * 0.68 + gutter * 3.4
+            && (oa.y + sa.y * 0.5 - (ob.y + sb.y * 0.5)).abs() < (sa.y + sb.y) * 0.68 + gutter * 3.4
+    };
+    let mut hue_order: Vec<usize> = (0..clusters.len()).collect();
+    hue_order
+        .sort_by_key(|ix| std::cmp::Reverse((0..clusters.len()).filter(|j| *j != *ix && neighbours(*ix, *j)).count()));
+    let mut assigned = vec![0u8; clusters.len()];
+    let mut done = vec![false; clusters.len()];
+    for ix in hue_order {
+        let mut hue = 0u8;
+        'slots: for cand in 0..8u8 {
+            for j in 0..clusters.len() {
+                if done[j] && neighbours(ix, j) {
+                    let other = assigned[j];
+                    if other == cand || matches!((other.min(cand), other.max(cand)), (0, 5) | (4, 5) | (4, 7)) {
+                        continue 'slots;
+                    }
+                }
+            }
+            hue = cand;
+            break;
+        }
+        assigned[ix] = hue;
+        done[ix] = true;
+    }
+
+    // Read districts in the order they are met scanning the city, so hues are
+    // handed out in packing order.
+    let mut order: Vec<usize> = (0..clusters.len()).collect();
+    order.sort_by(|a, b| {
+        let (ra, rb) = (rects[*a], rects[*b]);
+        ra.1.partial_cmp(&rb.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| ra.0.partial_cmp(&rb.0).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.cmp(b))
+    });
+    for (slotix, ix) in order.iter().enumerate() {
+        let (rx, ry, rw, rh) = rects[*ix];
+        let outer = v2((rw - gutter).max(median_cell), (rh - gutter).max(median_cell));
+        let outer_origin = v2(rx + (rw - outer.x) * 0.5, ry + (rh - outer.y) * 0.5);
+        let inner = v2((outer.x - 2.0 * pad).max(median_cell), (outer.y - 2.0 * pad).max(median_cell));
+
+        // Files on a tidy grid grouped by subfolder, inside the district rect.
+        let mut by_folder: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        for member in &clusters[*ix].members {
+            by_folder.entry(parent_of(&nodes[*member as usize].path)).or_default().push(*member);
+        }
+        let pack = |pitch_scale: f32| -> (Vec<(u32, V2)>, Vec<SubRect>, f32, f32) {
+            // One shelf pass in folder order. A folder starts a new row only
+            // when the row is already mostly full, so small folders share rows
+            // instead of wasting them; each folder keeps its bounding box.
+            let mut local: Vec<(u32, V2)> = Vec::new();
+            let mut boxes: BTreeMap<String, (f32, f32, f32, f32)> = BTreeMap::new();
+            let (mut x, mut row_y, mut row_h, mut used_w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for (folder, mut members) in by_folder.clone() {
+                members.sort_by(|a, b| {
+                    let deg = |m: &u32| nodes[*m as usize].degree_in + nodes[*m as usize].degree_out;
+                    deg(b).cmp(&deg(a)).then_with(|| nodes[*a as usize].path.cmp(&nodes[*b as usize].path))
+                });
+                if x > inner.x * 0.85 {
+                    used_w = used_w.max(x);
+                    x = 0.0;
+                    row_y += row_h * 1.08;
+                    row_h = 0.0;
+                }
+                for member in &members {
+                    let p = cell(nodes[*member as usize].radius) * pitch_scale;
+                    if x > 0.0 && x + p > inner.x {
+                        used_w = used_w.max(x);
+                        x = 0.0;
+                        row_y += row_h * 1.08;
+                        row_h = 0.0;
+                    }
+                    let at = v2(x + p * 0.5, row_y + p * 0.5);
+                    local.push((*member, at));
+                    let bounds = boxes.entry(folder.clone()).or_insert((
+                        at.x - p * 0.5,
+                        at.y - p * 0.5,
+                        at.x + p * 0.5,
+                        at.y + p * 0.5,
+                    ));
+                    bounds.0 = bounds.0.min(at.x - p * 0.5);
+                    bounds.1 = bounds.1.min(at.y - p * 0.5);
+                    bounds.2 = bounds.2.max(at.x + p * 0.5);
+                    bounds.3 = bounds.3.max(at.y + p * 0.5);
+                    x += p;
+                    row_h = row_h.max(p);
+                }
+            }
+            used_w = used_w.max(x);
+            let subs = boxes
+                .into_iter()
+                .map(|(path, (lx, ly, hx, hy))| SubRect { path, low: v2(lx, ly), high: v2(hx, hy) })
+                .collect();
+            (local, subs, used_w, row_y + row_h)
+        };
+        let mut packed = pack(1.0);
+        if packed.3 > inner.y {
+            packed = pack(0.85);
+        }
+        if packed.3 > inner.y {
+            packed = pack(0.72);
+        }
+        let (mut local, mut subs, used_w, used_h) = packed;
+        // Last resort for a stubborn rectangle: squeeze the grid into it.
+        let sx = if used_w > inner.x && used_w > 0.0 { inner.x / used_w } else { 1.0 };
+        let sy = if used_h > inner.y && used_h > 0.0 { inner.y / used_h } else { 1.0 };
+        if sx < 1.0 || sy < 1.0 {
+            for (_, at) in local.iter_mut() {
+                *at = v2(at.x * sx, at.y * sy);
+            }
+            for sub in subs.iter_mut() {
+                sub.low = v2(sub.low.x * sx, sub.low.y * sy);
+                sub.high = v2(sub.high.x * sx, sub.high.y * sy);
+            }
+        }
+        // The plate is sized from its content, plus a strip for its name, centred in the treemap rect.
+        let strip = median_cell * 0.6;
+        let size = v2((used_w * sx + 2.0 * pad).min(outer.x), (used_h * sy + 2.0 * pad + strip).min(outer.y));
+        let origin = outer_origin + (outer - size) * 0.5;
+
+        let hue = assigned[*ix];
+        let _ = slotix;
+        let cluster = &mut clusters[*ix];
+        cluster.center = v3(origin.x + size.x * 0.5, origin.y + size.y * 0.5, 0.0);
+        cluster.half = v2(size.x * 0.5, size.y * 0.5);
+        cluster.radius = cluster.half.length();
+        cluster.flat = true;
+        cluster.hue = hue;
+        cluster.subs = subs
+            .into_iter()
+            .map(|sub| SubRect {
+                path: sub.path.clone(),
+                low: origin + v2(pad, pad) + sub.low,
+                high: origin + v2(pad, pad) + sub.high,
+            })
+            .collect();
+        for (member, at) in &local {
+            nodes[*member as usize].at = v3(origin.x + pad + at.x, origin.y + pad + at.y, 0.0);
+        }
+    }
+}
+
+/// Squarified treemap: one (x, y, width, height) per area, in input order,
+/// tiling the rectangle while keeping every piece close to square.
+fn squarify(width: f32, height: f32, areas: &[f32]) -> Vec<(f32, f32, f32, f32)> {
+    let mut out = vec![(0.0f32, 0.0f32, 0.0f32, 0.0f32); areas.len()];
+    let total: f32 = areas.iter().sum();
+    if total <= 0.0 || width <= 0.0 || height <= 0.0 {
+        return out;
+    }
+    let scale = width * height / total;
+    let mut order: Vec<usize> = (0..areas.len()).collect();
+    order.sort_by(|a, b| areas[*b].total_cmp(&areas[*a]).then_with(|| a.cmp(b)));
+    let worst = |row: &[(usize, f32)], side: f32| -> f32 {
+        let sum: f32 = row.iter().map(|entry| entry.1).sum();
+        if sum <= 0.0 || side <= 0.0 {
+            return f32::INFINITY;
+        }
+        row.iter()
+            .map(|entry| {
+                let a = entry.1.max(f32::MIN_POSITIVE);
+                (side * side * a / (sum * sum)).max(sum * sum / (side * side * a))
+            })
+            .fold(0.0, f32::max)
+    };
+    let (mut x, mut y, mut w, mut h) = (0.0f32, 0.0f32, width, height);
+    let mut row: Vec<(usize, f32)> = Vec::new();
+    fn layout_row(
+        row: &mut Vec<(usize, f32)>,
+        out: &mut [(f32, f32, f32, f32)],
+        x: &mut f32,
+        y: &mut f32,
+        w: &mut f32,
+        h: &mut f32,
+    ) {
+        let sum: f32 = row.iter().map(|entry| entry.1).sum();
+        if sum <= 0.0 {
+            row.clear();
+            return;
+        }
+        if *w >= *h {
+            let sw = sum / *h;
+            let mut cy = *y;
+            for (ix, a) in row.drain(..) {
+                let hh = a / sw;
+                out[ix] = (*x, cy, sw, hh);
+                cy += hh;
+            }
+            *x += sw;
+            *w -= sw;
+        } else {
+            let sh = sum / *w;
+            let mut cx = *x;
+            for (ix, a) in row.drain(..) {
+                let ww = a / sh;
+                out[ix] = (cx, *y, ww, sh);
+                cx += ww;
+            }
+            *y += sh;
+            *h -= sh;
+        }
+    }
+    for ix in order {
+        let a = (areas[ix] * scale).max(f32::MIN_POSITIVE);
+        if row.is_empty() {
+            row.push((ix, a));
+            continue;
+        }
+        let side = w.min(h);
+        let mut grown = row.clone();
+        grown.push((ix, a));
+        if worst(&row, side) < worst(&grown, side) {
+            layout_row(&mut row, &mut out, &mut x, &mut y, &mut w, &mut h);
+            row.push((ix, a));
+        } else {
+            row.push((ix, a));
+        }
+    }
+    layout_row(&mut row, &mut out, &mut x, &mut y, &mut w, &mut h);
+    out
 }
 
 fn clean_edges(edges: Vec<EdgeInput>, n: usize) -> Vec<EdgeInput> {
@@ -561,33 +1068,18 @@ fn separate_clusters(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f
     let max_r = radii.iter().fold(0.0f32, |m, r| m.max(*r));
     if max_r <= 2.5 * (cell * 0.5) {
         let grid_cell = (2.0 * max_r).max(0.05);
+        let mut grid = Cells::default();
         for _sweep in 0..max_sweeps {
-            let mut grid: Grid3 = HashMap::with_capacity(count * 2);
-            for (ix, pos) in positions.iter().enumerate() {
-                let key = (
-                    cell_of(pos.x, grid_cell),
-                    cell_of(pos.y, grid_cell),
-                    if three_d { cell_of(pos.z, grid_cell) } else { 0 },
-                );
-                grid.entry(key).or_default().push(ix as u32);
-            }
+            grid.fill(positions.iter().enumerate().map(|(ix, pos)| (cell_at(*pos, grid_cell, three_d), ix as u32)));
             let mut max_overlap = 0.0f32;
             for i in 0..count {
-                let pos_i = positions[i];
-                let (cx, cy, cz) = (
-                    cell_of(pos_i.x, grid_cell),
-                    cell_of(pos_i.y, grid_cell),
-                    if three_d { cell_of(pos_i.z, grid_cell) } else { 0 },
-                );
+                let (cx, cy, cz) = cell_at(positions[i], grid_cell, three_d);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         let z_range: &[i32] = if three_d { &[-1, 0, 1] } else { &[0] };
                         for dz in z_range {
-                            let Some(members) = grid.get(&(cx + dx, cy + dy, cz + dz)) else {
-                                continue;
-                            };
-                            for &j_raw in members.iter() {
-                                let j = j_raw as usize;
+                            for j in grid.at((cx + dx, cy + dy, cz + dz)) {
+                                let j = j as usize;
                                 if j > i {
                                     max_overlap = max_overlap.max(push_apart(positions, i, j, radii, three_d));
                                 }
@@ -609,50 +1101,49 @@ fn separate_clusters(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f
         }
         return;
     }
-    let mut near: Vec<usize> = Vec::new();
+    // A disc covers a box of cells. Flat ones would lie in the same layers around zero, so they share one layer
+    // here, but the lowest layer a pair would have met in still decides which pair is pushed apart first.
+    let span = |value: f32, r: f32| cell_of(value - r, cell)..=cell_of(value + r, cell);
+    let lowest: Vec<i32> = radii.iter().map(|r| if three_d { 0 } else { cell_of(-r, cell) }).collect();
     let mut stamp = vec![0u32; count];
+    let mut near: Vec<(i32, u32)> = Vec::new();
+    let (mut grid, mut entries): (Cells, Vec<(Key, u32)>) = Default::default();
     for sweep in 0..max_sweeps {
-        let mut grid: Grid3 = HashMap::with_capacity(count * 4);
-        for (ix, pos) in positions.iter().enumerate() {
-            let r = radii[ix];
-            let (x0, x1) = (cell_of(pos.x - r, cell), cell_of(pos.x + r, cell));
-            let (y0, y1) = (cell_of(pos.y - r, cell), cell_of(pos.y + r, cell));
-            let (z0, z1) = if three_d { (cell_of(pos.z - r, cell), cell_of(pos.z + r, cell)) } else { (0, 0) };
-            for cx in x0..=x1 {
-                for cy in y0..=y1 {
-                    for cz in z0..=z1 {
-                        grid.entry((cx, cy, cz)).or_default().push(ix as u32);
-                    }
+        entries.clear();
+        for (ix, (pos, r)) in positions.iter().zip(radii).enumerate() {
+            for cx in span(pos.x, *r) {
+                for cy in span(pos.y, *r) {
+                    let layers = if three_d { span(pos.z, *r) } else { 0..=0 };
+                    entries.extend(layers.map(|cz| ((cx, cy, cz), ix as u32)));
                 }
             }
         }
+        // Filled front to back, so each cell lists its highest index first.
+        grid.clear(entries.len());
+        entries.iter().for_each(|(key, ix)| grid.push(*key, *ix));
         let mut max_overlap = 0.0f32;
         for i in 0..count {
             let mark = sweep as u32 * count as u32 + i as u32 + 1;
             if mark == u32::MAX {
                 stamp.iter_mut().for_each(|v| *v = 0);
             }
-            stamp[i] = mark;
             let (pos_i, r_i) = (positions[i], radii[i]);
-            let (x0, x1) = (cell_of(pos_i.x - r_i, cell), cell_of(pos_i.x + r_i, cell));
-            let (y0, y1) = (cell_of(pos_i.y - r_i, cell), cell_of(pos_i.y + r_i, cell));
-            let (z0, z1) = if three_d { (cell_of(pos_i.z - r_i, cell), cell_of(pos_i.z + r_i, cell)) } else { (0, 0) };
-            for cx in x0..=x1 {
-                for cy in y0..=y1 {
-                    for cz in z0..=z1 {
-                        let Some(members) = grid.get(&(cx, cy, cz)) else {
-                            continue;
-                        };
+            for cx in span(pos_i.x, r_i) {
+                for cy in span(pos_i.y, r_i) {
+                    for cz in if three_d { span(pos_i.z, r_i) } else { 0..=0 } {
                         near.clear();
-                        near.extend(members.iter().map(|j| *j as usize).filter(|&j| j > i && stamp[j] != mark));
-                        if !three_d {
-                            near.sort_by_key(|&j| cell_of(-r_i.min(radii[j]), cell));
+                        for j in grid.at((cx, cy, cz)).take_while(|j| *j as usize > i) {
+                            if stamp[j as usize] != mark {
+                                stamp[j as usize] = mark;
+                                near.push((lowest[i].max(lowest[j as usize]), j));
+                            }
                         }
-                        for &j in &near {
-                            stamp[j] = mark;
+                        near.sort_unstable();
+                        for &(_, j) in &near {
+                            let j = j as usize;
                             let delta = positions[j] - positions[i];
-                            let dist = delta.length();
                             let min_dist = radii[i] + radii[j];
+                            let dist = delta.length();
                             if dist >= min_dist {
                                 continue;
                             }
@@ -798,30 +1289,21 @@ fn separate_nodes(positions: &mut [V3], radii: &[f32], three_d: bool, cluster_ra
     let max_r = radii.iter().fold(0.0f32, |m, r| m.max(*r));
     let cell = (2.0 * max_r).max(0.05);
     let use_grid = count > 56;
+    let mut grid = Cells::default();
     for _sweep in 0..max_sweeps {
-        let mut grid: Grid3 = HashMap::new();
         if use_grid {
-            grid.reserve(count * 2);
-            for (ix, pos) in positions.iter().enumerate() {
-                let key = (cell_of(pos.x, cell), cell_of(pos.y, cell), if three_d { cell_of(pos.z, cell) } else { 0 });
-                grid.entry(key).or_default().push(ix as u32);
-            }
+            grid.fill(positions.iter().enumerate().map(|(ix, pos)| (cell_at(*pos, cell, three_d), ix as u32)));
         }
         let mut max_overlap = 0.0f32;
         if use_grid {
             for i in 0..count {
-                let pos_i = positions[i];
-                let (cx, cy, cz) =
-                    (cell_of(pos_i.x, cell), cell_of(pos_i.y, cell), if three_d { cell_of(pos_i.z, cell) } else { 0 });
+                let (cx, cy, cz) = cell_at(positions[i], cell, three_d);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         let z_range: &[i32] = if three_d { &[-1, 0, 1] } else { &[0] };
                         for dz in z_range {
-                            let Some(members) = grid.get(&(cx + dx, cy + dy, cz + dz)) else {
-                                continue;
-                            };
-                            for &j_raw in members.iter() {
-                                let j = j_raw as usize;
+                            for j in grid.at((cx + dx, cy + dy, cz + dz)) {
+                                let j = j as usize;
                                 if j > i {
                                     max_overlap = max_overlap.max(push_apart(positions, i, j, radii, three_d));
                                 }
@@ -849,42 +1331,24 @@ fn separate_nodes(positions: &mut [V3], radii: &[f32], three_d: bool, cluster_ra
 struct PlacedCheck<'a> {
     positions: &'a [V3],
     radii: &'a [f32],
-    placed: &'a [u32],
-    grid: Option<&'a Grid3>,
+    placed: usize,
+    grid: Option<&'a Cells>,
     cell: f32,
     three_d: bool,
 }
 
 impl PlacedCheck<'_> {
-    fn overlaps(&self, cand: V3, cand_r: f32, buffer: &mut Vec<u32>) -> bool {
-        let hits = |indices: &[u32]| {
-            indices.iter().any(|&j_raw| {
-                let j = j_raw as usize;
-                let min_dist = (cand_r + self.radii[j]) * 1.005 + 0.002;
-                (cand - self.positions[j]).dot(cand - self.positions[j]) < min_dist * min_dist
-            })
+    fn overlaps(&self, cand: V3, cand_r: f32) -> bool {
+        let hits = |j: usize| {
+            let min_dist = (cand_r + self.radii[j]) * 1.005 + 0.002;
+            (cand - self.positions[j]).dot(cand - self.positions[j]) < min_dist * min_dist
         };
-        if let Some(grid) = self.grid {
-            buffer.clear();
-            let (cx, cy, cz) = (
-                cell_of(cand.x, self.cell),
-                cell_of(cand.y, self.cell),
-                if self.three_d { cell_of(cand.z, self.cell) } else { 0 },
-            );
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    let z_cells: &[i32] = if self.three_d { &[-1, 0, 1] } else { &[0] };
-                    for dz in z_cells {
-                        if let Some(members) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
-                            buffer.extend(members.iter().copied());
-                        }
-                    }
-                }
-            }
-            hits(buffer)
-        } else {
-            hits(self.placed)
-        }
+        let Some(grid) = self.grid else { return (0..self.placed).any(hits) };
+        let (cx, cy, cz) = cell_at(cand, self.cell, self.three_d);
+        let z_cells = if self.three_d { -1..=1 } else { 0..=0 };
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| z_cells.clone().any(|dz| grid.at((cx + dx, cy + dy, cz + dz)).any(|j| hits(j as usize))))
+        })
     }
 }
 
@@ -945,12 +1409,10 @@ fn place_cluster_nodes(
     let mut positions = anchors.clone();
     let cell = (2.0 * max_r).max(0.05);
     let use_grid = count > 56;
-    let mut grid: Grid3 = HashMap::new();
+    let mut grid = Cells::default();
     if use_grid {
-        grid.reserve(count * 2);
+        grid.clear(count);
     }
-    let mut placed: Vec<u32> = Vec::with_capacity(count);
-    let mut buffer: Vec<u32> = Vec::new();
     let trial_limit = if count > 1000 { 160 } else { 320 };
     for ix in 0..count {
         let ri = radii[ix];
@@ -958,13 +1420,13 @@ fn place_cluster_nodes(
         let probe = PlacedCheck {
             positions: &positions,
             radii: &radii,
-            placed: &placed,
+            placed: ix,
             grid: if use_grid { Some(&grid) } else { None },
             cell,
             three_d,
         };
         let mut chosen = cand;
-        if probe.overlaps(cand, ri, &mut buffer) {
+        if probe.overlaps(cand, ri) {
             let step = (ri + avg_r) * 0.55;
             for t in 1..=trial_limit {
                 let offset_dist = step * (t as f32).sqrt();
@@ -978,18 +1440,15 @@ fn place_cluster_nodes(
                 if trial.length() + ri > cluster_radius {
                     continue;
                 }
-                if !probe.overlaps(trial, ri, &mut buffer) {
+                if !probe.overlaps(trial, ri) {
                     chosen = trial;
                     break;
                 }
             }
         }
         positions[ix] = chosen;
-        placed.push(ix as u32);
         if use_grid {
-            let key =
-                (cell_of(chosen.x, cell), cell_of(chosen.y, cell), if three_d { cell_of(chosen.z, cell) } else { 0 });
-            grid.entry(key).or_default().push(ix as u32);
+            grid.push(cell_at(chosen, cell, three_d), ix as u32);
         }
     }
     // Short relaxation: pull connected nodes together and back toward their
@@ -1054,10 +1513,19 @@ impl Graph {
     /// Deterministic for the same input. `dimensions` is 2 or 3 (3 spreads
     /// clusters on a gentle shell and nodes in balls).
     pub fn layout(files: Vec<FileInput>, edges: Vec<EdgeInput>, dimensions: u8) -> Graph {
+        Self::layout_framed(files, edges, dimensions, 1.0)
+    }
+
+    /// Like `layout`, with the flat city's width-to-height ratio. The app
+    /// picks it so the city, seen at the resting angle, fills its window.
+    pub fn layout_framed(files: Vec<FileInput>, edges: Vec<EdgeInput>, dimensions: u8, aspect: f32) -> Graph {
         let three_d = dimensions == 3;
         let n = files.len();
         let radii: Vec<f32> = files.iter().map(|file| radius_for(file.symbols)).collect();
+        // Large flat maps pack into rectangular districts; anything smaller keeps the round layout.
+        let flat_layout = !three_d && n >= 800;
         let raw_clusters = build_clusters(&files);
+        let raw_clusters = if flat_layout { district_groups(raw_clusters, n) } else { raw_clusters };
         let cluster_count = raw_clusters.len();
         let mut node_cluster = vec![0u32; n];
         let mut clusters: Vec<Cluster> = Vec::with_capacity(cluster_count);
@@ -1076,9 +1544,12 @@ impl Graph {
             }
             clusters.push(Cluster {
                 path: raw.path.clone(),
-                label: label_of(&raw.path),
+                label: if flat_layout { district_label(&raw.path) } else { label_of(&raw.path) },
                 center: V3::default(),
                 radius: 0.0,
+                half: V2::default(),
+                flat: false,
+                subs: Vec::new(),
                 depth: depth_of(&raw.path),
                 members: raw.members.clone(),
                 hue: hue_of(&top),
@@ -1145,31 +1616,6 @@ impl Graph {
         for list in adj.iter_mut() {
             list.sort_by_key(|entry| (entry.0, entry.1));
         }
-        let mut pairs: Vec<(u32, u32, f32)> = Vec::new();
-        for edge in graph_edges.iter() {
-            if edge.bridge {
-                let (a, b) = (node_cluster[edge.from as usize], node_cluster[edge.to as usize]);
-                pairs.push(if a < b { (a, b, edge.weight) } else { (b, a, edge.weight) });
-            }
-        }
-        pairs.sort_by_key(|pair| (pair.0, pair.1));
-        let mut bridges: Vec<(u32, u32, f32)> = Vec::with_capacity(pairs.len());
-        for pair in pairs {
-            match bridges.last_mut() {
-                Some(last) if last.0 == pair.0 && last.1 == pair.1 => {
-                    let sum = last.2 + pair.2;
-                    last.2 = if sum.is_finite() { sum } else { f32::MAX };
-                }
-                _ => bridges.push(pair),
-            }
-        }
-        let paths: Vec<String> = clusters.iter().map(|c| c.path.clone()).collect();
-        let springs = build_cluster_springs(&paths, &cluster_radii, &bridges);
-        let cluster_positions = layout_clusters(&paths, &cluster_radii, &springs, three_d);
-        for (cix, cluster) in clusters.iter_mut().enumerate() {
-            cluster.center = cluster_positions[cix];
-            cluster.radius = cluster_radii[cix];
-        }
         let mut nodes: Vec<Node> = Vec::with_capacity(n);
         for (ix, file) in files.iter().enumerate() {
             nodes.push(Node {
@@ -1183,72 +1629,103 @@ impl Graph {
                 degree_out: degree_out[ix],
             });
         }
-        let mut local_of = vec![u32::MAX; n];
-        for cix in 0..cluster_count {
-            let mut order = clusters[cix].members.clone();
-            order.sort_by(|a, b| {
-                let deg = |ix: &u32| degree_in[*ix as usize] + degree_out[*ix as usize];
-                deg(b)
-                    .cmp(&deg(a))
-                    .then_with(|| {
-                        radii[*b as usize].partial_cmp(&radii[*a as usize]).unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .then_with(|| files[*a as usize].path.cmp(&files[*b as usize].path))
-                    .then_with(|| a.cmp(b))
-            });
-            for (local_ix, member) in order.iter().enumerate() {
-                local_of[*member as usize] = local_ix as u32;
+        if flat_layout {
+            place_rect_districts(&mut nodes, &mut clusters, aspect);
+        } else {
+            let mut pairs: Vec<(u32, u32, f32)> = Vec::new();
+            for edge in graph_edges.iter() {
+                if edge.bridge {
+                    let (a, b) = (node_cluster[edge.from as usize], node_cluster[edge.to as usize]);
+                    pairs.push(if a < b { (a, b, edge.weight) } else { (b, a, edge.weight) });
+                }
             }
-            let mut intra: Vec<(u32, u32, f32)> = Vec::new();
-            for (local_ix, member) in order.iter().enumerate() {
-                let from = *member as usize;
-                for (slot, succ) in out_adj[from].iter().enumerate() {
-                    if node_cluster[*succ as usize] == cix as u32 {
-                        intra.push((local_ix as u32, local_of[*succ as usize], out_weights[from][slot]));
+            pairs.sort_by_key(|pair| (pair.0, pair.1));
+            let mut bridges: Vec<(u32, u32, f32)> = Vec::with_capacity(pairs.len());
+            for pair in pairs {
+                match bridges.last_mut() {
+                    Some(last) if last.0 == pair.0 && last.1 == pair.1 => {
+                        let sum = last.2 + pair.2;
+                        last.2 = if sum.is_finite() { sum } else { f32::MAX };
+                    }
+                    _ => bridges.push(pair),
+                }
+            }
+            let paths: Vec<String> = clusters.iter().map(|c| c.path.clone()).collect();
+            let springs = build_cluster_springs(&paths, &cluster_radii, &bridges);
+            let cluster_positions = layout_clusters(&paths, &cluster_radii, &springs, three_d);
+            for (cix, cluster) in clusters.iter_mut().enumerate() {
+                cluster.center = cluster_positions[cix];
+                cluster.radius = cluster_radii[cix];
+                cluster.half = v2(cluster_radii[cix], cluster_radii[cix]);
+            }
+            let mut local_of = vec![u32::MAX; n];
+            for cix in 0..cluster_count {
+                let mut order = clusters[cix].members.clone();
+                order.sort_by(|a, b| {
+                    let deg = |ix: &u32| degree_in[*ix as usize] + degree_out[*ix as usize];
+                    deg(b)
+                        .cmp(&deg(a))
+                        .then_with(|| {
+                            radii[*b as usize].partial_cmp(&radii[*a as usize]).unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .then_with(|| files[*a as usize].path.cmp(&files[*b as usize].path))
+                        .then_with(|| a.cmp(b))
+                });
+                for (local_ix, member) in order.iter().enumerate() {
+                    local_of[*member as usize] = local_ix as u32;
+                }
+                let mut intra: Vec<(u32, u32, f32)> = Vec::new();
+                for (local_ix, member) in order.iter().enumerate() {
+                    let from = *member as usize;
+                    for (slot, succ) in out_adj[from].iter().enumerate() {
+                        if node_cluster[*succ as usize] == cix as u32 {
+                            intra.push((local_ix as u32, local_of[*succ as usize], out_weights[from][slot]));
+                        }
                     }
                 }
-            }
-            let local_positions = place_cluster_nodes(&order, &radii, cluster_radii[cix], three_d, &intra);
-            let center = clusters[cix].center;
-            for (slot, member) in order.iter().enumerate() {
-                nodes[*member as usize].at = finite_or(center + local_positions[slot], center);
-            }
-            for member in order.iter() {
-                local_of[*member as usize] = u32::MAX;
-            }
-        }
-        // Safety net: if node separation borrowed extra room in any
-        // cluster, grow that cluster's radius to fit its nodes and push
-        // clusters apart again, carrying their nodes with them.
-        let mut expanded = false;
-        let mut centres: Vec<V3> = clusters.iter().map(|cluster| cluster.center).collect();
-        let mut final_radii: Vec<f32> = Vec::with_capacity(cluster_count);
-        for cluster in clusters.iter_mut() {
-            let mut extent = cluster.radius;
-            for member in cluster.members.iter() {
-                let node = &nodes[*member as usize];
-                extent = extent.max(node.at.distance(cluster.center) + node.radius);
-            }
-            if extent > cluster.radius {
-                cluster.radius = extent;
-                expanded = true;
-            }
-            final_radii.push(cluster.radius);
-        }
-        if expanded && cluster_count > 1 {
-            let mut sorted = final_radii.clone();
-            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            let median = sorted[cluster_count / 2].max(0.01);
-            let before = centres.clone();
-            separate_clusters(&mut centres, &final_radii, three_d, 2.0 * median, 120, true);
-            for cix in 0..cluster_count {
-                let delta = centres[cix] - before[cix];
-                if delta.length() <= f32::EPSILON {
-                    continue;
+                let local_positions = place_cluster_nodes(&order, &radii, cluster_radii[cix], three_d, &intra);
+                let center = clusters[cix].center;
+                for (slot, member) in order.iter().enumerate() {
+                    nodes[*member as usize].at = finite_or(center + local_positions[slot], center);
                 }
-                clusters[cix].center = centres[cix];
-                for member in clusters[cix].members.clone().iter() {
-                    nodes[*member as usize].at += delta;
+                for member in order.iter() {
+                    local_of[*member as usize] = u32::MAX;
+                }
+            }
+            // Safety net: if node separation borrowed extra room in any
+            // cluster, grow that cluster's radius to fit its nodes and push
+            // clusters apart again, carrying their nodes with them.
+            let mut expanded = false;
+            let mut centres: Vec<V3> = clusters.iter().map(|cluster| cluster.center).collect();
+            let mut final_radii: Vec<f32> = Vec::with_capacity(cluster_count);
+            for cluster in clusters.iter_mut() {
+                let mut extent = cluster.radius;
+                for member in cluster.members.iter() {
+                    let node = &nodes[*member as usize];
+                    extent = extent.max(node.at.distance(cluster.center) + node.radius);
+                }
+                if extent > cluster.radius {
+                    cluster.radius = extent;
+                    cluster.half = v2(extent, extent);
+                    expanded = true;
+                }
+                final_radii.push(cluster.radius);
+            }
+            if expanded && cluster_count > 1 {
+                let mut sorted = final_radii.clone();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let median = sorted[cluster_count / 2].max(0.01);
+                let before = centres.clone();
+                separate_clusters(&mut centres, &final_radii, three_d, 2.0 * median, 120, true);
+                for cix in 0..cluster_count {
+                    let delta = centres[cix] - before[cix];
+                    if delta.length() <= f32::EPSILON {
+                        continue;
+                    }
+                    clusters[cix].center = centres[cix];
+                    for member in clusters[cix].members.clone().iter() {
+                        nodes[*member as usize].at += delta;
+                    }
                 }
             }
         }
@@ -1272,10 +1749,18 @@ impl Graph {
         let mut path_map: HashMap<String, u32> = HashMap::new();
         let mut path_map_lower: HashMap<String, u32> = HashMap::new();
         for (ix, path) in normalized_paths.iter().enumerate() {
-            path_map.entry(path.clone()).or_insert(ix as u32);
+            path_map.entry(from_here(path).to_owned()).or_insert(ix as u32);
         }
         for (ix, path) in lower_paths.iter().enumerate() {
-            path_map_lower.entry(path.clone()).or_insert(ix as u32);
+            path_map_lower.entry(from_here(path).to_owned()).or_insert(ix as u32);
+        }
+        let mut by_name: HashMap<String, Vec<u32>> = HashMap::new();
+        for (ix, path) in lower_paths.iter().enumerate() {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            match by_name.get_mut(name) {
+                Some(same) => same.push(ix as u32),
+                None => drop(by_name.insert(name.to_owned(), vec![ix as u32])),
+            }
         }
         let grid_cell = if n == 0 {
             1.0
@@ -1287,14 +1772,8 @@ impl Graph {
             let spacing = if spacing.is_finite() && spacing > 0.0 { spacing } else { 0.5 };
             (spacing * 1.5).clamp(0.34, 2.0)
         };
-        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        if n > 0 {
-            grid.reserve(n * 2);
-        }
-        for (ix, node) in nodes.iter().enumerate() {
-            let key = (cell_of(node.at.x, grid_cell), cell_of(node.at.y, grid_cell));
-            grid.entry(key).or_default().push(ix as u32);
-        }
+        let grid =
+            FlatGrid::new(nodes.iter().map(|node| (cell_of(node.at.x, grid_cell), cell_of(node.at.y, grid_cell))));
         let mut edge_order: Vec<u32> = (0..graph_edges.len() as u32).collect();
         edge_order.sort_by(|a, b| {
             let (ea, eb) = (&graph_edges[*a as usize], &graph_edges[*b as usize]);
@@ -1302,6 +1781,14 @@ impl Graph {
                 .partial_cmp(&ea.weight)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| (ea.from, ea.to).cmp(&(eb.from, eb.to)))
+                .then_with(|| a.cmp(b))
+        });
+        let mut node_order: Vec<u32> = (0..n as u32).collect();
+        node_order.sort_unstable_by(|a, b| {
+            let (na, nb) = (&nodes[*a as usize], &nodes[*b as usize]);
+            (nb.degree_in + nb.degree_out)
+                .cmp(&(na.degree_in + na.degree_out))
+                .then_with(|| nb.radius.partial_cmp(&na.radius).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| a.cmp(b))
         });
         let mut cluster_order: Vec<u32> = (0..cluster_count as u32).collect();
@@ -1326,14 +1813,16 @@ impl Graph {
             clusters,
             edges: graph_edges,
             adj,
-            out_adj,
             in_adj,
             path_map,
             path_map_lower,
             lower_paths,
+            by_name,
             grid,
             grid_cell,
             edge_order,
+            node_rank: rank_of(&node_order),
+            node_order,
             cluster_order,
             median_radius,
             max_radius,
@@ -1365,11 +1854,11 @@ impl Graph {
     /// Accepts either separator and absolute paths ending with a known path.
     pub fn index_of(&self, path: &str) -> Option<u32> {
         let norm = normalize(path);
-        let norm = norm.trim_start_matches("./").to_owned();
+        let norm = from_here(&norm);
         if norm.is_empty() {
             return None;
         }
-        if let Some(found) = Self::lookup_suffixes(&norm, &self.path_map) {
+        if let Some(found) = Self::lookup_suffixes(norm, &self.path_map) {
             return Some(found);
         }
         let lower = norm.to_lowercase();
@@ -1377,19 +1866,15 @@ impl Graph {
             return Some(found);
         }
         // Last resort for a truncated relative path: the known path that
-        // ends with it, shortest first. Only runs on a miss, so the common
-        // absolute-path lookup stays a couple of hash probes.
+        // ends with it, shortest first. It has the same name, so only files
+        // of that name are read.
         let needle = format!("/{lower}");
-        let mut best: Option<(usize, u32)> = None;
-        for (ix, path) in self.lower_paths.iter().enumerate() {
-            if path.ends_with(&needle) {
-                let candidate = (path.len(), ix as u32);
-                if best.is_none_or(|current| candidate < current) {
-                    best = Some(candidate);
-                }
-            }
-        }
-        best.map(|entry| entry.1)
+        let same_name = self.by_name.get(lower.rsplit('/').next().unwrap_or_default())?;
+        same_name
+            .iter()
+            .filter(|ix| self.lower_paths[**ix as usize].ends_with(&needle))
+            .min_by_key(|ix| (self.lower_paths[**ix as usize].len(), **ix))
+            .copied()
     }
 
     pub fn neighbours(&self, ix: u32) -> impl Iterator<Item = (u32, bool)> {
@@ -1461,7 +1946,7 @@ impl Graph {
 
     /// Nearest node to a flat point within `reach`, using the spatial grid.
     pub fn hit(&self, at: V2, reach: f32) -> Option<u32> {
-        if self.nodes.is_empty() || reach.is_nan() {
+        if self.nodes.is_empty() || reach.is_nan() || at.x.is_nan() || at.y.is_nan() {
             return None;
         }
         let reach = reach.max(0.0);
@@ -1482,25 +1967,9 @@ impl Graph {
                 *best = Some((dist2, ix));
             }
         };
-        if reach.is_finite() {
-            let (x0, x1) = (cell_of(at.x - reach, self.grid_cell), cell_of(at.x + reach, self.grid_cell));
-            let (y0, y1) = (cell_of(at.y - reach, self.grid_cell), cell_of(at.y + reach, self.grid_cell));
-            let cells = (x1 as i64 - x0 as i64 + 1) * (y1 as i64 - y0 as i64 + 1);
-            if cells <= 262_144 {
-                for cx in x0..=x1 {
-                    for cy in y0..=y1 {
-                        if let Some(members) = self.grid.get(&(cx, cy)) {
-                            for ix in members.iter() {
-                                consider(*ix, &mut best);
-                            }
-                        }
-                    }
-                }
-                return best.map(|entry| entry.1);
-            }
-        }
-        for members in self.grid.values() {
-            for ix in members.iter() {
+        let cell = |x: f32, y: f32| (cell_of(x, self.grid_cell), cell_of(y, self.grid_cell));
+        for members in self.grid.within(cell(at.x - reach, at.y - reach), cell(at.x + reach, at.y + reach)) {
+            for ix in members {
                 consider(*ix, &mut best);
             }
         }
@@ -1534,12 +2003,18 @@ impl Graph {
                 matches.push(((tier, span, start, lower.len(), u32::MAX - degree, ix as u32), ix as u32));
             }
         }
-        matches.sort_by_key(|entry| entry.0);
-        matches.truncate(limit);
+        // Only the best are shown, so the rest need no order.
+        if matches.len() > limit {
+            matches.select_nth_unstable(limit);
+            matches.truncate(limit);
+        }
+        matches.sort_unstable();
         matches.into_iter().map(|entry| entry.1).collect()
     }
 
-    /// What to draw at a zoom level, within `budget` items in total.
+    /// What to draw at a zoom level, within `budget` items in total. Files in
+    /// view are always listed (the busiest first when over budget); callers
+    /// draw far-out files as flat tiles instead of dropping them.
     pub fn detail(&self, view_low: V2, view_high: V2, pixels_per_unit: f32, budget: usize) -> Detail {
         if budget == 0
             || (self.nodes.is_empty() && self.clusters.is_empty())
@@ -1556,63 +2031,27 @@ impl Graph {
         let screen_w = (((high.x - low.x) as f64) * f64::from(ppu)).clamp(0.0, 200_000.0);
         let screen_h = (((high.y - low.y) as f64) * f64::from(ppu)).clamp(0.0, 200_000.0);
         let expand = self.max_radius;
-        let (x0, x1) = (cell_of(low.x - expand, self.grid_cell), cell_of(high.x + expand, self.grid_cell));
-        let (y0, y1) = (cell_of(low.y - expand, self.grid_cell), cell_of(high.y + expand, self.grid_cell));
-        let cells = (x1 as i64 - x0 as i64 + 1) * (y1 as i64 - y0 as i64 + 1);
-        // Hashing every cell in a whole-graph view costs more than walking
-        // the occupied buckets, so pick whichever side is smaller.
-        let use_lookups = cells <= 262_144 && cells as usize <= self.grid.len() / 2;
-        let in_view_count = if use_lookups {
-            let mut count = 0usize;
-            for cx in x0..=x1 {
-                for cy in y0..=y1 {
-                    if let Some(members) = self.grid.get(&(cx, cy)) {
-                        count += members.len();
-                    }
-                }
-            }
-            count
-        } else {
-            self.grid
-                .iter()
-                .filter(|((cx, cy), _)| *cx >= x0 && *cx <= x1 && *cy >= y0 && *cy <= y1)
-                .map(|(_, members)| members.len())
-                .sum()
-        };
+        let cell = |x: f32, y: f32| (cell_of(x, self.grid_cell), cell_of(y, self.grid_cell));
+        let (first, last) = (cell(low.x - expand, low.y - expand), cell(high.x + expand, high.y + expand));
+        let in_view_count: usize = self.grid.within(first, last).map(<[u32]>::len).sum();
         let diameter_px = 2.0 * f64::from(self.median_radius) * f64::from(ppu);
         let spacing_px =
             if in_view_count == 0 { f64::INFINITY } else { (screen_w * screen_h / in_view_count as f64).sqrt() };
         let zoomed_out = in_view_count > 0 && !self.clusters.is_empty() && (diameter_px < 6.0 || spacing_px < 12.0);
+        // Places in `node_order`, so picking the busiest compares plain numbers.
+        // Files are drawn at every zoom now, flat tiles when tiny, so the
+        // candidate set never empties out just because the view is wide.
         let mut candidates: Vec<u32> = Vec::new();
-        if !zoomed_out {
-            let consider = |ix: u32, out: &mut Vec<u32>| {
-                let node = &self.nodes[ix as usize];
-                if node.at.x >= low.x - node.radius
+        {
+            let shows = |ix: &u32| {
+                let node = &self.nodes[*ix as usize];
+                node.at.x >= low.x - node.radius
                     && node.at.x <= high.x + node.radius
                     && node.at.y >= low.y - node.radius
                     && node.at.y <= high.y + node.radius
-                {
-                    out.push(ix);
-                }
             };
-            if use_lookups {
-                for cx in x0..=x1 {
-                    for cy in y0..=y1 {
-                        if let Some(members) = self.grid.get(&(cx, cy)) {
-                            for ix in members.iter() {
-                                consider(*ix, &mut candidates);
-                            }
-                        }
-                    }
-                }
-            } else {
-                for ((cx, cy), members) in self.grid.iter() {
-                    if *cx >= x0 && *cx <= x1 && *cy >= y0 && *cy <= y1 {
-                        for ix in members.iter() {
-                            consider(*ix, &mut candidates);
-                        }
-                    }
-                }
+            for members in self.grid.within(first, last) {
+                candidates.extend(members.iter().filter(|ix| shows(ix)).map(|ix| self.node_rank[*ix as usize]));
             }
         }
         let cell_px = 14.0f64.max((screen_w / 320.0).ceil()).max((screen_h / 320.0).ceil());
@@ -1623,76 +2062,41 @@ impl Graph {
         let mut try_label = |sx: f64, sy: f64, width: f64| {
             place_label(&mut occupied, grid_w, grid_h, cell_px, screen_w, screen_h, sx, sy, width)
         };
-        if zoomed_out {
-            let mut cluster_labels: Vec<u32> = Vec::new();
-            let label_cap = if budget < 3 { budget } else { (budget / 3).max(1) };
-            for cix in self.cluster_order.iter() {
-                if cluster_labels.len() >= label_cap {
-                    break;
-                }
-                let cluster = &self.clusters[*cix as usize];
-                if cluster.center.x < low.x
-                    || cluster.center.x > high.x
-                    || cluster.center.y < low.y
-                    || cluster.center.y > high.y
-                {
-                    continue;
-                }
-                let (sx, sy) = screen_of(cluster.center);
-                let width = cluster.label.chars().count() as f64 * 7.0;
-                if try_label(sx, sy, width) {
-                    cluster_labels.push(*cix);
-                }
-            }
-            let mut edges: Vec<u32> = Vec::new();
-            for eix in self.edge_order.iter() {
-                if cluster_labels.len() + edges.len() >= budget {
-                    break;
-                }
-                let edge = &self.edges[*eix as usize];
-                if !edge.bridge {
-                    continue;
-                }
-                let a = self.nodes[edge.from as usize].at;
-                let b = self.nodes[edge.to as usize].at;
-                if segment_hits_view(a, b, low, high) {
-                    edges.push(*eix);
-                }
-            }
-            return Detail { nodes: Vec::new(), edges, node_labels: Vec::new(), cluster_labels };
-        }
         let node_cap = (budget / 2).max(1);
         if candidates.len() > node_cap {
-            candidates.select_nth_unstable_by(node_cap - 1, |a, b| self.importance_cmp(*a, *b));
+            candidates.select_nth_unstable(node_cap - 1);
             candidates.truncate(node_cap);
         }
-        candidates.sort_by(|a, b| self.importance_cmp(*a, *b));
-        let selected = candidates;
+        candidates.sort_unstable();
+        let selected: Vec<u32> = candidates.into_iter().map(|rank| self.node_order[rank as usize]).collect();
         let mut selected_set = vec![false; self.nodes.len()];
         for ix in selected.iter() {
             selected_set[*ix as usize] = true;
         }
         let remaining = budget.saturating_sub(selected.len());
-        let edge_cap_initial = remaining * 2 / 3;
-        let mut edges: Vec<u32> = Vec::new();
-        let mut scan = 0usize;
-        while scan < self.edge_order.len() && edges.len() < edge_cap_initial {
-            let eix = self.edge_order[scan];
-            scan += 1;
-            let edge = &self.edges[eix as usize];
+        // Links are shown only on request or up close, so a few thousand is plenty here.
+        let edge_cap_initial = (remaining * 2 / 3).min(1024);
+        // Walking the busiest-first edge order finds the inner edges already ranked, with no sort.
+        let mut inner: Vec<u32> = Vec::new();
+        for eix in self.edge_order.iter() {
+            let edge = &self.edges[*eix as usize];
             if selected_set[edge.from as usize] && selected_set[edge.to as usize] {
-                edges.push(eix);
+                inner.push(*eix);
             }
         }
+        let mut inner = inner.into_iter();
+        let mut edges: Vec<u32> = inner.by_ref().take(edge_cap_initial).collect();
         // Labels share what is left after nodes and the first edges: the
         // busiest files get labelled first, then cluster names, then the
         // remaining files. Phasing it this way keeps either kind of label
         // from starving the other when the budget is tight.
         let label_budget = budget.saturating_sub(selected.len() + edges.len());
-        let first_node_labels = (label_budget * 2 / 3).max(if label_budget > 0 { 1 } else { 0 });
+        // Zoomed right out, district names come first; file names would only pile up.
+        let first_node_labels =
+            if zoomed_out { 0 } else { (label_budget * 2 / 3).max(if label_budget > 0 { 1 } else { 0 }) };
         let mut node_labels: Vec<u32> = Vec::new();
         let mut node_cursor = 0usize;
-        while node_cursor < selected.len() && node_labels.len() < first_node_labels {
+        while node_cursor < selected.len() && node_cursor < 2048 && node_labels.len() < first_node_labels {
             let ix = selected[node_cursor];
             node_cursor += 1;
             let node = &self.nodes[ix as usize];
@@ -1723,6 +2127,7 @@ impl Graph {
             }
         }
         while node_cursor < selected.len()
+            && node_cursor < if zoomed_out { 256 } else { 4096 }
             && selected.len() + edges.len() + node_labels.len() + cluster_labels.len() < budget
         {
             let ix = selected[node_cursor];
@@ -1734,30 +2139,29 @@ impl Graph {
                 node_labels.push(ix);
             }
         }
-        while scan < self.edge_order.len()
-            && selected.len() + edges.len() + node_labels.len() + cluster_labels.len() < budget
-        {
-            let eix = self.edge_order[scan];
-            scan += 1;
-            let edge = &self.edges[eix as usize];
-            if selected_set[edge.from as usize] && selected_set[edge.to as usize] {
-                edges.push(eix);
-            }
-        }
+        let taken = selected.len() + edges.len() + node_labels.len() + cluster_labels.len();
+        let room = budget.saturating_sub(taken).min(2048usize.saturating_sub(edges.len()));
+        edges.extend(inner.take(room));
         Detail { nodes: selected, edges, node_labels, cluster_labels }
-    }
-
-    fn importance_cmp(&self, a: u32, b: u32) -> std::cmp::Ordering {
-        let (na, nb) = (&self.nodes[a as usize], &self.nodes[b as usize]);
-        (nb.degree_in + nb.degree_out)
-            .cmp(&(na.degree_in + na.degree_out))
-            .then_with(|| nb.radius.partial_cmp(&na.radius).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| a.cmp(&b))
     }
 }
 
 /// Greedy subsequence match: returns (first matched char index, span).
 fn subsequence(pattern: &[char], text: &str) -> Option<(usize, usize)> {
+    // Most paths are plain ASCII, where a byte is a character and nothing has to be decoded.
+    if text.is_ascii() {
+        let (mut next, mut first) = (0usize, None);
+        for wanted in pattern {
+            let wanted = u8::try_from(*wanted).ok()?;
+            next += text.as_bytes()[next..].iter().position(|byte| *byte == wanted)? + 1;
+            first = first.or(Some(next - 1));
+        }
+        return first.map(|first| (first, next - 1 - first));
+    }
+    subsequence_of_chars(pattern, text)
+}
+
+fn subsequence_of_chars(pattern: &[char], text: &str) -> Option<(usize, usize)> {
     let mut need = 0usize;
     let mut first = 0usize;
     let mut last = 0usize;
@@ -1771,14 +2175,6 @@ fn subsequence(pattern: &[char], text: &str) -> Option<(usize, usize)> {
         }
     }
     if need == pattern.len() { Some((first, last - first)) } else { None }
-}
-
-fn segment_hits_view(a: V3, b: V3, low: V2, high: V2) -> bool {
-    let seg_lo_x = a.x.min(b.x);
-    let seg_hi_x = a.x.max(b.x);
-    let seg_lo_y = a.y.min(b.y);
-    let seg_hi_y = a.y.max(b.y);
-    seg_lo_x <= high.x && seg_hi_x >= low.x && seg_lo_y <= high.y && seg_hi_y >= low.y
 }
 
 /// Reserves a label rectangle on a coarse occupancy grid. The reserved
@@ -1820,4 +2216,102 @@ fn place_label(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_matches_like_any_other_text() {
+        let mut rng = Rng::new(2);
+        let letters: Vec<char> = "ab/.é ".chars().collect();
+        let mut found = 0;
+        for _ in 0..20_000 {
+            let mut word = |most: u64, letters: &[char]| -> String {
+                (0..rng.next_u64() % most).map(|_| letters[rng.next_u64() as usize % letters.len()]).collect()
+            };
+            let (text, pattern) = (word(12, &letters[..4]), word(4, &letters));
+            let pattern: Vec<char> = format!("{pattern}a").chars().collect();
+            let known = subsequence(&pattern, &text);
+            assert_eq!(known, subsequence_of_chars(&pattern, &text), "{pattern:?} in {text}");
+            found += usize::from(known.is_some());
+        }
+        assert!(found > 1000);
+    }
+
+    /// One sweep of the separation as it reads on paper: every disc in every cell and layer it touches.
+    fn plain_sweep(positions: &mut [V3], radii: &[f32], three_d: bool, cell: f32) {
+        let span = |value: f32, r: f32| cell_of(value - r, cell)..=cell_of(value + r, cell);
+        let layers = |pos: V3, r: f32| span(if three_d { pos.z } else { 0.0 }, r);
+        let mut grid: HashMap<Key, Vec<usize>> = HashMap::new();
+        for (ix, pos) in positions.iter().enumerate() {
+            for cx in span(pos.x, radii[ix]) {
+                for cy in span(pos.y, radii[ix]) {
+                    for cz in layers(*pos, radii[ix]) {
+                        grid.entry((cx, cy, cz)).or_default().push(ix);
+                    }
+                }
+            }
+        }
+        for i in 0..positions.len() {
+            let from = positions[i];
+            let mut met = vec![false; positions.len()];
+            for cx in span(from.x, radii[i]) {
+                for cy in span(from.y, radii[i]) {
+                    for cz in layers(from, radii[i]) {
+                        for &j in grid.get(&(cx, cy, cz)).into_iter().flatten() {
+                            if j > i && !std::mem::replace(&mut met[j], true) {
+                                push_apart_far(positions, i, j, radii, three_d);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn push_apart_far(positions: &mut [V3], i: usize, j: usize, radii: &[f32], three_d: bool) {
+        let delta = positions[j] - positions[i];
+        let (dist, min_dist) = (delta.length(), radii[i] + radii[j]);
+        if dist >= min_dist {
+            return;
+        }
+        let dir = if dist <= f32::EPSILON { pair_dir(i, j, three_d) } else { delta / dist };
+        let push = (min_dist - dist) * 0.5 + min_dist * 0.001 + 1e-5;
+        positions[i] = positions[i] - dir * push;
+        positions[j] += dir * push;
+    }
+
+    #[test]
+    fn separation_pushes_the_same_pairs_in_the_same_order() {
+        for seed in 0..12 {
+            let mut rng = Rng::new(seed);
+            let three_d = seed % 3 == 2;
+            let radii: Vec<f32> =
+                (0..90).map(|ix| if ix % 15 == 0 { rng.range(2.0, 5.0) } else { rng.range(0.1, 0.6) }).collect();
+            let deep = if three_d { 4.0 } else { 0.0 };
+            let mut plain: Vec<V3> =
+                radii.iter().map(|_| v3(rng.range(-6.0, 6.0), rng.range(-6.0, 6.0), rng.range(-deep, deep))).collect();
+            plain[7] = plain[8];
+            let mut fast = plain.clone();
+            for _ in 0..4 {
+                plain_sweep(&mut plain, &radii, three_d, 0.8);
+                separate_clusters(&mut fast, &radii, three_d, 0.8, 1, false);
+                assert_eq!(fast, plain, "seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn cells_without_floor_are_the_same_cells() {
+        let mut rng = Rng::new(4);
+        let odd = [0.0, -0.0, 1e30, -1e30, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.34, -0.34];
+        for value in (0..100_000).map(|_| rng.range(-900.0, 900.0)).chain(odd) {
+            for cell in [0.05, 0.34, 1.0, 7.3] {
+                let plain = (value / cell).floor().clamp(-1_000_000.0, 1_000_000.0) as i32;
+                assert_eq!(cell_of(value, cell), plain, "{value} in cells of {cell}");
+            }
+        }
+    }
 }

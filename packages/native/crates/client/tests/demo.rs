@@ -191,11 +191,28 @@ fn seed_contents() {
 
     let roots: Vec<_> = seed.sessions.iter().filter(|session| session.parent.is_none()).collect();
     let other_roots: Vec<_> = roots.iter().filter(|session| session.id != seed.active).collect();
-    assert!((9..=12).contains(&other_roots.len()), "other roots: {}", other_roots.len());
+    assert!((13..=16).contains(&other_roots.len()), "other roots: {}", other_roots.len());
+    // The sessions other tools started carry the metadata that groups them.
+    let tool_roots: Vec<_> = other_roots
+        .iter()
+        .filter(|session| {
+            session.metadata.get("origin").and_then(|v| v.as_str()) == Some("banyan-mcp")
+                || session.metadata.contains_key("banyan_task")
+        })
+        .collect();
+    assert_eq!(tool_roots.len(), 4, "tool-started roots");
+    for session in &tool_roots {
+        assert_eq!(session.outcome, Some(Outcome::Succeeded), "{}", session.id);
+    }
     let mut min_cost = f64::MAX;
     let mut max_cost = 0.0_f64;
     let mut outcomes = Vec::new();
     for session in &other_roots {
+        // The demo's stuck agent is a live root with no outcome yet, by design.
+        if session.id.as_ref() == "ses_demo_store" {
+            assert_eq!(session.outcome, None, "{}", session.id);
+            continue;
+        }
         assert!((0.02..=3.40).contains(&session.cost), "{} cost {}", session.id, session.cost);
         min_cost = min_cost.min(session.cost);
         max_cost = max_cost.max(session.cost);
@@ -307,6 +324,9 @@ fn script_plays_to_completion() {
     let mut saw_client_error = false;
     let mut recovered = false;
     for (session, transcript) in &store.transcripts {
+        if session.as_ref() == "ses_demo_store" {
+            continue;
+        }
         for message in &transcript.messages {
             let MessageBody::Assistant(assistant) = &message.body else { continue };
             for part in &assistant.content {

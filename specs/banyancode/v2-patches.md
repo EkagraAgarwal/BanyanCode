@@ -517,3 +517,9 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/tui/test/util/renderer.test.tsx` | fix | covers the shared `useTerminalDimensions`: one resize listener for many components, values follow a resize | — |
 | `packages/native/**` | hook | BanyanCode Native, the Rust desktop client; nothing upstream lives there | — |
 | `.gitattributes` | fix | the native app keeps LF on Windows checkouts, which its format check needs | — |
+| `packages/cli/src/commands/commands.ts` | hook | `banyancode desktop [directory]` opens the desktop app | — |
+| `packages/cli/src/commands/handlers/desktop.ts` | hook | the `desktop` command | — |
+| `packages/cli/src/services/desktop.ts` | hook | finds, downloads, checks and starts the desktop app of the installed version | — |
+| `packages/cli/src/services/updater.ts` | hook | an install made by the Windows setup program updates through a newer setup | — |
+| `packages/cli/test/desktop.test.ts` | hook | covers the `desktop` command and its download | — |
+| `packages/cli/test/fixture/upgrade.ts` | hook | covers updates of an install made by the Windows setup program | — |

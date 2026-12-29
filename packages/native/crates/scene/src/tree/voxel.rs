@@ -1,38 +1,53 @@
-//! The banyan as a grid of cubes, built around the curves in [`super::shape`].
+//! The grove as a grid of cubes: the lead agent's tree on its island, one
+//! island per subagent around it, bridges between them.
+//!
+//! Generators follow the two mockups: a wide banyan ([`Shape::Banyan`], fluted
+//! trunk, radial roots, two rings of limbs, lobed canopy) and stacked pads
+//! ([`Shape::Layered`]). Water lives in [`super::water`]; its flow is a phase
+//! here, never a rebuild.
 //!
 //! The grid is rebuilt only when the tree changes. Per frame we only
 //! re-project the cubes, so `facets` is a flat loop over reused buffers.
 
-use super::shape::{Leaf, Limb, Tree};
-use super::{Growth, Role};
+// The cube helpers take a place, a colour and a time each; a struct per call would say no more.
+#![allow(clippy::too_many_arguments)]
+
+use std::f32::consts::TAU;
+
+use super::shape::{Leaf, Limb, Tree, island_home, island_radius, island_scale};
+use super::water;
+use super::{Growth, Role, Shape};
 use crate::anim::sprout;
 use crate::camera::Camera;
-use crate::math::{Rng, V2, V3, bezier, v2, v3};
+use crate::math::{Rng, V2, V3, v2, v3};
 
 /// Side of a cube in world units.
 pub(super) const SIDE: f32 = 0.145;
 const S: f32 = SIDE;
-const NX: i32 = 84;
-const NY: i32 = 56;
-const NZ: i32 = 84;
-const OY: i32 = 8;
+const NX: i32 = 112;
+const NY: i32 = 64;
+const NZ: i32 = 112;
+const OY: i32 = 16;
 const GRID: usize = (NX * NY * NZ) as usize;
 const NO_LEAF: u32 = u32::MAX;
 /// The camera at rest looks at a corner of the grid, a little from above.
 const YAW: f32 = 0.62;
 const PITCH: f32 = 0.2;
-const SCALE: f32 = 0.9;
+/// Camera yaw and pitch of the resting view: the waterfall in front and the first islands all clear.
+pub const RESTING: (f32, f32) = (std::f32::consts::PI + 0.04 - YAW, 0.24);
+pub(super) const SCALE: f32 = 0.9;
 pub(super) const GROUND: u16 = u16::MAX;
-pub(super) const TOP_LIGHT: f32 = 1.18;
+/// Subagents shown at most. Past this, live and waiting ones win, then newest.
+const MAX_ISLANDS: usize = 12;
 
-/// A palette role with light and distance applied on top.
+/// How a face is coloured: a role, one of its three tones, and which way the
+/// face points (0 up, 1 along x, 2 along z). `glow` pulses live tool calls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tone {
     pub role: Role,
-    /// 1 is the role's own colour; below darkens, above lightens.
-    pub light: f32,
-    /// 0 is in front, 1 has faded into the background.
-    pub haze: f32,
+    pub pick: u8,
+    pub face: u8,
+    pub glow: f32,
 }
 
 /// One visible cube face, ready to paint. Corners in order around the face, in pixels.
@@ -40,16 +55,21 @@ pub struct Tone {
 pub struct Facet {
     pub corners: [V2; 4],
     pub tone: Tone,
-    /// Limb index, or u16::MAX for ground.
+    /// Agent index, or u16::MAX for the main island's ground.
     pub limb: u16,
     /// Index into tree.leaves for tool calls.
     pub leaf: Option<u32>,
+    /// Part of an island. Bridges and moving cubes are not, so names stand still beside them.
+    pub island: bool,
 }
 
 /// Faces for one moment, back to front.
 pub struct VoxelFrame<'a> {
     pub facets: &'a [Facet],
+    /// Cubes are growing or landing, which wants every display frame.
     pub moving: bool,
+    /// Water, lamps or a fresh call change slowly, which a few pictures a second show well.
+    pub alive: bool,
 }
 
 /// Front-most face under the pointer. Facets are back to front, so scan reversed.
@@ -77,34 +97,23 @@ struct Cube {
     limb: u16,
     leaf: u32,
     role: Role,
+    pick: u8,
     born: f32,
-    shade: f32,
-    along: f32,
-    phase: f32,
-    ready: bool,
-    tip: bool,
     prio: u8,
+    ready: bool,
+    /// 1..3 when a flower cube sits on this grass cube.
+    flower: u8,
+    bridge: bool,
 }
 
-/// One round of foliage, for placing tool calls on it.
-struct Tip {
-    centre: V3,
-    radius: f32,
-}
-
-/// The grid before any tool call: wood and foliage, which a new call leaves as they are.
-#[derive(Default)]
-struct Bare {
-    all: Vec<Cube>,
-    index: Vec<i32>,
-    tips: Vec<Vec<Tip>>,
-}
-
-/// What the grid was built from: each limb's id, parent, birth and when its aerial root grew, and every tool call.
-#[derive(Default, PartialEq)]
-struct Source {
-    limbs: Vec<(String, Option<usize>, f32, Option<f32>)>,
-    calls: Vec<Leaf>,
+/// A moving blue cube: where it is on screen, how big, and its painter key.
+#[derive(Clone, Copy)]
+struct DynCube {
+    key: (i32, i32, i32),
+    centre: V2,
+    half: f32,
+    pick: u8,
+    limb: u16,
 }
 
 const fn cell(x: i32, y: i32, z: i32) -> usize {
@@ -115,20 +124,16 @@ const fn inb(x: i32, y: i32, z: i32) -> bool {
     x > 0 && y > 0 && z > 0 && x < NX - 1 && y < NY - 1 && z < NZ - 1
 }
 
-/// JS Math.round: halves go toward +infinity.
-fn round_js(v: f32) -> f32 {
-    (v + 0.5).floor()
+/// The mockups' hash: a value in [0, 1), so ported generators keep their shapes.
+pub(super) fn h3(x: i32, y: i32, z: i32) -> f32 {
+    let mut h =
+        (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263) ^ (z as u32).wrapping_mul(1274126177);
+    h ^= h >> 13;
+    h = h.wrapping_mul(1274126177);
+    ((h ^ (h >> 16)) as f32) / 4294967296.0
 }
 
-fn q(p: V3) -> (i32, i32, i32) {
-    (round_js(p.x / S) as i32 + NX / 2, round_js(p.y / S) as i32 + OY, round_js(p.z / S) as i32 + NZ / 2)
-}
-
-pub(super) fn hash3(x: i32, y: i32, z: i32) -> u32 {
-    (x as u32).wrapping_mul(73856093) ^ (y as u32).wrapping_mul(19349663) ^ (z as u32).wrapping_mul(83492791)
-}
-
-fn clean(v: f32, fallback: f32) -> f32 {
+pub(super) fn clean(v: f32, fallback: f32) -> f32 {
     if v.is_finite() { v } else { fallback }
 }
 
@@ -136,14 +141,33 @@ fn limb_id(ix: usize) -> u16 {
     u16::try_from(ix).unwrap_or(GROUND)
 }
 
-/// Grid coordinates outside the byte range become a value the bounds check
-/// in set_cube always rejects, instead of wrapping back into the grid.
 fn as_u8(v: i32) -> u8 {
     u8::try_from(v).unwrap_or(u8::MAX)
 }
 
-/// A voxel build of one tree. Sync it when the tree changes, then ask for
-/// facets per frame.
+/// Id, parent, birth, end and state of an agent.
+type LimbKey = (String, Option<usize>, f32, Option<f32>, Growth);
+
+/// What the grid was built from, so an unchanged tree costs nothing.
+#[derive(Default)]
+struct Stage {
+    limbs: Vec<LimbKey>,
+    leaves: Vec<Leaf>,
+    shape: Option<Shape>,
+    /// Shown islands, by agent index. The lead is always shown.
+    shown: Vec<bool>,
+    hidden: usize,
+    /// Bridge ends per agent, in cells, for the travelling packets.
+    bridges: Vec<Option<[(f32, f32, f32); 2]>>,
+    /// Highest canopy cell per agent, so marks and orbiters sit above it.
+    tops: Vec<i32>,
+    /// Lowest canopy cell per agent, for leaf tones.
+    lo: Vec<i32>,
+    /// Canopy puffs per agent: (limb, centre x/y/z in grid cells, rx, ry).
+    blobs: Vec<(usize, f32, f32, f32, f32, f32)>,
+}
+
+/// A voxel build of one tree. Sync it when the tree changes, then ask for facets per frame.
 pub struct Voxels {
     cubes: Vec<Cube>,
     all: Vec<Cube>,
@@ -151,11 +175,12 @@ pub struct Voxels {
     occ: Vec<u8>,
     facets_buf: Vec<Facet>,
     sizes: Vec<f32>,
-    built: Source,
-    bare: Bare,
+    built: Stage,
     order: (i8, i8, i8),
     rebuild_at: Option<f32>,
     ripple_span: f32,
+    /// Worked out with the grid, because the view asks for it on every frame.
+    extent: (f32, f32, f32),
 }
 
 impl Default for Voxels {
@@ -167,20 +192,20 @@ impl Default for Voxels {
             occ: Vec::new(),
             facets_buf: Vec::new(),
             sizes: Vec::new(),
-            built: Source::default(),
-            bare: Bare::default(),
+            built: Stage::default(),
             order: (0, 0, 0),
             rebuild_at: None,
             ripple_span: 0.0,
+            extent: extent_of(&[]),
         }
     }
 }
 
 impl Voxels {
-    /// Rebuilds the grid when the tree changed. Cheap when nothing changed.
-    pub fn sync(&mut self, tree: &Tree) {
-        if !self.matches(tree) {
-            self.build(tree);
+    /// Rebuilds the grid when the tree or shape changed. Cheap when nothing changed.
+    pub fn sync(&mut self, tree: &Tree, shape: Shape) {
+        if !self.matches(tree, shape) {
+            self.build(tree, shape);
         }
     }
 
@@ -189,59 +214,150 @@ impl Voxels {
         self.rebuild_at = Some(clean(now, 0.0));
     }
 
-    fn matches(&self, tree: &Tree) -> bool {
-        self.built.calls == tree.leaves && self.same_limbs(tree)
+    /// Subagents left out by the twelve-island cap.
+    pub fn hidden_count(&self) -> usize {
+        self.built.hidden
     }
 
-    fn same_limbs(&self, tree: &Tree) -> bool {
-        self.built.limbs.len() == tree.limbs.len()
-            && self.built.limbs.iter().zip(&tree.limbs).all(|((id, parent, born, propped), limb)| {
-                *id == limb.id && *parent == limb.parent && *born == limb.born && *propped == limb.propped()
+    /// Whether this agent island is drawn.
+    pub fn shown(&self, ix: usize) -> bool {
+        self.built.shown.get(ix).copied().unwrap_or(false)
+    }
+
+    fn matches(&self, tree: &Tree, shape: Shape) -> bool {
+        self.built.shape == Some(shape)
+            && self.built.limbs.len() == tree.limbs.len()
+            && self.built.limbs.iter().zip(&tree.limbs).all(|(known, limb)| {
+                known.0 == limb.id
+                    && known.1 == limb.parent
+                    && known.2 == limb.born
+                    && known.3 == limb.ended
+                    && known.4 == limb.state
             })
+            && self.built.leaves.len() == tree.leaves.len()
+            && self
+                .built
+                .leaves
+                .iter()
+                .zip(&tree.leaves)
+                .all(|(a, b)| a.key == b.key && a.limb == b.limb && a.role == b.role && a.born == b.born)
     }
-}
 
-impl Voxels {
-    fn build(&mut self, tree: &Tree) {
-        // New cubes come out unsorted; forget the last painter signs so the
-        // next facets() call sorts them even at the same angles.
+    fn build(&mut self, tree: &Tree, shape: Shape) {
         self.order = (0, 0, 0);
+        self.all.clear();
         self.cubes.clear();
         self.ripple_span = 0.0;
+        if self.index.len() != GRID {
+            self.index = vec![-1; GRID];
+        } else {
+            self.index.fill(-1);
+        }
+        let mut built = Stage {
+            limbs: tree.limbs.iter().map(|l| (l.id.clone(), l.parent, l.born, l.ended, l.state)).collect(),
+            leaves: tree.leaves.clone(),
+            shape: Some(shape),
+            shown: vec![false; tree.limbs.len()],
+            hidden: 0,
+            bridges: vec![None; tree.limbs.len()],
+            tops: vec![0; tree.limbs.len()],
+            lo: vec![i32::MAX; tree.limbs.len()],
+            blobs: Vec::new(),
+        };
         if tree.limbs.is_empty() {
-            self.built = source(tree);
+            self.extent = extent_of(&[]);
+            self.built = built;
             return;
         }
         if self.rebuild_at.is_none() {
-            // Opening build-up runs from when the session opened, unless the
-            // caller restarts it with rebuild() (e.g. toggling the style on).
             self.rebuild_at = Some(clean(tree.opened, 0.0));
         }
-        if !self.same_limbs(tree) {
-            self.grow_bare(tree);
+        pick_shown(tree, &mut built);
+        let mut surfaces: Vec<Vec<(i32, i32, i32)>> = vec![Vec::new(); tree.limbs.len()];
+        for ix in 0..tree.limbs.len() {
+            if built.shown[ix] {
+                self.agent(tree, ix, shape, &mut built, &mut surfaces);
+            }
         }
-        let bare = std::mem::take(&mut self.bare);
-        self.all.clone_from(&bare.all);
-        self.index.clone_from(&bare.index);
-        self.calls(tree, &bare.tips);
-        self.island(tree);
-        self.repair_calls(tree, &bare.tips);
-        self.bare = bare;
-        self.finish(tree);
+        self.drop_floating(&built);
+        self.assign_leaf_tones(&built);
+        self.calls(tree, &built, &surfaces);
+        self.flowers();
+        self.finish();
+        self.built = built;
+    }
+}
+
+/// Chooses which subagent islands are drawn when there are more than twelve:
+/// waiting and working first, then the newest. An island whose parent island
+/// is not drawn stays hidden too, so no bridge hangs in the air.
+fn pick_shown(tree: &Tree, built: &mut Stage) {
+    if tree.limbs.is_empty() {
+        return;
+    }
+    built.shown[0] = true;
+    let rank = |ix: usize| match tree.limbs[ix].state {
+        Growth::Waiting | Growth::Growing => 0,
+        _ => 1,
+    };
+    let mut order: Vec<usize> = (1..tree.limbs.len()).collect();
+    order.sort_by(|a, b| {
+        rank(*a).cmp(&rank(*b)).then_with(|| tree.limbs[*b].born.total_cmp(&tree.limbs[*a].born)).then_with(|| b.cmp(a))
+    });
+    let mut shown_sub = 0usize;
+    for pass in 0..2 {
+        for &ix in &order {
+            if built.shown[ix] || shown_sub >= MAX_ISLANDS {
+                continue;
+            }
+            let parent = tree.limbs[ix].parent.unwrap_or(0);
+            if parent == 0 || built.shown.get(parent).copied().unwrap_or(false) {
+                built.shown[ix] = true;
+                shown_sub += 1;
+            } else if pass == 1 {
+                continue;
+            }
+        }
+    }
+    built.hidden = tree.limbs.len() - 1 - shown_sub;
+}
+
+impl Voxels {
+    fn set_cube(&mut self, cube: Cube) {
+        let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
+        if !inb(x, y, z) {
+            return;
+        }
+        let k = cell(x, y, z);
+        let slot = self.index[k];
+        if slot >= 0 {
+            let old = &self.all[slot as usize];
+            if old.prio > cube.prio || (old.prio == cube.prio && old.born <= cube.born) {
+                return;
+            }
+            self.all[slot as usize] = cube;
+            return;
+        }
+        self.index[k] = self.all.len() as i32;
+        self.all.push(cube);
     }
 
-    fn grow_bare(&mut self, tree: &Tree) {
-        self.all.clear();
-        self.index.clear();
-        self.index.resize(GRID, -1);
-        self.wood(tree);
-        self.roots(tree);
-        self.bare.tips = self.clumps(tree);
-        self.bare.all.clone_from(&self.all);
-        self.bare.index.clone_from(&self.index);
+    fn cube_at(&self, x: i32, y: i32, z: i32) -> Option<&Cube> {
+        if !inb(x, y, z) {
+            return None;
+        }
+        let slot = self.index[cell(x, y, z)];
+        (slot >= 0).then(|| &self.all[slot as usize])
     }
 
-    fn finish(&mut self, tree: &Tree) {
+    fn cell_free(&self, x: i32, y: i32, z: i32) -> bool {
+        if x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ {
+            return true;
+        }
+        self.index[cell(x, y, z)] < 0
+    }
+
+    fn finish(&mut self) {
         self.cubes.clear();
         self.ripple_span = 0.0;
         for cube in &self.all {
@@ -253,7 +369,7 @@ impl Voxels {
                 self.cubes.push(*cube);
             }
         }
-        self.built = source(tree);
+        self.extent = extent_of(&self.cubes);
     }
 
     fn exposed(&self, cube: Cube) -> bool {
@@ -262,457 +378,857 @@ impl Voxels {
             .iter()
             .any(|[dx, dy, dz]| self.cell_free(x + dx, y + dy, z + dz))
     }
-
-    fn set_cube(&mut self, cube: Cube) {
-        let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
-        if !inb(x, y, z) {
-            return;
+    /// One agent: its island, its tree, its state marks, and the bridge home.
+    fn agent(
+        &mut self,
+        tree: &Tree,
+        ix: usize,
+        shape: Shape,
+        built: &mut Stage,
+        surfaces: &mut [Vec<(i32, i32, i32)>],
+    ) {
+        let limb = &tree.limbs[ix];
+        let (hx, hz) = island_home(&tree.limbs, ix);
+        let scale = island_scale(limb);
+        let radius = island_radius(limb);
+        self.island(ix, hx, hz, radius, limb);
+        if ix == 0 {
+            self.main_details(ix, hx, hz, limb);
         }
-        let k = cell(x, y, z);
-        let slot = self.index[k];
-        if slot >= 0 {
-            let old = &self.all[slot as usize];
-            // Higher priority wins; on a tie the earlier birth keeps the cell,
-            // so a later limb never recolours an equal cube it merely overlaps.
-            if old.prio > cube.prio || (old.prio == cube.prio && old.born <= cube.born) {
-                return;
-            }
-            self.all[slot as usize] = cube;
-            return;
+        let bare = limb.state == Growth::Failed;
+        match shape {
+            Shape::Banyan => self.banyan_tree(ix, hx, hz, scale, limb, bare, surfaces, built),
+            Shape::Layered => self.layered_tree(ix, hx, hz, scale, limb, bare, surfaces, built),
         }
-        self.index[k] = self.all.len() as i32;
-        self.all.push(cube);
-    }
-}
-
-impl Voxels {
-    fn wood(&mut self, tree: &Tree) {
-        for (ix, limb) in tree.limbs.iter().enumerate() {
-            let trunk = limb.parent.is_none();
-            let factor = if trunk { 1.1 } else { 1.0 };
-            let born = limb.born;
-            let id = limb_id(ix);
-            self.tube(
-                limb.curve,
-                |u| limb.half_width(u) * factor,
-                move |u| if trunk { born - 1.0 + u } else { born + u * 1.5 },
-                id,
-                true,
+        if ix > 0 {
+            let a = hz.atan2(hx);
+            self.rock(
+                ix,
+                hx,
+                hz,
+                ((a + 1.05).cos() * 3.2).round() as i32,
+                ((a + 1.05).sin() * 3.2).round() as i32,
+                1,
+                limb.born,
             );
-            for twig in &limb.twigs {
-                let from = twig.from;
-                let start = if trunk { born - 0.2 } else { born + 0.9 + from };
-                self.tube(twig.curve, |_| 0.0, move |u| start + u * 0.5, id, false);
-            }
-            if let Some(ended) = limb.propped() {
-                // propC from the mockup, centre line only.
-                let a = bezier(limb.curve[0], limb.curve[1], limb.curve[2], limb.curve[3], 0.58);
-                let b = bezier(limb.curve[0], limb.curve[1], limb.curve[2], limb.curve[3], 0.63);
-                let curve =
-                    [a, v3(b.x, b.y - 0.1, b.z), v3(limb.prop.x, 0.7, limb.prop.z), v3(limb.prop.x, 0.0, limb.prop.z)];
-                self.tube(curve, |_| S * 0.5, move |u| ended + u * 1.5, id, false);
+            self.worker(ix, hx, hz, limb);
+            self.mark(ix, hx, hz, limb, built);
+            let parent = limb.parent.unwrap_or(0);
+            if parent == 0 || built.shown.get(parent).copied().unwrap_or(false) {
+                self.bridge(tree, ix, parent, built);
             }
         }
     }
 
-    fn roots(&mut self, tree: &Tree) {
-        let Some(trunk) = tree.limbs.first() else { return };
-        let born = trunk.born - 1.0;
-        let mut rng = Rng::from_text("roots2");
-        for ix in 0..11 {
-            let angle = ix as f32 / 11.0 * std::f32::consts::TAU + rng.unit() * 0.35;
-            let reach = 0.75 + rng.unit() * 0.75;
-            let top = 0.75 + rng.unit() * 0.5;
-            let d = v3(angle.cos(), 0.0, angle.sin() * 0.8);
-            let curve = [
-                v3(d.x * 0.02, top, d.z * 0.02),
-                v3(d.x * 0.13, top * 0.42, d.z * 0.13),
-                v3(d.x * 0.34, 0.045, d.z * 0.34),
-                v3(d.x * reach, 0.005, d.z * reach),
-            ];
-            let w = 0.15 + rng.unit() * 0.05;
-            self.tube(curve, |u| w * (1.0 - u) * 0.8, move |_| born, limb_id(0), false);
+    /// Pond, sand rim, stream and waterfall on the main island, from `water`.
+    fn main_details(&mut self, ix: usize, hx: f32, hz: f32, limb: &Limb) {
+        let w = water::main_cells(|x, z| self.cube_at(NX / 2 + x, OY - 1, NZ / 2 + z).is_some());
+        for (x, y, z) in &w.water {
+            let cell_ref = (NX / 2 + *x, OY + *y, NZ / 2 + *z);
+            let pick = (h3(*x, 5, *z) * 3.0) as u8;
+            if let Some(slot) = self.slot_at(cell_ref) {
+                self.all[slot].role = Role::Water;
+                self.all[slot].pick = pick;
+            } else {
+                self.put(ix, hx, hz, *x, *y, *z, Role::Water, pick, limb.born - 1.0, 2, true, NO_LEAF, 0);
+            }
+        }
+        for (x, y, z) in &w.sand {
+            if let Some(slot) = self.slot_at((NX / 2 + *x, OY + *y, NZ / 2 + *z))
+                && self.all[slot].role == Role::Grass
+            {
+                self.all[slot].role = Role::Sand;
+                self.all[slot].pick = if h3(*x, 9, *z) < 0.5 { 0 } else { 1 };
+            }
+        }
+        self.rock(ix, hx, hz, 10, -9, 2, limb.born);
+        self.rock(ix, hx, hz, -10, 5, 1, limb.born);
+        self.rock(ix, hx, hz, -4, -11, 1, limb.born);
+    }
+
+    fn slot_at(&self, (x, y, z): (i32, i32, i32)) -> Option<usize> {
+        if !inb(x, y, z) {
+            return None;
+        }
+        let slot = self.index[cell(x, y, z)];
+        (slot >= 0).then_some(slot as usize)
+    }
+
+    /// A small pile of stone cubes.
+    fn rock(&mut self, ix: usize, hx: f32, hz: f32, x: i32, z: i32, height: i32, born: f32) {
+        for dx in 0..2 {
+            for dz in 0..2 {
+                for y in 0..height {
+                    if y == 0 || h3(x * 3 + dx, y * 7, z * 3 + dz) > 0.3 {
+                        let pick = if h3(x + dx, y * 3 + 1, z + dz) < 0.4 {
+                            0
+                        } else if h3(x + dx, y * 3 + 1, z + dz) < 0.8 {
+                            1
+                        } else {
+                            2
+                        };
+                        self.put(ix, hx, hz, x + dx, y, z + dz, Role::Stone, pick, born - 0.5, 1, true, NO_LEAF, 0);
+                    }
+                }
+            }
+        }
+        let cap_x = x + if h3(x, 91, z) > 0.5 { 1 } else { 0 };
+        let cap_z = z + if h3(x, 92, z) > 0.5 { 1 } else { 0 };
+        self.put(ix, hx, hz, cap_x, height, cap_z, Role::Stone, 0, born - 0.5, 1, true, NO_LEAF, 0);
+    }
+
+    /// The little figure standing on a subagent island, wearing its state colour.
+    fn worker(&mut self, ix: usize, hx: f32, hz: f32, limb: &Limb) {
+        let a = hz.atan2(hx);
+        let fx = (hx + (a + 2.35).cos() * 3.7).round() as i32 - hx.round() as i32;
+        let fz = (hz + (a + 2.35).sin() * 3.7).round() as i32 - hz.round() as i32;
+        let on = |vox: &Voxels, x: i32, z: i32| {
+            vox.cube_at(NX / 2 + hx.round() as i32 + x, OY - 1, NZ / 2 + hz.round() as i32 + z).is_some()
+        };
+        let cap = match limb.state {
+            Growth::Waiting => Role::Attention,
+            Growth::Failed => Role::Error,
+            Growth::Done | Growth::Resting => Role::Sap,
+            Growth::Growing => Role::Signal,
+        };
+        let born = limb.born + 0.5;
+        for dx in 0..2 {
+            for dz in 0..2 {
+                if !on(self, fx + dx, fz + dz) {
+                    continue;
+                }
+                self.put(ix, hx, hz, fx + dx, 0, fz + dz, Role::Worker, 2, born, 2, false, NO_LEAF, 0);
+                self.put(ix, hx, hz, fx + dx, 1, fz + dz, Role::Worker, 1, born, 2, false, NO_LEAF, 0);
+                self.put(ix, hx, hz, fx + dx, 2, fz + dz, Role::Worker, 0, born, 2, false, NO_LEAF, 0);
+                self.put(ix, hx, hz, fx + dx, 3, fz + dz, cap, 0, born, 2, false, NO_LEAF, 0);
+            }
+        }
+        for dz in 0..2 {
+            for dx in [-1, 2] {
+                if on(self, fx + dx, fz + dz) {
+                    self.put(ix, hx, hz, fx + dx, 1, fz + dz, Role::Worker, 1, born, 2, false, NO_LEAF, 0);
+                }
+            }
         }
     }
 
-    fn tube<R, B>(&mut self, curve: [V3; 4], radius: R, born: B, limb: u16, main: bool)
-    where
-        R: Fn(f32) -> f32,
-        B: Fn(f32) -> f32,
-    {
-        for step in 0..=90 {
-            let u = step as f32 / 90.0;
-            let p = bezier(curve[0], curve[1], curve[2], curve[3], u);
-            let r = radius(u);
-            let n = (r / S).ceil() as i32;
-            let (a, b, c) = q(p);
-            let limit = (r * r).max((S * 0.52) * (S * 0.52));
-            for gx in a - n..=a + n {
-                for gy in b - n..=b + n {
-                    for gz in c - n..=c + n {
-                        let dx = (gx - NX / 2) as f32 * S - p.x;
-                        let dy = (gy - OY) as f32 * S - p.y;
-                        let dz = (gz - NZ / 2) as f32 * S - p.z;
-                        if dx * dx + dy * dy + dz * dz <= limit {
-                            self.set_cube(Cube {
-                                x: as_u8(gx),
-                                y: as_u8(gy),
-                                z: as_u8(gz),
-                                limb,
-                                leaf: NO_LEAF,
-                                role: Role::Wood,
-                                born: born(u),
-                                shade: 1.0,
-                                along: if main { u } else { -9.0 },
-                                phase: 0.0,
-                                ready: false,
-                                tip: false,
-                                prio: 2,
-                            });
+    /// Grass top with a soil underside that tapers from the middle out.
+    fn island(&mut self, ix: usize, hx: f32, hz: f32, radius: f32, limb: &Limb) {
+        let seed = ix as i32 * 7 + 1;
+        let dry = limb.state == Growth::Failed;
+        let span = (radius + 2.0).ceil() as i32;
+        for x in -span..=span {
+            for z in -span..=span {
+                let d = (x as f32).hypot(z as f32) + h3(x + seed, seed * 3, z - seed) * 1.5;
+                if d > radius {
+                    continue;
+                }
+                let n1 = h3((x + seed) >> 1, seed, (z - seed) >> 1);
+                let gpick = if n1 < 0.3 {
+                    0
+                } else if n1 < 0.74 {
+                    1
+                } else {
+                    2
+                };
+                self.put(
+                    ix,
+                    hx,
+                    hz,
+                    x,
+                    -1,
+                    z,
+                    if dry { Role::Dry } else { Role::Grass },
+                    gpick,
+                    limb.born - 1.0,
+                    1,
+                    true,
+                    NO_LEAF,
+                    0,
+                );
+                let deep = (1.0
+                    + h3((x + seed) >> 1, seed + 5, (z + seed) >> 1) * 1.6
+                    + (1.0 - d / radius).max(0.0).powf(1.25) * 10.0 * (radius / 16.0))
+                    .round() as i32;
+                for row in 2..2 + deep {
+                    let stone = row as f32 > 1.6 + deep as f32 * 0.6;
+                    let n = h3(x + seed, row, z - seed);
+                    let pick = if n < 0.42 {
+                        0
+                    } else if n < 0.78 {
+                        1
+                    } else {
+                        2
+                    };
+                    let role = if stone { Role::Stone } else { Role::Soil };
+                    self.put(ix, hx, hz, x, -row, z, role, pick, limb.born - 1.0, 1, true, NO_LEAF, 0);
+                }
+            }
+        }
+    }
+
+    /// Places one cube in cell coordinates relative to an island home.
+    fn put(
+        &mut self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        x: i32,
+        y: i32,
+        z: i32,
+        role: Role,
+        pick: u8,
+        born: f32,
+        prio: u8,
+        ready: bool,
+        leaf: u32,
+        flower: u8,
+    ) {
+        self.set_cube(Cube {
+            x: as_u8(NX / 2 + hx.round() as i32 + x),
+            y: as_u8(OY + y),
+            z: as_u8(NZ / 2 + hz.round() as i32 + z),
+            limb: limb_id(ix),
+            leaf,
+            role,
+            pick,
+            born,
+            prio,
+            ready,
+            flower,
+            bridge: false,
+        });
+    }
+
+    /// A line of wood cubes between two cell points. Diagonal steps are filled
+    /// at the corners, so the line always joins through faces.
+    fn tube(
+        &mut self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        a: (f32, f32, f32),
+        b: (f32, f32, f32),
+        ra: f32,
+        rb: f32,
+        born: f32,
+    ) {
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2) + (b.2 - a.2).powi(2)).sqrt();
+        let steps = (len * 2.0).ceil().max(1.0) as i32;
+        let mut last: Option<(i32, i32)> = None;
+        for step in 0..=steps {
+            let t = step as f32 / steps as f32;
+            let (x, y, z) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t);
+            let (cx, cy, cz) = (x.round() as i32, y.round() as i32, z.round() as i32);
+            let pick_at = |lx: i32, ly: i32, lz: i32| {
+                let n = h3(
+                    (NX / 2 + hx.round() as i32 + lx) * 3 + 7,
+                    (OY + ly) * 5,
+                    (NZ / 2 + hz.round() as i32 + lz) * 3 - 4,
+                );
+                if n < 0.28 {
+                    0
+                } else if n < 0.72 {
+                    1
+                } else {
+                    2
+                }
+            };
+            if let Some((lx, lz)) = last {
+                self.put(ix, hx, hz, lx, cy, lz, Role::Wood, pick_at(lx, cy, lz), born, 1, false, NO_LEAF, 0);
+                self.put(ix, hx, hz, cx, cy, lz, Role::Wood, pick_at(cx, cy, lz), born, 1, false, NO_LEAF, 0);
+            }
+            last = Some((cx, cz));
+            let r = ra + (rb - ra) * t;
+            let q = r.ceil() as i32;
+            for dx in -q..=q {
+                for dy in -q..=q {
+                    for dz in -q..=q {
+                        if (dx * dx + dy * dy + dz * dz) as f32 <= r * r + 0.25 {
+                            self.put(
+                                ix,
+                                hx,
+                                hz,
+                                cx + dx,
+                                cy + dy,
+                                cz + dz,
+                                Role::Wood,
+                                pick_at(cx + dx, cy + dy, cz + dz),
+                                born,
+                                1,
+                                false,
+                                NO_LEAF,
+                                0,
+                            );
                         }
                     }
                 }
             }
         }
     }
-}
 
-impl Voxels {
-    fn clumps(&mut self, tree: &Tree) -> Vec<Vec<Tip>> {
-        let mut tips = Vec::with_capacity(tree.limbs.len());
-        for (ix, limb) in tree.limbs.iter().enumerate() {
-            let trunk = limb.parent.is_none();
-            let mut rng = Rng::from_text(&format!("{}v", limb.id));
-            let mut mine = Vec::with_capacity(limb.twigs.len() * 2 + 1);
-            for twig in &limb.twigs {
-                let k = if trunk { 0.42 + rng.unit() * 0.16 } else { 0.30 + rng.unit() * 0.12 };
-                let end = twig.curve[3];
-                let born_end =
-                    if trunk { limb.born - 0.1 + twig.from * 0.4 } else { limb.born + 1.0 + twig.from * 0.6 };
-                self.clump(ix, end, k, born_end, 0.3 + twig.from * 0.7, true);
-                let mid = bezier(twig.curve[0], twig.curve[1], twig.curve[2], twig.curve[3], 0.55);
-                let born_mid =
-                    if trunk { limb.born - 0.2 + twig.from * 0.4 } else { limb.born + 0.9 + twig.from * 0.6 };
-                self.clump(ix, mid, k * 0.8, born_mid, 0.3 + twig.from * 0.5, false);
-                mine.push(Tip { centre: end, radius: k });
-                mine.push(Tip { centre: mid, radius: k * 0.8 });
-            }
-            if !trunk {
-                let r = 0.42;
-                self.clump(ix, limb.curve[3], r, limb.born + 1.5, 1.0, true);
-                mine.push(Tip { centre: limb.curve[3], radius: r });
-            }
-            tips.push(mine);
-        }
-        tips
-    }
-
-    fn clump(&mut self, limb: usize, centre: V3, rad: f32, born: f32, along: f32, tip: bool) {
-        let n = (rad / S).ceil() as i32 + 1;
-        let (a, b, c) = q(centre);
-        let phase = (hash3(a, b, c) % 97) as f32 / 97.0;
-        for gx in a - n..=a + n {
-            for gy in b - n..=b + n {
-                for gz in c - n..=c + n {
-                    let x = (gx - NX / 2) as f32 * S - centre.x;
-                    let y = ((gy - OY) as f32 * S - centre.y) * 1.25;
-                    let z = (gz - NZ / 2) as f32 * S - centre.z;
-                    let h = hash3(gx, gy, gz);
-                    let k = (h % 97) as f32 / 97.0;
-                    let limit = rad * (0.84 + 0.2 * k);
-                    if x * x + y * y + z * z >= limit * limit {
-                        continue;
+    /// The banyan: fluted trunk, radial roots, two rings of limbs, aerial roots, lobed canopy.
+    #[allow(clippy::too_many_arguments)]
+    fn banyan_tree(
+        &mut self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        s: f32,
+        limb: &Limb,
+        bare: bool,
+        surfaces: &mut [Vec<(i32, i32, i32)>],
+        built: &mut Stage,
+    ) {
+        let seed = ix as i32 + 1;
+        let nn = |a: i32, b: i32| h3(a + seed * 13, b - seed * 7, seed * 3 + ix as i32);
+        let height = (18.0 * s + 1.0).round() as i32;
+        let ax = |y: i32| (0.9 * s * (y as f32 * 0.24 + seed as f32).sin()).round() as i32;
+        let az = |y: i32| (0.7 * s * (y as f32 * 0.2 + seed as f32 * 1.7).cos()).round() as i32;
+        let born = limb.born - 0.5;
+        for y in 0..=height {
+            let t = y as f32 / height.max(1) as f32;
+            let r = s * (1.45 + 1.65 * (1.0 - t).powf(0.85) + 0.16 * (t * 10.0 + seed as f32).sin());
+            let (cx, cz) = (ax(y), az(y));
+            let q = (r + 0.6).ceil() as i32;
+            for dx in -q..=q {
+                for dz in -q..=q {
+                    let dd = (dx as f32).hypot(dz as f32);
+                    let rr = r
+                        * (1.0 + 0.17 * (dz as f32).atan2(dx as f32).mul_add(5.0, y as f32 * 0.32 + seed as f32).cos());
+                    if dd <= rr + 0.12 {
+                        let n = h3(
+                            (NX / 2 + hx.round() as i32 + cx + dx) * 3 + 7,
+                            (OY + y) * 5,
+                            (NZ / 2 + hz.round() as i32 + cz + dz) * 3 - 4,
+                        );
+                        let pick = if n < 0.28 {
+                            0
+                        } else if n < 0.72 {
+                            1
+                        } else {
+                            2
+                        };
+                        self.put(ix, hx, hz, cx + dx, y, cz + dz, Role::Wood, pick, born, 1, false, NO_LEAF, 0);
                     }
-                    let shade = 0.62 + 0.42 * ((y + rad) / (2.0 * rad)).clamp(0.0, 1.0) + k * 0.1;
-                    self.set_cube(Cube {
-                        x: as_u8(gx),
-                        y: as_u8(gy),
-                        z: as_u8(gz),
-                        limb: limb_id(limb),
-                        leaf: NO_LEAF,
-                        role: Role::Foliage,
-                        born: born + (h % 53) as f32 / 53.0 * 0.7,
-                        shade,
-                        along,
-                        phase,
-                        ready: false,
-                        tip,
-                        prio: 1,
-                    });
                 }
             }
         }
-    }
-
-    fn island(&mut self, tree: &Tree) {
-        let mut rng = Rng::from_text("isle");
-        let edge_r = 16.0;
-        for x in -16..=16 {
-            for z in -16..=16 {
-                let a = (z as f32).atan2(x as f32);
-                let d = (x * x + z * z) as f32;
-                let dist = d.sqrt();
-                let e = edge_r - 1.5 + (a * 3.0 + 1.0).sin() * 1.1 + (a * 5.0).sin() * 0.8;
-                if dist > e {
-                    continue;
-                }
-                let inner = (1.0 - (dist / e).powi(2)) * 5.0 + rng.unit() * 1.2 - 0.4;
-                let deep = 1 + round_js(inner).max(0.0) as i32;
-                let born = tree.opened - 9.0;
-                self.set_cube(grass_cube(x, z, 0.93 + rng.unit() * 0.14, born));
-                let last = (deep + 1).min(OY - 1);
-                for y in 2..=last {
-                    self.set_cube(soil_cube(x, z, y, 0.9 + rng.unit() * 0.2, born));
-                }
-            }
+        if s >= 0.8 {
+            self.tube(
+                ix,
+                hx,
+                hz,
+                (ax(height) as f32, height as f32, az(height) as f32),
+                (ax(height) as f32, (height + (3.0 * s).round() as i32 + 1) as f32, az(height) as f32),
+                (1.5 * s).max(0.6),
+                (0.9 * s).max(0.5),
+                born,
+            );
         }
-    }
-}
-
-fn grass_cube(x: i32, z: i32, shade: f32, born: f32) -> Cube {
-    Cube {
-        x: (x + NX / 2) as u8,
-        y: (OY - 1) as u8,
-        z: (z + NZ / 2) as u8,
-        limb: GROUND,
-        leaf: NO_LEAF,
-        role: Role::Grass,
-        born,
-        shade,
-        along: -9.0,
-        phase: 0.0,
-        ready: true,
-        tip: false,
-        prio: 0,
-    }
-}
-
-fn soil_cube(x: i32, z: i32, y: i32, shade: f32, born: f32) -> Cube {
-    Cube {
-        x: (x + NX / 2) as u8,
-        y: (OY - y) as u8,
-        z: (z + NZ / 2) as u8,
-        limb: GROUND,
-        leaf: NO_LEAF,
-        role: Role::Soil,
-        born,
-        shade,
-        along: -9.0,
-        phase: 0.0,
-        ready: true,
-        tip: false,
-        prio: 0,
-    }
-}
-fn random_dir(rng: &mut Rng) -> V3 {
-    let a = rng.unit() * std::f32::consts::TAU;
-    let e = rng.unit() * 1.35 - 0.25;
-    v3(a.cos() * e.cos(), e.sin() * 0.8, a.sin() * e.cos()).normalized()
-}
-
-impl Voxels {
-    fn calls(&mut self, tree: &Tree, tips: &[Vec<Tip>]) {
-        for (index, leaf) in tree.leaves.iter().enumerate() {
-            self.try_place(tree, tips, leaf, index);
+        built.tops[ix] = built.tops[ix].max(OY + height);
+        let n_roots = if s >= 0.8 { 6 } else { 5 };
+        for i in 0..n_roots {
+            let a = i as f32 / n_roots as f32 * TAU + 0.42 + seed as f32 * 0.3 + (nn(i, 1) - 0.5) * 0.3;
+            let reach = s * (7.2 + nn(i, 2) * 1.9) * if s < 1.0 { 0.84 } else { 1.0 };
+            self.tube(
+                ix,
+                hx,
+                hz,
+                (ax(1) as f32, (1.6 * s).round().max(1.0), az(1) as f32),
+                ((a.cos() * reach).round(), 0.0, (a.sin() * reach).round()),
+                (1.5 * s).max(0.55),
+                (0.62 * s).max(0.45),
+                born,
+            );
         }
-    }
-
-    fn tip_for<'a>(tree: &Tree, tips: &'a [Vec<Tip>], leaf: &Leaf) -> Option<&'a Tip> {
-        let mine = tips.get(leaf.limb)?;
-        let limb = tree.limbs.get(leaf.limb)?;
-        let intended = match limb.twigs.get(leaf.twig) {
-            Some(twig) => bezier(twig.curve[0], twig.curve[1], twig.curve[2], twig.curve[3], leaf.along) + leaf.offset,
-            None => limb.curve[3],
-        };
-        mine.iter().min_by(|a, b| {
-            a.centre.distance(intended).partial_cmp(&b.centre.distance(intended)).unwrap_or(std::cmp::Ordering::Equal)
-        })
-    }
-
-    fn try_place(&mut self, tree: &Tree, tips: &[Vec<Tip>], leaf: &Leaf, index: usize) -> bool {
-        let Some(tip) = Self::tip_for(tree, tips, leaf).map(|tip| (tip.centre, tip.radius)) else {
-            return false;
-        };
-        let mut rng = Rng::from_text(&leaf.key);
-        for _ in 0..24 {
-            let dir = random_dir(&mut rng);
-            if let Some((x, y, z)) = self.ray_candidate(tip.0, tip.1, dir) {
-                self.place_call(x, y, z, leaf, index);
-                return true;
-            }
-        }
-        let dir = random_dir(&mut rng);
-        if let Some((x, y, z)) = self.fallback_cell(tip.0, tip.1, dir) {
-            self.place_call(x, y, z, leaf, index);
-            return true;
-        }
-        false
-    }
-
-    fn exposed_cube(&self, cube: Cube) -> bool {
-        self.shows_somewhere(cube.x as i32, cube.y as i32, cube.z as i32)
-    }
-
-    /// A free neighbour other than below: at the usual pitch only the top
-    /// and side faces are ever emitted, so the underside alone is buried.
-    fn shows_somewhere(&self, x: i32, y: i32, z: i32) -> bool {
-        self.cell_free(x + 1, y, z)
-            || self.cell_free(x - 1, y, z)
-            || self.cell_free(x, y + 1, z)
-            || self.cell_free(x, y, z + 1)
-            || self.cell_free(x, y, z - 1)
-    }
-
-    /// Later calls (and the island) can fill every neighbour of an earlier
-    /// call cube. Move any that ended up buried to a cell that shows a face.
-    fn repair_calls(&mut self, tree: &Tree, tips: &[Vec<Tip>]) {
-        for _ in 0..3 {
-            let buried: Vec<Cube> =
-                self.all.iter().copied().filter(|cube| cube.prio == 3 && !self.exposed_cube(*cube)).collect();
-            if buried.is_empty() {
-                return;
-            }
-            for cube in buried {
-                let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
-                let slot = self.index[cell(x, y, z)];
-                if slot < 0 || self.all[slot as usize].leaf != cube.leaf {
-                    continue;
-                }
-                if self.exposed_cube(self.all[slot as usize]) {
-                    continue;
-                }
-                let Some(removed) = self.take_cube(x, y, z) else { continue };
-                let placed = match tree.leaves.get(cube.leaf as usize) {
-                    Some(leaf) => self.try_place(tree, tips, leaf, cube.leaf as usize),
-                    None => false,
+        let mut tips: Vec<(i32, i32, i32, i32)> = Vec::new();
+        for i in 0..5 {
+            let a = i as f32 / 5.0 * TAU + 0.3 + seed as f32 + (nn(i, 5) - 0.5) * 0.35;
+            let reach = s
+                * (8.7 + nn(i, 6) * 2.4)
+                * if s < 1.0 && ix > 0 {
+                    0.64
+                } else if s < 1.0 {
+                    0.84
+                } else {
+                    1.0
                 };
-                if !placed {
-                    self.set_cube(removed);
+            let y0 = ((height as f32 * (0.52 + (i % 3) as f32 * 0.07)).max(1.0)).round() as i32;
+            let yt = (height as f32 * (0.86 + nn(i, 7) * 0.16)).round() as i32;
+            let mx = (a.cos() * reach * 0.5).round() as i32;
+            let mz = (a.sin() * reach * 0.5).round() as i32;
+            let my = ((y0 + yt) as f32 * 0.5 + 2.2 * s).round() as i32;
+            self.tube(
+                ix,
+                hx,
+                hz,
+                (ax(y0) as f32, y0 as f32, az(y0) as f32),
+                (mx as f32, my as f32, mz as f32),
+                (1.2 * s).max(0.55),
+                (0.85 * s).max(0.5),
+                born + 0.8,
+            );
+            let ex = (a.cos() * reach).round() as i32;
+            let ez = (a.sin() * reach).round() as i32;
+            self.tube(
+                ix,
+                hx,
+                hz,
+                (mx as f32, my as f32, mz as f32),
+                (ex as f32, yt as f32, ez as f32),
+                (0.85 * s).max(0.5),
+                (0.6 * s).max(0.45),
+                born + 1.2,
+            );
+            tips.push((ex, yt, ez, 0));
+            let a2 = a + 0.52 + (nn(i, 8) - 0.5) * 0.2;
+            let r2 = reach * (0.82 + nn(i, 9) * 0.1);
+            let yt2 = ((yt as f32 + (nn(i, 10) - 0.5) * 4.0 * s).round() as i32)
+                .clamp((height as f32 * 0.8).round() as i32, (height as f32 * 1.18).round() as i32);
+            let ex2 = (a2.cos() * r2).round() as i32;
+            let ez2 = (a2.sin() * r2).round() as i32;
+            self.tube(
+                ix,
+                hx,
+                hz,
+                (mx as f32, my as f32, mz as f32),
+                (ex2 as f32, yt2 as f32, ez2 as f32),
+                (0.8 * s).max(0.5),
+                (0.55 * s).max(0.42),
+                born + 1.2,
+            );
+            tips.push((ex2, yt2, ez2, 1));
+            if i % 2 == 1 || (s >= 0.8 && nn(i, 11) > 0.35) {
+                self.tube(
+                    ix,
+                    hx,
+                    hz,
+                    (mx as f32, my as f32, mz as f32),
+                    ((mx as f32 + (nn(i, 12) - 0.5) * 2.0).round(), 0.0, (mz as f32 + (nn(i, 13) - 0.5) * 2.0).round()),
+                    (0.62 * s).max(0.5),
+                    (0.5 * s).max(0.45),
+                    born + 1.0,
+                );
+            }
+        }
+        if !bare {
+            for (i, (x, y, z, k)) in tips.iter().enumerate() {
+                let rr = s * if *k == 1 { 4.1 + nn(i as i32, 20) * 0.6 } else { 4.6 + nn(i as i32, 20) * 0.8 };
+                let ry = s * if *k == 1 { 2.6 + nn(i as i32, 21) * 0.4 } else { 2.75 + nn(i as i32, 21) * 0.7 };
+                self.blob(
+                    ix,
+                    hx,
+                    hz,
+                    (*x as f32, (*y as f32 + s * 0.4).round(), *z as f32),
+                    rr,
+                    ry,
+                    limb.born + 1.6,
+                    -0.42,
+                    surfaces,
+                    built,
+                );
+            }
+            self.blob(
+                ix,
+                hx,
+                hz,
+                (ax(height) as f32, (height as f32 + 1.5 * s).round(), az(height) as f32),
+                5.6 * s,
+                3.3 * s,
+                limb.born + 2.0,
+                -0.8,
+                surfaces,
+                built,
+            );
+        }
+    }
+
+    /// Layered pads tree: straight trunk, roots, two tiers of pads and a dome.
+    fn layered_tree(
+        &mut self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        s: f32,
+        limb: &Limb,
+        bare: bool,
+        surfaces: &mut [Vec<(i32, i32, i32)>],
+        built: &mut Stage,
+    ) {
+        let born = limb.born;
+        let height = 26.0 * s;
+        let lean = h3(ix as i32, 3, 7) - 0.5;
+        self.tube(
+            ix,
+            hx,
+            hz,
+            (0.0, 0.0, 0.0),
+            (lean * 2.0 * s, height, 0.0),
+            (2.4 * s).max(0.5),
+            (1.0 * s).max(0.45),
+            born - 0.5,
+        );
+        built.tops[ix] = built.tops[ix].max(OY + height.round() as i32);
+        for k in 0..6 {
+            let a = k as f32 / 6.0 * TAU + 0.4 + (h3(k, ix as i32, 1) - 0.5) * 0.3;
+            let reach = 5.5 * s;
+            self.tube(
+                ix,
+                hx,
+                hz,
+                (0.0, 1.5 * s, 0.0),
+                (a.cos() * reach, 0.0, a.sin() * reach),
+                (0.9 * s).max(0.4),
+                (0.4 * s).max(0.3),
+                born - 0.8,
+            );
+        }
+        if bare {
+            return;
+        }
+        let tiers = [(12.0f32, 9.5f32, 5usize, 5.0f32, 2.4f32, 0.0f32), (19.0, 6.5, 5, 4.8, 2.6, 0.6)];
+        for (ti, (ty, out, n, r, ry, ph)) in tiers.iter().enumerate() {
+            for k in 0..*n {
+                let a = k as f32 / *n as f32 * TAU + ph + (h3(k as i32, ti as i32, ix as i32) - 0.5) * 0.2;
+                let c = (a.cos() * out * s, ty * s, a.sin() * out * s);
+                self.tube(
+                    ix,
+                    hx,
+                    hz,
+                    (0.0, (ty - 3.0) * s, 0.0),
+                    (c.0, c.1 - ry * s * 0.5, c.2),
+                    (1.1 * s).max(0.4),
+                    (0.5 * s).max(0.3),
+                    born + 0.8 + ti as f32,
+                );
+                self.blob(ix, hx, hz, c, r * s, ry * s, born + 1.2 + ti as f32 * 1.5, -0.3, surfaces, built);
+            }
+        }
+        self.blob(
+            ix,
+            hx,
+            hz,
+            (lean * 2.0 * s, height + 1.0 * s, 0.0),
+            6.0 * s,
+            3.4 * s,
+            born + 2.0,
+            -0.42,
+            surfaces,
+            built,
+        );
+    }
+
+    /// One flattened puff of foliage cubes. Records its cells for tool calls.
+    fn blob(
+        &mut self,
+        ix: usize,
+        hx: f32,
+        hz: f32,
+        c: (f32, f32, f32),
+        r: f32,
+        ry: f32,
+        born: f32,
+        flat: f32,
+        surfaces: &mut [Vec<(i32, i32, i32)>],
+        built: &mut Stage,
+    ) {
+        built.blobs.push((
+            ix,
+            (NX / 2 + hx.round() as i32 + c.0.round() as i32) as f32,
+            (OY + c.1.round() as i32) as f32,
+            (NZ / 2 + hz.round() as i32 + c.2.round() as i32) as f32,
+            r,
+            ry,
+        ));
+        let (qx, qy) = (r.ceil() as i32, ry.ceil() as i32);
+        for dx in -qx..=qx {
+            for dy in -qy..=qy {
+                if dy as f32 / ry >= flat {
+                    for dz in -qx..=qx {
+                        let d = (dx * dx + dz * dz) as f32 / (r * r) + (dy * dy) as f32 / (ry * ry);
+                        let g = h3(
+                            (c.0.round() as i32 + dx) >> 1,
+                            (c.1.round() as i32 + dy) >> 1,
+                            (c.2.round() as i32 + dz) >> 1,
+                        );
+                        if d >= 0.84 + g * 0.28 {
+                            continue;
+                        }
+                        let (lx, ly, lz) = (c.0.round() as i32 + dx, c.1.round() as i32 + dy, c.2.round() as i32 + dz);
+                        let pick = if dy > 0 {
+                            2
+                        } else if dy < 0 {
+                            0
+                        } else {
+                            1
+                        };
+                        self.put(ix, hx, hz, lx, ly, lz, Role::Foliage, pick, born, 1, false, NO_LEAF, 0);
+                        let gx = NX / 2 + hx.round() as i32 + lx;
+                        let gy = OY + ly;
+                        let gz = NZ / 2 + hz.round() as i32 + lz;
+                        surfaces[ix].push((gx, gy, gz));
+                        if gy > built.tops[ix] {
+                            built.tops[ix] = gy;
+                        }
+                        if gy < built.lo[ix] {
+                            built.lo[ix] = gy;
+                        }
+                    }
                 }
             }
         }
     }
 
-    fn take_cube(&mut self, x: i32, y: i32, z: i32) -> Option<Cube> {
-        if !inb(x, y, z) {
-            return None;
+    /// Drops tree cubes that do not join to the trunk through faces. Per agent,
+    /// flood from its ground-level wood and foliage; the rest is not kept.
+    fn drop_floating(&mut self, built: &Stage) {
+        let tree_cube = |role: Role| matches!(role, Role::Wood | Role::Foliage | Role::Attention);
+        let mut drop = vec![false; self.all.len()];
+        for (ix, _) in built.shown.iter().enumerate().filter(|(_, shown)| **shown) {
+            let mut seen = vec![false; self.all.len()];
+            let mut queue: Vec<usize> = Vec::new();
+            for (slot, cube) in self.all.iter().enumerate() {
+                if !cube.bridge && cube.limb == limb_id(ix) && tree_cube(cube.role) && cube.y as i32 == OY {
+                    seen[slot] = true;
+                    queue.push(slot);
+                }
+            }
+            while let Some(slot) = queue.pop() {
+                let cube = self.all[slot];
+                for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                    if let Some(n) = self.slot_at((cube.x as i32 + dx, cube.y as i32 + dy, cube.z as i32 + dz)) {
+                        let next = self.all[n];
+                        if !seen[n] && !next.bridge && next.limb == limb_id(ix) && tree_cube(next.role) {
+                            seen[n] = true;
+                            queue.push(n);
+                        }
+                    }
+                }
+            }
+            for (slot, cube) in self.all.iter().enumerate() {
+                if !cube.bridge && cube.limb == limb_id(ix) && tree_cube(cube.role) && !seen[slot] {
+                    drop[slot] = true;
+                }
+            }
         }
-        let k = cell(x, y, z);
-        let slot = self.index[k];
-        if slot < 0 {
-            return None;
+        let mut kept: Vec<Cube> = Vec::with_capacity(self.all.len());
+        for (slot, cube) in self.all.iter().enumerate() {
+            if !drop[slot] {
+                kept.push(*cube);
+            }
         }
-        self.index[k] = -1;
-        let cube = self.all.swap_remove(slot as usize);
-        if (slot as usize) < self.all.len() {
-            let moved = self.all[slot as usize];
-            self.index[cell(moved.x as i32, moved.y as i32, moved.z as i32)] = slot;
+        self.all = kept;
+        self.index.fill(-1);
+        for (slot, cube) in self.all.iter().enumerate() {
+            self.index[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = slot as i32;
         }
-        Some(cube)
     }
 
-    fn place_call(&mut self, x: i32, y: i32, z: i32, leaf: &Leaf, index: usize) {
+    /// Leaf tones from height in the island and height in its puff.
+    fn assign_leaf_tones(&mut self, built: &Stage) {
+        for cube in &mut self.all {
+            if cube.role != Role::Foliage {
+                continue;
+            }
+            let ix = cube.limb as usize;
+            if ix >= built.lo.len() {
+                continue;
+            }
+            let (lo, hi) = (built.lo[ix], built.tops[ix] + 1);
+            let up = (cube.y as i32 - lo) as f32 / ((hi - lo).max(1) as f32);
+            let mut o = 0.0f32;
+            for (bix, bcx, bcy, bcz, brx, bry) in &built.blobs {
+                if *bix != ix {
+                    continue;
+                }
+                let v = ((cube.y as f32 - bcy) / bry + 1.0) * 0.5;
+                let d = ((cube.x as f32 - bcx).powi(2) + (cube.z as f32 - bcz).powi(2)) / (brx * brx);
+                if d < 1.2 && (-0.15..1.2).contains(&v) {
+                    o = o.max(v);
+                }
+            }
+            let q =
+                up * 0.42 + o * 0.58 + (h3(cube.x as i32 >> 1, cube.y as i32 >> 1, cube.z as i32 >> 1) - 0.5) * 0.22;
+            cube.pick = if q < 0.38 {
+                0
+            } else if q < 0.72 {
+                1
+            } else {
+                2
+            };
+        }
+    }
+
+    /// Floating state glyph for a subagent, two cubes thick: amber mark, red
+    /// cross, green tick. Working agents carry packets instead.
+    fn mark(&mut self, ix: usize, hx: f32, hz: f32, limb: &Limb, built: &Stage) {
+        let _ = built;
+        let (cells, w, role): (Vec<(i32, i32)>, i32, Role) = match limb.state {
+            Growth::Waiting => {
+                let mut c = Vec::new();
+                for y in 2..6 {
+                    for x in 0..2 {
+                        c.push((x, y));
+                    }
+                }
+                for x in 0..2 {
+                    c.push((x, 0));
+                }
+                (c, 2, Role::Attention)
+            }
+            Growth::Failed => {
+                let mut c = Vec::new();
+                for y in 0..6 {
+                    for x in 0..6 {
+                        if x == y || x == y + 1 || x + y == 5 || x + y == 4 {
+                            c.push((x, y));
+                        }
+                    }
+                }
+                (c, 6, Role::Error)
+            }
+            Growth::Done | Growth::Resting => (
+                vec![(5, 4), (4, 3), (5, 3), (3, 2), (4, 2), (0, 1), (2, 1), (3, 1), (0, 0), (1, 0), (2, 0)],
+                6,
+                Role::Sap,
+            ),
+            Growth::Growing => return,
+        };
+        for (x, y) in cells {
+            for dz in [-1, 0] {
+                self.put(ix, hx, hz, x - (w >> 1), 18 + y, dz, role, 0, limb.born + 2.5, 2, false, NO_LEAF, 0);
+            }
+        }
+    }
+
+    /// Wood cubes from the parent island edge to this island, with lamp posts.
+    fn bridge(&mut self, tree: &Tree, ix: usize, parent: usize, built: &mut Stage) {
+        let (phx, phz) = island_home(&tree.limbs, parent);
+        let (hx, hz) = island_home(&tree.limbs, ix);
+        let (dx, dz) = (hx - phx, hz - phz);
+        let dist = dx.hypot(dz).max(0.001);
+        let (ux, uz) = (dx / dist, dz / dist);
+        let ra = island_radius(&tree.limbs[parent]) * 0.84;
+        let rb = island_radius(&tree.limbs[ix]) * 0.55;
+        let a = (phx + ux * ra, 0.0f32, phz + uz * ra);
+        let b = (hx - ux * rb, 0.0f32, hz - uz * rb);
+        built.bridges[ix] = Some([a, b]);
+        let lamp = match tree.limbs[ix].state {
+            Growth::Waiting => Role::Attention,
+            Growth::Failed => Role::Error,
+            Growth::Growing => Role::Signal,
+            _ => Role::Sap,
+        };
+        let born = tree.limbs[ix].born + 0.5;
+        let steps = ((b.0 - a.0).powi(2) + (b.2 - a.2).powi(2)).sqrt().round() as i32;
+        for k in 0..=steps {
+            let t = if steps == 0 { 0.0 } else { k as f32 / steps as f32 };
+            let (x, z) = (a.0 + (b.0 - a.0) * t, a.2 + (b.2 - a.2) * t);
+            for o in [-0.5f32, 0.5] {
+                self.put_at(ix, x - uz * o, 0, z + ux * o, Role::Wood, (k % 2) as u8, born, 1, false, NO_LEAF, 0);
+            }
+            if k % 5 == 3 {
+                for o in [-1.5f32, 1.5] {
+                    let (lx, lz) = (x - uz * o, z + ux * o);
+                    self.put_at(ix, lx, 0, lz, Role::Wood, 2, born, 1, false, NO_LEAF, 0);
+                    self.put_at(ix, lx, 1, lz, Role::Wood, 2, born, 1, false, NO_LEAF, 0);
+                    self.put_at(ix, lx, 2, lz, lamp, 0, born, 2, false, NO_LEAF, 0);
+                }
+            }
+        }
+    }
+
+    /// Places one cube at absolute cell coordinates (lead island at the origin).
+    fn put_at(
+        &mut self,
+        ix: usize,
+        x: f32,
+        y: i32,
+        z: f32,
+        role: Role,
+        pick: u8,
+        born: f32,
+        prio: u8,
+        ready: bool,
+        leaf: u32,
+        flower: u8,
+    ) {
         self.set_cube(Cube {
-            x: x as u8,
-            y: y as u8,
-            z: z as u8,
-            limb: limb_id(leaf.limb),
-            leaf: u32::try_from(index).unwrap_or(NO_LEAF),
-            role: leaf.role,
-            born: leaf.born,
-            shade: 1.0,
-            along: -9.0,
-            phase: 0.0,
-            ready: false,
-            tip: false,
-            prio: 3,
+            x: as_u8(NX / 2 + x.round() as i32),
+            y: as_u8(OY + y),
+            z: as_u8(NZ / 2 + z.round() as i32),
+            limb: limb_id(ix),
+            leaf,
+            role,
+            pick,
+            born,
+            prio,
+            ready,
+            flower,
+            bridge: true,
         });
     }
 
-    /// First free cell just past the surface on this ray with a free axis
-    /// neighbour to show a face through. Replacing the last foliage cell
-    /// instead can bury the cube in a crevice between clumps.
-    fn ray_candidate(&self, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
-        let mut last_occ = false;
-        let mut n = rad * 0.5;
-        while n < rad * 2.0 {
-            let p = centre + dir * n;
-            let (x, y, z) = q(p);
-            if inb(x, y, z) {
-                let slot = self.index[cell(x, y, z)];
-                if slot < 0 {
-                    if last_occ && self.shows_face(x, y, z, dir) {
-                        return Some((x, y, z));
-                    }
-                } else {
-                    last_occ = true;
-                }
+    /// Places each tool call on a free neighbour cell of its maker canopy.
+    fn calls(&mut self, tree: &Tree, built: &Stage, surfaces: &[Vec<(i32, i32, i32)>]) {
+        for (index, leaf) in tree.leaves.iter().enumerate() {
+            let ix = leaf.limb;
+            if ix >= tree.limbs.len() || !built.shown.get(ix).copied().unwrap_or(false) {
+                continue;
             }
-            n += S * 0.35;
+            let cells = &surfaces[ix];
+            if cells.is_empty() {
+                continue;
+            }
+            let mut rng = Rng::from_text(&leaf.key);
+            // Straight up or sideways into the open, so the cube can be seen from somewhere.
+            let dirs = [(0, 1, 0), (0, 0, 1), (1, 0, 0), (0, 0, -1), (-1, 0, 0)];
+            let start = (rng.unit() * cells.len() as f32) as usize;
+            let turn = (rng.unit() * dirs.len() as f32) as usize;
+            let open = |&(x, y, z): &(i32, i32, i32), (dx, dy, dz): (i32, i32, i32)| {
+                (1..=5).all(|far| self.cell_free(x + dx * far, y + dy * far, z + dz * far))
+            };
+            // A step without a common factor visits the cells in a scattered order.
+            let spot = (0..cells.len()).find_map(|step| {
+                let at = &cells[(start + step * 7919) % cells.len()];
+                self.cube_at(at.0, at.1, at.2).filter(|cube| cube.role == Role::Foliage)?;
+                let dir = (0..dirs.len()).map(|step| dirs[(turn + step) % dirs.len()]).find(|dir| open(at, *dir))?;
+                Some((at.0 + dir.0, at.1 + dir.1, at.2 + dir.2))
+            });
+            let Some((x, y, z)) = spot else { continue };
+            self.set_cube(Cube {
+                x: as_u8(x),
+                y: as_u8(y),
+                z: as_u8(z),
+                limb: limb_id(ix),
+                leaf: index as u32,
+                role: leaf.role,
+                pick: 0,
+                born: leaf.born,
+                prio: 3,
+                ready: false,
+                flower: 0,
+                bridge: false,
+            });
         }
-        None
     }
 
-    fn cell_free(&self, x: i32, y: i32, z: i32) -> bool {
-        if x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ {
-            return true;
-        }
-        self.index[cell(x, y, z)] < 0
-    }
-
-    /// At least one free neighbour along the outward axis, or two free
-    /// neighbours anywhere (one of them is then never only the underside).
-    fn shows_face(&self, x: i32, y: i32, z: i32, dir: V3) -> bool {
-        let free = [
-            self.cell_free(x + 1, y, z),
-            self.cell_free(x - 1, y, z),
-            self.cell_free(x, y + 1, z),
-            self.cell_free(x, y - 1, z),
-            self.cell_free(x, y, z + 1),
-            self.cell_free(x, y, z - 1),
-        ];
-        if free.iter().filter(|&&is_free| is_free).count() >= 2 {
-            return true;
-        }
-        (dir.x > 0.2 && free[0])
-            || (dir.x < -0.2 && free[1])
-            || (dir.y > 0.2 && free[2])
-            || (dir.y < -0.2 && free[3])
-            || (dir.z > 0.2 && free[4])
-            || (dir.z < -0.2 && free[5])
-    }
-
-    fn fallback_cell(&self, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
-        let (a, b, c) = q(centre);
-        let n = (rad * 1.7 / S).ceil() as i32 + 1;
-        let mut best: Option<(f32, (i32, i32, i32))> = None;
-        for gx in a - n..=a + n {
-            for gy in b - n..=b + n {
-                for gz in c - n..=c + n {
-                    if !inb(gx, gy, gz) {
-                        continue;
-                    }
-                    let at = v3((gx - NX / 2) as f32 * S, (gy - OY) as f32 * S, (gz - NZ / 2) as f32 * S);
-                    let away = at - centre;
-                    let len = away.length();
-                    if len < rad * 0.5 || len > rad * 1.6 || len <= f32::EPSILON {
-                        continue;
-                    }
-                    let score = away.dot(dir) / len - ((len - rad) / rad).abs();
-                    if best.is_some_and(|(known, _)| score <= known) {
-                        continue;
-                    }
-                    let slot = self.index[cell(gx, gy, gz)];
-                    if slot >= 0 && self.all[slot as usize].prio != 1 {
-                        continue;
-                    }
-                    if self.shows_somewhere(gx, gy, gz) {
-                        best = Some((score, (gx, gy, gz)));
-                    }
-                }
+    /// A few grass cubes carry a small flower cube on top.
+    fn flowers(&mut self) {
+        for slot in 0..self.all.len() {
+            let cube = self.all[slot];
+            if cube.role != Role::Grass {
+                continue;
+            }
+            if !self.cell_free(cube.x as i32, cube.y as i32 + 1, cube.z as i32) {
+                continue;
+            }
+            let h = h3(cube.x as i32 * 5 + 3, 77, cube.z as i32 * 5 - 9);
+            if h < 0.085 {
+                self.all[slot].flower = 1 + (h3(cube.x as i32 * 3 + 1, 5, cube.z as i32 * 3 + 2) * 3.0) as u8;
             }
         }
-        best.map(|(_, found)| found)
     }
 }
 
@@ -739,77 +1255,30 @@ pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f3
     pan(camera, (at - camera.viewport * 0.5) * (1.0 - grown));
 }
 
-fn source(tree: &Tree) -> Source {
-    let limb = |limb: &Limb| (limb.id.clone(), limb.parent, limb.born, limb.propped());
-    Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
+fn extent_of(cubes: &[Cube]) -> (f32, f32, f32) {
+    let ends = cubes.iter().fold((0.0f32, NY, 0), |(reach, low, high), cube| {
+        let (x, z) = ((cube.x as i32 - NX / 2) as f32, (cube.z as i32 - NZ / 2) as f32);
+        (reach.max(x.hypot(z)), low.min(cube.y as i32), high.max(cube.y as i32))
+    });
+    ((ends.0 + 0.5) * S, (ends.1 - OY) as f32 * S, (ends.2 + 1 - OY) as f32 * S)
 }
 
-impl Voxels {
-    /// Visible faces, back to front, for this moment and camera. Without `motion` nothing pulses or pops in.
-    pub fn facets(&mut self, tree: &Tree, now: f32, camera: &Camera, motion: bool) -> VoxelFrame<'_> {
-        let now = clean(now, 0.0);
-        self.sync(tree);
-        if tree.limbs.is_empty() || self.cubes.is_empty() {
-            self.facets_buf.clear();
-            return VoxelFrame { facets: &self.facets_buf, moving: false };
-        }
-        let view = View::new(camera);
-        self.sort_cubes(&view);
-        let moving = self.pass_sizes(now, motion);
-        self.emit(tree, now, motion, &view);
-        VoxelFrame { facets: &self.facets_buf, moving }
-    }
-
-    /// The faces of the last [`Self::facets`] call.
-    pub fn drawn(&self) -> &[Facet] {
-        &self.facets_buf
-    }
-
-    /// Front-most face of the last picture under the pointer.
-    pub fn hit(&self, at: V2) -> Option<&Facet> {
-        front(&self.facets_buf, at)
-    }
-
-    /// How far the cubes reach from the trunk, whichever way the tree is turned, and their lowest and highest point.
-    pub fn extent(&self) -> (f32, f32, f32) {
-        let ends = self.cubes.iter().fold((0.0f32, NY, 0), |(reach, low, high), cube| {
-            let (x, z) = ((cube.x as i32 - NX / 2) as f32, (cube.z as i32 - NZ / 2) as f32);
-            (reach.max(x.hypot(z)), low.min(cube.y as i32), high.max(cube.y as i32))
-        });
-        ((ends.0 + 0.5) * S, (ends.1 - OY) as f32 * S, (ends.2 + 1 - OY) as f32 * S)
-    }
+pub(super) fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
+    [centre - a - b, centre + a - b, centre + a + b, centre - a + b]
 }
 
-/// The grid as the camera sees it: without perspective, turned a little so three faces of every cube show.
+/// The grid as the camera sees it: without perspective, turned a little so three faces show.
 pub(super) struct View {
     origin: V2,
-    /// One cube step along each axis, in pixels.
     pub ex: V2,
     pub ey: V2,
     pub ez: V2,
-    /// Which face of each axis looks at the camera.
     pub sx: i32,
     pub sy: i32,
     pub sz: i32,
-    pub lx: f32,
-    pub lz: f32,
-    scale: f32,
 }
 
 impl View {
-    /// Where a point of the tree lands on screen.
-    pub fn at(&self, point: V3) -> V2 {
-        self.origin
-            + self.ex * (point.x / S + (NX / 2) as f32)
-            + self.ey * (point.y / S + OY as f32)
-            + self.ez * (point.z / S + (NZ / 2) as f32)
-    }
-
-    /// Pixels per world unit.
-    pub fn unit(&self) -> f32 {
-        self.scale
-    }
-
     pub fn new(camera: &Camera) -> Self {
         let yaw = clean(camera.yaw.value, 0.0) + YAW;
         let pitch = clean(camera.pitch.value, 0.0) + PITCH;
@@ -827,34 +1296,73 @@ impl View {
             z: clean(camera.focus[2].value, 0.0),
         };
         let centre = v2(clean(camera.viewport.x, 0.0) * 0.5, clean(camera.viewport.y, 0.0) * 0.5);
-        let world0 = v3((0 - NX / 2) as f32 * S, (0 - OY) as f32 * S, (0 - NZ / 2) as f32 * S);
+        // The grid's x runs the other way than the camera's, so that the scene is not a mirror image of its design.
+        let world0 = v3((NX / 2) as f32 * S, (0 - OY) as f32 * S, (0 - NZ / 2) as f32 * S);
         let r0 = rot(world0 - focus);
         let origin = v2(centre.x + r0.x * scale, centre.y - r0.y * scale);
-        let ex3 = rot(v3(S, 0.0, 0.0));
-        let ey3 = rot(v3(0.0, S, 0.0));
-        let ez3 = rot(v3(0.0, 0.0, S));
         let screen = |v: V3| v2(v.x * scale, -v.y * scale);
-        // Light from the upper right, as in the mockup.
-        let light = |nx: f32, nz: f32| 0.78 + 0.25 * (nx * 0.8 - nz * 0.6);
-        let sx = if ex3.z < 0.0 { 1 } else { -1 };
-        let sy = if ey3.z < 0.0 { 1 } else { -1 };
-        let sz = if ez3.z < 0.0 { 1 } else { -1 };
+        let (ex3, ey3, ez3) = (rot(v3(-S, 0.0, 0.0)), rot(v3(0.0, S, 0.0)), rot(v3(0.0, 0.0, S)));
         Self {
             origin,
             ex: screen(ex3),
             ey: screen(ey3),
             ez: screen(ez3),
-            sx,
-            sy,
-            sz,
-            lx: light(sx as f32 * cos_yaw, -sx as f32 * sin_yaw),
-            lz: light(sz as f32 * sin_yaw, sz as f32 * cos_yaw),
-            scale,
+            sx: if ex3.z < 0.0 { 1 } else { -1 },
+            sy: if ey3.z < 0.0 { 1 } else { -1 },
+            sz: if ez3.z < 0.0 { 1 } else { -1 },
         }
     }
 }
 
 impl Voxels {
+    /// Visible faces, back to front, for this moment and camera. Without motion nothing pulses.
+    pub fn facets(
+        &mut self,
+        tree: &Tree,
+        shape: Shape,
+        now: f32,
+        camera: &Camera,
+        motion: bool,
+        flow: f32,
+    ) -> VoxelFrame<'_> {
+        let now = clean(now, 0.0);
+        self.sync(tree, shape);
+        if tree.limbs.is_empty() || self.cubes.is_empty() {
+            self.facets_buf.clear();
+            return VoxelFrame { facets: &self.facets_buf, moving: false, alive: false };
+        }
+        let view = View::new(camera);
+        self.sort_cubes(&view);
+        let (moving, fresh) = self.pass_sizes(now, motion);
+        self.emit(tree, now, motion, flow, &view);
+        let working = self.dyn_agents(tree).iter().any(|ix| tree.limbs[*ix].state == Growth::Growing);
+        VoxelFrame { facets: &self.facets_buf, moving, alive: motion && (working || fresh) }
+    }
+
+    fn dyn_agents(&self, tree: &Tree) -> Vec<usize> {
+        (1..tree.limbs.len())
+            .filter(|ix| {
+                self.built.shown.get(*ix).copied().unwrap_or(false)
+                    && self.built.bridges.get(*ix).is_some_and(|b| b.is_some())
+            })
+            .collect()
+    }
+
+    /// The faces of the last facets call.
+    pub fn drawn(&self) -> &[Facet] {
+        &self.facets_buf
+    }
+
+    /// Front-most face of the last picture under the pointer.
+    pub fn hit(&self, at: V2) -> Option<&Facet> {
+        front(&self.facets_buf, at)
+    }
+
+    /// How far the cubes reach from the middle, and their lowest and highest point.
+    pub fn extent(&self) -> (f32, f32, f32) {
+        self.extent
+    }
+
     fn sort_cubes(&mut self, view: &View) {
         let signs = (view.sx as i8, view.sy as i8, view.sz as i8);
         if signs == self.order {
@@ -890,32 +1398,29 @@ impl Voxels {
             return born_term;
         }
         let arg = (show * 34.0 - cube.y as f32 * 0.8 - (cube.x as i32 - NX / 2).abs() as f32 * 0.1) / 7.0;
-        let ripple = if arg >= 1.0 {
+        if arg >= 1.0 {
             1.0
         } else if arg <= 0.0 {
             0.0
         } else {
             sprout(arg)
-        };
-        born_term.min(ripple)
+        }
+        .min(born_term)
     }
 
-    fn pass_sizes(&mut self, now: f32, motion: bool) -> bool {
+    fn pass_sizes(&mut self, now: f32, motion: bool) -> (bool, bool) {
         if self.occ.len() != GRID {
             self.occ.resize(GRID, 0);
         } else {
             self.occ.fill(0);
         }
         self.sizes.resize(self.cubes.len(), 0.0);
-        // Looking back to before the tree was opened shows it whole, not still building up.
         let show = self.rebuild_at.map_or(0.0, |at| now - at);
         let show = if show < 0.0 { f32::INFINITY } else { show };
-        let mut moving = false;
+        let (mut moving, mut fresh) = (false, false);
         if motion {
             let ripple_done = self.rebuild_at.is_none() || show * 34.0 >= 7.0 + self.ripple_span;
             moving |= !ripple_done;
-            // A growing limb whose cubes have all reached full size is still:
-            // the size terms below report the growth that is actually animating.
         }
         for ix in 0..self.cubes.len() {
             let cube = self.cubes[ix];
@@ -928,22 +1433,28 @@ impl Voxels {
                 moving |= size > 0.02 && size < 1.0;
                 moving |= size > 1.0;
                 moving |= !cube.ready && cube.born < now && now - cube.born < 0.45;
-                moving |= cube.leaf != NO_LEAF && cube.born <= now && now - cube.born < 1.8;
+                fresh |= cube.leaf != NO_LEAF && cube.born <= now && now - cube.born < 1.8;
             }
         }
-        moving
+        (moving, fresh)
     }
-}
-impl Voxels {
-    fn emit(&mut self, tree: &Tree, now: f32, motion: bool, view: &View) {
+
+    fn emit(&mut self, tree: &Tree, now: f32, motion: bool, flow: f32, view: &View) {
         self.facets_buf.clear();
         let (sx, sy, sz) = (view.sx, view.sy, view.sz);
-        let mut cache_limb = usize::MAX;
-        let mut wave = 0.0;
-        let mut pulses = [0.0f32; 3];
-        let mut pulse_count = 0usize;
+        let mut dyn_cubes = self.dyn_cubes(tree, now, motion, flow, view);
+        let mut dyn_at = 0usize;
+        let pulse = if motion { ((now * 2.2).floor() as i64).rem_euclid(4) } else { 0 };
+        let pn = [0u8, 1, 2, 1][pulse.rem_euclid(4) as usize];
+        let phase = water::flow_phase(now * flow.max(0.0), motion) as i32;
         for ix in 0..self.cubes.len() {
             let cube = self.cubes[ix];
+            let key = (sy * cube.y as i32, sx * cube.x as i32, sz * cube.z as i32);
+            while dyn_at < dyn_cubes.len() && dyn_cubes[dyn_at].key <= key {
+                let d = dyn_cubes[dyn_at];
+                self.draw_dyn(d, view);
+                dyn_at += 1;
+            }
             let size = self.sizes[ix];
             if size <= 0.02 {
                 continue;
@@ -955,113 +1466,199 @@ impl Voxels {
             if !fx && !fy && !fz {
                 continue;
             }
-            let limb_ix = cube.limb as usize;
-            if limb_ix != cache_limb && cube.limb != GROUND {
-                cache_limb = limb_ix;
-                wave = 0.0;
-                pulse_count = 0;
-                if let Some(limb) = tree.limbs.get(limb_ix) {
-                    wave = (now * 0.5 + limb.seed).rem_euclid(1.0) * 1.6 - 0.3;
-                    pulse_count = if limb.parent.is_none() { 3 } else { 2 };
-                    for (pk, slot) in pulses.iter_mut().enumerate().take(pulse_count) {
-                        *slot = (now * 0.36 + limb.seed + pk as f32 / pulse_count as f32).rem_euclid(1.0);
-                    }
-                }
+            let (role, mut pick) = (cube.role, cube.pick);
+            if role == Role::Attention && motion {
+                pick = pn;
             }
-            let (role, shade) = shade_for(cube, tree, now, motion, wave, &pulses[..pulse_count]);
+            if role == Role::Water && motion {
+                let (rx, ry, rz) = (cube.x as i32 - NX / 2, cube.y as i32 - OY, cube.z as i32 - NZ / 2);
+                pick = (cube.pick as i32 + phase + ((rx + rz) >> 1) + (ry >> 1)).rem_euclid(3) as u8;
+            }
+            let glow = if cube.leaf != NO_LEAF && motion && cube.born <= now && now - cube.born < 1.8 {
+                1.0 + 0.35 * (1.0 - (now - cube.born) / 1.8)
+            } else {
+                1.0
+            };
             let centre = view.origin + view.ex * cube.x as f32 + view.ey * cube.y as f32 + view.ez * cube.z as f32;
-            // Slightly larger than its cell, or the antialiased edges let the background through.
             let half = size * 0.5 + 0.035;
             let (va, vb, vc) = (view.ex * half, view.ey * half, view.ez * half);
             let leaf = if cube.leaf == NO_LEAF { None } else { Some(cube.leaf) };
-            let push = |facets: &mut Vec<Facet>, corners: [V2; 4], light: f32| {
+            let push = |facets: &mut Vec<Facet>, corners: [V2; 4], face: u8, r: Role, p: u8, g: f32| {
                 facets.push(Facet {
                     corners,
-                    tone: Tone { role, light: shade * light, haze: 0.0 },
+                    tone: Tone { role: r, pick: p, face, glow: g },
                     limb: cube.limb,
                     leaf,
+                    island: !cube.bridge,
                 });
             };
             if fx {
-                push(&mut self.facets_buf, quad(centre + va * sx as f32, vb, vc), view.lx);
+                push(&mut self.facets_buf, quad(centre + va * sx as f32, vb, vc), 1, role, pick, glow);
             }
             if fz {
-                push(&mut self.facets_buf, quad(centre + vc * sz as f32, va, vb), view.lz);
+                push(&mut self.facets_buf, quad(centre + vc * sz as f32, va, vb), 2, role, pick, glow);
             }
             if fy {
-                push(&mut self.facets_buf, quad(centre + vb * sy as f32, va, vc), TOP_LIGHT);
+                push(&mut self.facets_buf, quad(centre + vb * sy as f32, va, vc), 0, role, pick, glow);
+            }
+            if cube.flower > 0 && fy {
+                let fc = centre + view.ey * 0.72;
+                let (fa, fb, fc2) = (va * 0.45, vb * 0.45, vc * 0.45);
+                push(&mut self.facets_buf, quad(fc + fa * sx as f32, fb, fc2), 1, Role::Flower, cube.flower - 1, 1.0);
+                push(&mut self.facets_buf, quad(fc + fc2 * sz as f32, fa, fb), 2, Role::Flower, cube.flower - 1, 1.0);
+                push(&mut self.facets_buf, quad(fc + fb * sy as f32, fa, fc2), 0, Role::Flower, cube.flower - 1, 1.0);
             }
         }
+        while dyn_at < dyn_cubes.len() {
+            let d = dyn_cubes[dyn_at];
+            self.draw_dyn(d, view);
+            dyn_at += 1;
+        }
+        dyn_cubes.clear();
     }
-}
 
-fn shade_for(cube: Cube, tree: &Tree, now: f32, motion: bool, wave: f32, pulses: &[f32]) -> (Role, f32) {
-    if cube.leaf != NO_LEAF {
-        if !motion {
-            return (cube.role, 1.0);
-        }
-        let age = now - cube.born;
-        let shade = if (0.0..1.8).contains(&age) { 1.0 + 0.35 * (1.0 - age / 1.8) } else { 1.0 };
-        return (cube.role, shade);
-    }
-    if cube.role == Role::Wood {
-        let mut shade = 0.92 + ((cube.x as u32 * 7 + cube.y as u32 * 3 + cube.z as u32 * 5) % 4) as f32 * 0.05;
-        let mut role = Role::Wood;
-        if motion
-            && cube.along >= 0.08
-            // Every third cube, so sap climbs as sparks and the wood stays wood.
-            && (cube.x as u32 * 5 + cube.y as u32 * 7 + cube.z as u32 * 3).is_multiple_of(3)
-            && let Some(limb) = tree.limbs.get(cube.limb as usize)
-            && limb.state == Growth::Growing
-            && pulses.iter().any(|u| (u - cube.along).abs() < 0.04)
-        {
-            role = Role::Sap;
-            shade = 1.0;
-        }
-        return (role, shade);
-    }
-    if cube.role != Role::Foliage || cube.limb == GROUND {
-        return (cube.role, cube.shade);
-    }
-    let mut shade = 0.72 + cube.shade * 0.34;
-    let mut role = Role::Foliage;
-    if let Some(limb) = tree.limbs.get(cube.limb as usize) {
-        if limb.state == Growth::Failed {
-            shade *= 0.6;
-        }
-        if motion && limb.state == Growth::Growing {
-            let d = cube.along - wave;
-            if d.abs() < 0.75 {
-                shade *= 1.0 + 0.3 * (-(d * d) / 0.04).exp();
+    /// Blue cubes that move: three circling a working tree, three crossing its
+    /// bridge back toward the lead. Drawn live and merged into the painter
+    /// order by depth; never rebuilt.
+    fn dyn_cubes(&self, tree: &Tree, now: f32, motion: bool, flow: f32, view: &View) -> Vec<DynCube> {
+        let mut out: Vec<DynCube> = Vec::new();
+        let phase = water::flow_phase(now * flow.max(0.0), motion);
+        for ix in self.dyn_agents(tree) {
+            if tree.limbs[ix].state != Growth::Growing {
+                continue;
+            }
+            let (hx, hz) = island_home(&tree.limbs, ix);
+            let top_local = (self.built.tops[ix] - OY) as f32;
+            for j in 0..3 {
+                let th = (if motion { now * 1.5 } else { 0.0 }) + j as f32 * TAU / 3.0;
+                let (px, py, pz) =
+                    (hx + th.cos() * 3.3 - 0.4, top_local + 1.2 + (th * 2.0).sin() * 0.9, hz + th.sin() * 3.3 - 0.4);
+                out.push(self.dyn_cube(view, ix, px, py, pz, 0.8, (j as u8 + phase) % 3));
+            }
+            if let Some([a, b]) = self.built.bridges[ix] {
+                for j in 0..3 {
+                    let fr = if motion { 1.0 - (now * 0.07 + j as f32 / 3.0).rem_euclid(1.0) } else { 0.5 };
+                    let px = a.0 + (b.0 - a.0) * fr;
+                    let pz = a.2 + (b.2 - a.2) * fr;
+                    out.push(self.dyn_cube(view, ix, px - 0.35, 1.0, pz - 0.35, 0.7, (j as u8 + phase) % 3));
+                }
             }
         }
-        if motion && limb.state == Growth::Waiting && cube.tip && (now * 0.35 + cube.phase).rem_euclid(1.0) < 0.5 {
-            role = Role::Attention;
-            shade = 1.0;
+        out.sort_by_key(|d| d.key);
+        out
+    }
+
+    fn dyn_cube(&self, view: &View, ix: usize, px: f32, py: f32, pz: f32, s: f32, pick: u8) -> DynCube {
+        let (gx, gy, gz) = (NX as f32 * 0.5 + px, OY as f32 + py, NZ as f32 * 0.5 + pz);
+        DynCube {
+            key: (view.sy * gy.round() as i32, view.sx * gx.round() as i32, view.sz * gz.round() as i32),
+            centre: view.origin + view.ex * gx + view.ey * gy + view.ez * gz,
+            half: 0.5 * s + 0.035,
+            pick,
+            limb: limb_id(ix),
         }
     }
-    (role, shade)
-}
 
-pub(super) fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
-    [centre - a - b, centre + a - b, centre + a + b, centre - a + b]
+    fn draw_dyn(&mut self, d: DynCube, view: &View) {
+        let (va, vb, vc) = (view.ex * d.half, view.ey * d.half, view.ez * d.half);
+        let mut push = |corners: [V2; 4], face: u8| {
+            self.facets_buf.push(Facet {
+                corners,
+                tone: Tone { role: Role::Signal, pick: d.pick, face, glow: 1.0 },
+                limb: d.limb,
+                leaf: None,
+                island: false,
+            });
+        };
+        push(quad(d.centre + va * view.sx as f32, vb, vc), 1);
+        push(quad(d.centre + vc * view.sz as f32, va, vb), 2);
+        push(quad(d.centre + vb * view.sy as f32, va, vc), 0);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::LimbInput;
 
     #[test]
-    fn moving_and_zooming_follow_the_pointer() {
-        let mut camera = Camera::new(v3(0.0, 2.0, 0.0), 80.0);
-        camera.viewport = v2(900.0, 700.0);
-        orbit(&mut camera, v2(130.0, 40.0));
-        let point = v3(1.2, 3.1, -0.7);
-        let start = View::new(&camera).at(point);
-        pan(&mut camera, v2(35.0, -60.0));
-        let moved = View::new(&camera).at(point);
-        assert!(moved.distance(start + v2(35.0, -60.0)) < 0.05, "{start:?} {moved:?}");
-        zoom_at(&mut camera, moved, 1.7, (10.0, 700.0));
-        assert!(View::new(&camera).at(point).distance(moved) < 0.05);
+    fn the_extent_follows_the_grid() {
+        let mut voxels = Voxels::default();
+        assert_eq!(voxels.extent(), extent_of(&voxels.cubes));
+        let limb = LimbInput { id: "lead".into(), parent: None, born: 0.0, ended: Some(2.0), state: Growth::Done };
+        let mut tree = Tree::new(0.0);
+        tree.sync(&[limb], &[]);
+        voxels.sync(&tree, Shape::Banyan);
+        assert_eq!(voxels.extent(), extent_of(&voxels.cubes));
+        assert!(voxels.extent().0 > 1.0, "extent holds the island: {:?}", voxels.extent());
+    }
+
+    fn grove(states: &[Growth]) -> Tree {
+        let agent = |ix: usize, state: Growth| LimbInput {
+            id: format!("ses_{ix}"),
+            parent: (ix > 0).then_some(0),
+            born: -20.0,
+            ended: None,
+            state,
+        };
+        let limbs: Vec<_> = states.iter().enumerate().map(|(ix, state)| agent(ix, *state)).collect();
+        let mut tree = Tree::new(-90.0);
+        tree.sync(&limbs, &[]);
+        tree
+    }
+
+    #[test]
+    fn every_leaf_and_branch_joins_its_trunk() {
+        let states = [Growth::Growing, Growth::Done, Growth::Waiting, Growth::Growing, Growth::Failed, Growth::Resting];
+        let tree = grove(&states);
+        for shape in [Shape::Banyan, Shape::Layered] {
+            let mut voxels = Voxels::default();
+            voxels.sync(&tree, shape);
+            for ix in 0..states.len() {
+                let part = |cube: &Cube| {
+                    cube.limb == limb_id(ix) && !cube.bridge && matches!(cube.role, Role::Wood | Role::Foliage)
+                };
+                let cells: std::collections::HashSet<_> = voxels
+                    .all
+                    .iter()
+                    .filter(|cube| part(cube))
+                    .map(|cube| (cube.x as i32, cube.y as i32, cube.z as i32))
+                    .collect();
+                let mut queue: Vec<_> = cells.iter().copied().filter(|at| at.1 == OY).collect();
+                let mut seen: std::collections::HashSet<_> = queue.iter().copied().collect();
+                while let Some((x, y, z)) = queue.pop() {
+                    for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                        let next = (x + dx, y + dy, z + dz);
+                        if cells.contains(&next) && seen.insert(next) {
+                            queue.push(next);
+                        }
+                    }
+                }
+                assert!(cells.len() > 40, "{shape:?} {ix} has a tree");
+                assert_eq!(seen.len(), cells.len(), "{shape:?} {ix} has loose cubes");
+            }
+        }
+    }
+
+    #[test]
+    fn names_stand_still_while_water_and_packets_move() {
+        let tree = grove(&[Growth::Growing, Growth::Growing, Growth::Growing, Growth::Growing, Growth::Growing]);
+        let mut camera = Camera::new(v3(0.0, 2.4, 0.0), 60.0);
+        camera.viewport = v2(1200.0, 800.0);
+        camera.yaw.snap(RESTING.0);
+        camera.pitch.snap(RESTING.1);
+        let mut voxels = Voxels::default();
+        let mut names_at = |now: f32| {
+            voxels.facets(&tree, Shape::Banyan, now, &camera, true, 4.0);
+            let shown: Vec<bool> = (0..tree.limbs.len()).map(|ix| voxels.shown(ix)).collect();
+            let mut tags = tree.tags(now, voxels.drawn(), |ix| shown[ix], |_| 156.0);
+            tags.sort_by_key(|tag| tag.limb);
+            tags.iter().map(|tag| (tag.limb, tag.anchor)).collect::<Vec<_>>()
+        };
+        let first = names_at(0.0);
+        assert_eq!(first.len(), 5, "every island has its name in the resting view: {first:?}");
+        for step in 1..60 {
+            assert_eq!(names_at(step as f32 * 0.21), first);
+        }
     }
 }

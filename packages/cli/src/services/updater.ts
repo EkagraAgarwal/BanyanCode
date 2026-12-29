@@ -97,7 +97,11 @@ function resultDetail(result: { code: number; stdout: string; stderr: string }) 
   )
 }
 
+export const setupUpdateMessage =
+  "This copy was installed by the BanyanCode setup program. Download the new setup program to update."
+
 export interface Interface {
+  readonly setupInstalled: boolean
   readonly run: (onInstall?: (version: string) => void) => Effect.Effect<RunResult | undefined>
   readonly check: () => Effect.Effect<CheckResult | undefined, Error>
   readonly apply: (version: string) => Effect.Effect<void, Error>
@@ -148,6 +152,13 @@ const make = Effect.gen(function* () {
     if (Object.values(manifest.bin ?? {}).some((bin) => path.resolve(directory, bin) === executable))
       return Product.cliName
   }).pipe(Effect.orElseSucceed(() => undefined))
+  // The Windows setup program puts this marker next to the executable. A setup
+  // install is updated by running the new setup program, never by npm.
+  const setupInstalled = yield* Effect.gen(function* () {
+    const text = yield* fs.readFileString(path.join(path.dirname(executable), "banyancode-setup.json"))
+    const data: unknown = JSON.parse(text)
+    return typeof data === "object" && data !== null && "installer" in data && data.installer === "windows-setup"
+  }).pipe(Effect.orElseSucceed(() => false))
   const installedFormula = [Product.cliName].find((name) =>
     executable.includes(`${path.sep}Cellar${path.sep}${name}${path.sep}`),
   )
@@ -203,6 +214,7 @@ const make = Effect.gen(function* () {
   })
 
   const method = Effect.fnUntraced(function* () {
+    if (setupInstalled) return undefined
     if (executable === curlBinary) return "curl"
     if (installedFormula) return "brew"
     if (!installedPackage) return
@@ -456,6 +468,10 @@ const make = Effect.gen(function* () {
       })
       return undefined
     }
+    if (setupInstalled) {
+      yield* Effect.logInfo("update check skipped", { reason: "windows-setup", version: OPENCODE_VERSION })
+      return undefined
+    }
     const policy = yield* readPolicy()
     if (policy === "disable") {
       yield* Effect.logInfo("update check skipped", { reason: "policy-disabled" })
@@ -494,12 +510,15 @@ const make = Effect.gen(function* () {
     if (!(yield* install(version)))
       return yield* Effect.fail(
         new Error(
-          "Could not detect the installation method. Update with your package manager or download the latest release.",
+          setupInstalled
+            ? setupUpdateMessage
+            : "Could not detect the installation method. Update with your package manager or download the latest release.",
         ),
       )
   })
 
   const check = Effect.fn("cli.updater.check")(function* () {
+    if (setupInstalled) return { type: "unavailable" as const, message: setupUpdateMessage }
     if (OPENCODE_LOCAL)
       return {
         type: "unavailable" as const,
@@ -536,7 +555,7 @@ const make = Effect.gen(function* () {
     Effect.catch((error) => Effect.logWarning("update check failed", { error }).pipe(Effect.as(undefined))),
   )
 
-  return Service.of({ run, check, apply, method, latest, upgrade, removal })
+  return Service.of({ setupInstalled, run, check, apply, method, latest, upgrade, removal })
 })
 
 export const layer = Layer.effect(Service, make)

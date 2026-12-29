@@ -1,6 +1,7 @@
 //! The living banyan: the open session as a tree that grows while its agents work.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -8,32 +9,28 @@ use banyan_client::{Change, Id, MessageBody, Millis, Outcome, Part, RunState, To
 use banyan_scene::anim::{Follow, frame_dt};
 use banyan_scene::camera::Camera;
 use banyan_scene::math::{V2, v2, v3};
-use banyan_scene::tree::{
-    self, Facet, Growth, LeafInput, LimbInput, Neighbour, Role, Sapling, Tag, Tree, Voxels, saplings,
-};
+use banyan_scene::tree::{self, Growth, LeafInput, LimbInput, Role, Shape, Tag, Tree, Voxels};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
-    SharedString, Subscription, Task, Window, canvas, div, px,
+    Bounds, Context, Entity, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, Point,
+    ScrollEvent, SharedString, Subscription, Task, Window, canvas, div, px,
 };
 
-use crate::paint::{Shapes, turn_to};
-use crate::settings::Settings;
-use crate::state::{AppState, Signal, now};
-use crate::theme::Palette;
+use crate::paint::{Shapes, by_colour, turn_to};
+use crate::settings::{Settings, TreeNames, TreeShape};
+use crate::state::{AppState, Signal, Stage, now};
+use crate::theme::{Palette, SceneColours};
 use crate::words;
 
-/// Sessions shown as small trees beside the open one.
-const NEIGHBOURS: usize = 6;
-const TAG_WIDTH: f32 = 176.0;
+const TAG_WIDTH: f32 = 150.0;
 const TAG_HEIGHT: f32 = 44.0;
 /// Quiet motion (sway, slow rotation, falling leaves) runs at this step: fast
 /// enough that the motion reads smooth, slow enough that a settled camera does
 /// not repaint the whole tree at display rate. Camera moves, growth and the
 /// wind easing run at display rate instead; see `step`.
-const QUIET_STEP: Duration = Duration::from_millis(33);
+const QUIET_STEP: Duration = Duration::from_millis(66);
 
 pub struct Grove {
     state: Entity<AppState>,
@@ -42,7 +39,6 @@ pub struct Grove {
     /// Local time of second zero on the tree's clock. Small numbers keep animation smooth.
     zero: Millis,
     limbs: Vec<LimbNote>,
-    neighbours: Vec<Neighbour>,
     /// Eases to a stop when nobody works, so a finished session costs no frames.
     wind: Follow,
     last: Instant,
@@ -53,9 +49,8 @@ pub struct Grove {
     hover: Option<Hover>,
     voxels: Voxels,
     tags: Vec<Tag>,
-    /// The neighbours' cube faces, behind the tree's own.
-    behind: Rc<Vec<Facet>>,
-    saplings: Vec<Sapling>,
+    /// Smoothed label opacities with their last occlusion class (0 shown, 1 dimmed, 2 hidden).
+    tag_state: HashMap<usize, (f32, u8)>,
     /// The camera has not been placed yet, so it must not fly in from nowhere.
     fresh: bool,
     frame_task: Option<Task<()>>,
@@ -68,7 +63,27 @@ pub struct Grove {
     limb_inputs: Vec<LimbInput>,
     leaf_inputs: Vec<LeafInput>,
     synced_moment: Option<Millis>,
+    /// What the cubes were last worked out for, and when. The window repaints for
+    /// every streamed word; the same cubes serve until something here changes.
+    drawn_for: Option<Drawn>,
+    drawn_at: Instant,
+    /// Cubes were still growing in the last picture.
+    growing: bool,
+    /// Lamps, water or a fresh call were still changing in the last picture.
+    alive: bool,
+    raw_tags: Vec<Tag>,
+    /// The painted shapes of the last picture, kept while the same picture shows.
+    picture: Rc<RefCell<Option<Picture>>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The camera (focus, yaw, pitch, zoom, viewport), shape, motion and how fast the water changes.
+type Drawn = ([f32; 8], Shape, bool, f32);
+
+struct Picture {
+    bounds: Bounds<Pixels>,
+    colours: SceneColours,
+    paths: Rc<Vec<(Path, Hsla)>>,
 }
 
 /// What a limb's label says.
@@ -78,6 +93,15 @@ struct LimbNote {
     name: SharedString,
     status: SharedString,
     state: Growth,
+}
+
+impl LimbNote {
+    /// About how wide the label is, so that labels keep apart without holding more room than they need.
+    fn width(&self) -> f32 {
+        let name = self.name.chars().count().min(24) as f32 * 7.6;
+        let status = self.status.chars().count() as f32 * 6.4 + 12.0;
+        name.max(status).min(TAG_WIDTH)
+    }
 }
 
 struct Drag {
@@ -90,6 +114,7 @@ struct Drag {
 struct Hover {
     at: V2,
     text: SharedString,
+    limb: Option<usize>,
 }
 
 impl Grove {
@@ -117,7 +142,6 @@ impl Grove {
             camera: Camera::new(v3(0.0, 2.4, 0.0), 90.0),
             zero: now(),
             limbs: Vec::new(),
-            neighbours: Vec::new(),
             wind: Follow::at(0.0),
             last: Instant::now(),
             bounds: Rc::default(),
@@ -126,8 +150,7 @@ impl Grove {
             hover: None,
             voxels: Voxels::default(),
             tags: Vec::new(),
-            behind: Rc::default(),
-            saplings: Vec::new(),
+            tag_state: HashMap::new(),
             fresh: true,
             frame_task: None,
             next_frame: false,
@@ -135,8 +158,16 @@ impl Grove {
             limb_inputs: Vec::new(),
             leaf_inputs: Vec::new(),
             synced_moment: None,
+            drawn_for: None,
+            drawn_at: Instant::now(),
+            growing: false,
+            alive: false,
+            raw_tags: Vec::new(),
+            picture: Rc::default(),
             _subscriptions: subscriptions,
         };
+        grove.camera.yaw.snap(tree::RESTING.0);
+        grove.camera.pitch.snap(tree::RESTING.1);
         grove.replant(cx);
         grove
     }
@@ -144,6 +175,7 @@ impl Grove {
     /// Another session: a new tree grows out of the ground.
     fn replant(&mut self, cx: &mut Context<Self>) {
         self.zero = now();
+        self.tag_state.clear();
         self.tree = Tree::new(0.0);
         self.free = false;
         self.hover = None;
@@ -200,7 +232,8 @@ impl Grove {
             });
             let name = session.info.title.clone().or_else(|| session.info.agent.clone());
             let status = match (work.growth, last) {
-                (Growth::Waiting, _) => "Needs your answer".into(),
+                (_, _) if ix == 0 => "Lead agent".into(),
+                (Growth::Waiting, _) => "Needs you".into(),
                 (Growth::Done, _) if calls == 0 => "Done".into(),
                 (Growth::Done, _) if calls == 1 => "Done, 1 step".into(),
                 (Growth::Done, _) => format!("Done, {calls} steps"),
@@ -218,29 +251,18 @@ impl Grove {
         if limbs.is_empty() {
             limbs.push(LimbInput { id: "seed".into(), parent: None, born: -10.0, ended: None, state: Growth::Resting });
         }
-        let neighbours = state
-            .store
-            .roots()
-            .into_iter()
-            .filter(|root| state.active.as_ref() != Some(&root.info.id))
-            .take(NEIGHBOURS)
-            .map(|root| Neighbour {
-                id: root.info.id.to_string(),
-                size: ((root.info.tokens.total() as f32 + 1.0).ln() / 15.0).clamp(0.35, 1.0),
-                state: if root.run.is_live() { Growth::Growing } else { Growth::Resting },
-            })
-            .collect();
         let changed = self.limb_inputs != limbs
             || self.leaf_inputs != leaves
             || self.limbs != notes
-            || self.neighbours != neighbours
             || self.synced_moment != moment;
         self.tree.sync(&limbs, &leaves);
         self.limb_inputs = limbs;
         self.leaf_inputs = leaves;
         self.limbs = notes;
-        self.neighbours = neighbours;
         self.synced_moment = moment;
+        if changed {
+            self.drawn_for = None;
+        }
         // A paced frame is already coming and will draw this tree. Notifying
         // here as well would let every streaming beat redraw, timer or not.
         if changed && self.frame_task.is_none() && !self.next_frame {
@@ -310,9 +332,13 @@ impl Grove {
         let size = self.bounds.get().size;
         self.camera.viewport = v2(f32::from(size.width).max(1.0), f32::from(size.height).max(1.0));
         if !effects.three_d {
-            turn_to(&mut self.camera, 0.0, 0.0);
+            turn_to(&mut self.camera, tree::RESTING.0, tree::RESTING.1);
         }
-        self.voxels.sync(&self.tree);
+        let shape = match effects.tree_shape {
+            TreeShape::Banyan => Shape::Banyan,
+            TreeShape::Layered => Shape::Layered,
+        };
+        self.voxels.sync(&self.tree, shape);
         if !self.free {
             // Fits however the tree is turned. Labels may cover the tips of the limbs; a larger tree is worth more.
             let (reach, low, high) = self.voxels.extent();
@@ -327,19 +353,52 @@ impl Grove {
         let mut moving = camera_moving;
         self.fresh = size.width <= px(1.0);
         let alive = effects.motion && (working || self.wind.value > 0.0);
-        if effects.three_d && self.drag.is_none() {
+        if effects.three_d && effects.turning && self.drag.is_none() {
             self.camera.yaw.snap(self.camera.yaw.value + dt * 0.05 * self.wind.value);
         }
-        let growth = self.voxels.facets(&self.tree, time, &self.camera, alive).moving && state.is_live();
-        moving |= growth;
-        self.tags = self.tree.tags(time, &self.camera);
-        let neighbours = if effects.scenery { self.neighbours.as_slice() } else { &[] };
-        let (behind, known) = saplings(neighbours, &self.camera);
-        (self.behind, self.saplings) = (Rc::new(behind), known);
-        moving |= calming || self.wind.value > 0.0;
+        let flow = if effects.water_follows {
+            1.0 + self
+                .limbs
+                .iter()
+                .enumerate()
+                .filter(|(ix, limb)| *ix > 0 && limb.state == Growth::Growing && self.voxels.shown(*ix))
+                .count() as f32
+        } else {
+            1.0
+        };
+        let camera = &self.camera;
+        let [x, y, z] = [0, 1, 2].map(|axis: usize| camera.focus[axis].value);
+        let view =
+            [x, y, z, camera.yaw.value, camera.pitch.value, camera.zoom.value, size.width.into(), size.height.into()];
+        let wanted = (view, shape, alive, flow);
+        let due = self.growing || (self.alive && self.drawn_at.elapsed() + QUIET_STEP / 8 >= QUIET_STEP);
+        let due_names = self.growing || self.drawn_for != Some(wanted);
+        if due || due_names {
+            let frame = self.voxels.facets(&self.tree, shape, time, &self.camera, alive, flow);
+            (self.growing, self.alive) = (frame.moving && state.is_live(), frame.alive && state.is_live());
+            // Lamps and water never move a name, so names wait for the view or the tree to change.
+            if due_names {
+                self.raw_tags = self.tree.tags(
+                    time,
+                    self.voxels.drawn(),
+                    |ix| self.voxels.shown(ix),
+                    |ix| self.limbs.get(ix).map_or(TAG_WIDTH, LimbNote::width),
+                );
+            }
+            self.drawn_for = Some(wanted);
+            self.drawn_at = Instant::now();
+            self.picture.take();
+        }
+        moving |= self.growing || self.alive;
+        let focus = state.focus.as_ref().and_then(|id| self.limbs.iter().position(|limb| &limb.id == id));
+        let hover = self.hover.as_ref().and_then(|hover| hover.limb);
+        self.tags = self.smooth_tags(self.raw_tags.clone(), dt, effects.motion, effects.tree_names, focus, hover);
+        moving |= self.tag_state.values().any(|(alpha, _)| (0.02..0.999).contains(alpha));
+        let turning = effects.three_d && effects.turning && self.wind.value > 0.0;
+        moving |= calming || turning;
         // Motion nobody can see costs a core for nothing: only animate a visible window.
         if moving && effects.motion && window.is_window_active() {
-            if camera_moving || growth || calming {
+            if camera_moving || self.growing || turning {
                 self.quiet = false;
                 self.schedule_next_frame(window, cx);
             } else {
@@ -349,6 +408,54 @@ impl Grove {
         } else {
             self.quiet = false;
         }
+    }
+
+    /// Fades labels between shown, dimmed and hidden over about 150 ms. The
+    /// thresholds differ by direction (dim at .44/.36, hide at .74/.68 hidden),
+    /// so a label near a border does not flicker.
+    fn smooth_tags(
+        &mut self,
+        raw: Vec<Tag>,
+        dt: f32,
+        motion: bool,
+        names: TreeNames,
+        focus_ix: Option<usize>,
+        hover_ix: Option<usize>,
+    ) -> Vec<Tag> {
+        if names == TreeNames::Never {
+            self.tag_state.clear();
+            return Vec::new();
+        }
+        let rate = if motion { (dt / 0.15).clamp(0.0, 1.0) } else { 1.0 };
+        let mut out = Vec::with_capacity(raw.len());
+        for mut tag in raw {
+            if names == TreeNames::Click && Some(tag.limb) != focus_ix && Some(tag.limb) != hover_ix {
+                continue;
+            }
+            let (alpha, class) = self.tag_state.get(&tag.limb).copied().unwrap_or((tag.alpha, 0));
+            let dim_at = if class >= 1 { 0.36 } else { 0.44 };
+            let hide_at = if class == 2 { 0.68 } else { 0.74 };
+            let class = if tag.hidden > hide_at {
+                2
+            } else if tag.hidden > dim_at {
+                1
+            } else {
+                0
+            };
+            let target = match class {
+                2 => 0.0,
+                1 => 0.35 * tag.grown,
+                _ => tag.grown,
+            };
+            let alpha = alpha + (target - alpha) * rate;
+            self.tag_state.insert(tag.limb, (alpha, class));
+            if alpha <= 0.02 && class == 2 {
+                continue;
+            }
+            tag.alpha = alpha;
+            out.push(tag);
+        }
+        out
     }
 
     fn local(&self, at: Point<Pixels>) -> V2 {
@@ -367,7 +474,8 @@ impl Grove {
                 return;
             }
             let by = v2(f32::from(by.x), f32::from(by.y));
-            if Settings::get(cx).effects.three_d && !event.modifiers.shift {
+            let effects = Settings::get(cx).effects;
+            if effects.three_d && !event.modifiers.shift {
                 tree::orbit(&mut self.camera, by);
             } else {
                 tree::pan(&mut self.camera, by);
@@ -376,7 +484,8 @@ impl Grove {
             self.hover = None;
             return cx.notify();
         }
-        let hover = self.describe(at, cx).map(|text| Hover { at, text });
+        let limb = self.voxels.hit(at).map(|face| if face.limb == u16::MAX { 0 } else { face.limb as usize });
+        let hover = self.describe(at, cx).map(|text| Hover { at, text, limb });
         if hover != self.hover {
             self.hover = hover;
             cx.notify();
@@ -398,13 +507,9 @@ impl Grove {
             })?;
             return Some(words::action(tool).into());
         }
-        let id = self.neighbour_at(at).filter(|_| face.is_none())?;
-        let title = state.store.session(&id)?.info.title.clone();
-        Some(title.unwrap_or_else(|| "Untitled session".into()).into())
-    }
-
-    fn neighbour_at(&self, at: V2) -> Option<Id> {
-        self.saplings.iter().find(|one| one.at.distance(at) <= one.reach).map(|one| Id::from(one.id.as_str()))
+        let ix = face.map(|face| if face.limb == u16::MAX { 0 } else { face.limb as usize })?;
+        let limb = self.limbs.get(ix)?;
+        Some(limb.name.clone())
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -417,74 +522,93 @@ impl Grove {
             return;
         }
         let face = self.voxels.hit(at).copied();
-        if face.is_none()
-            && let Some(id) = self.neighbour_at(at)
-        {
-            return self.state.update(cx, |state, cx| state.open(id, cx));
-        }
-        let limb = face.and_then(|face| self.limbs.get(face.limb as usize)).map(|limb| limb.id.clone());
-        self.state.update(cx, |state, cx| state.focus_on(limb, cx));
+        let limb = face.and_then(|face| {
+            let ix = if face.limb == u16::MAX { 0 } else { face.limb as usize };
+            self.limbs.get(ix).map(|limb| limb.id.clone())
+        });
+        // In click-names mode a second click on the shown island opens the agent.
+        let effects = Settings::get(cx).effects;
+        let already = limb.is_some()
+            && limb.as_ref() == self.state.read(cx).focus.as_ref()
+            && effects.tree_names == TreeNames::Click;
+        self.state.update(cx, |state, cx| {
+            if already {
+                if let Some(id) = &limb {
+                    state.open(id.clone(), cx);
+                }
+            } else {
+                state.focus_on(limb, cx);
+            }
+        });
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.free = false;
-        turn_to(&mut self.camera, 0.0, 0.0);
+        turn_to(&mut self.camera, tree::RESTING.0, tree::RESTING.1);
         cx.notify();
     }
 
     fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
         let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
-        // In a narrow pane the full tags cover each other, so drop the status line and cap the width.
+        // A narrow pane has no room beside the islands: only the lead, the chosen and the pointed at are named.
         let narrow = width < 380.0;
+        let hover = self.hover.as_ref().and_then(|hover| hover.limb);
+        let named = |ix: usize| {
+            !narrow || ix == 0 || Some(ix) == hover || self.limbs.get(ix).map(|limb| &limb.id) == focus.as_ref()
+        };
         let tag_w = TAG_WIDTH.min((width - 16.0).max(80.0));
         let tag_h = if narrow { 30.0 } else { TAG_HEIGHT };
-        let mut kept: Vec<f32> = Vec::new();
         self.tags
             .iter()
             .filter(|tag| tag.alpha > 0.02)
-            .filter(|tag| {
-                if narrow && kept.iter().any(|y| (y - tag.anchor.y).abs() < 34.0) {
-                    return false;
-                }
-                kept.push(tag.anchor.y);
-                true
-            })
+            .filter(|tag| named(tag.limb))
             .filter_map(|tag| Some((tag, self.limbs.get(tag.limb)?)))
             .map(|(tag, limb)| {
-                let beside = if tag.side > 0.0 { tag.anchor.x + 14.0 } else { tag.anchor.x - 14.0 - tag_w };
+                // Plain text under the island, centred on its anchor. No box.
+                let left = (tag.anchor.x - tag_w * 0.5).clamp(4.0, (width - tag_w - 4.0).max(4.0));
+                let top = tag.anchor.y.clamp(4.0, (height - tag_h - 4.0).max(4.0));
                 let selected = focus.as_ref() == Some(&limb.id);
                 let dot = match limb.state {
-                    Growth::Growing => p.lime,
+                    Growth::Growing => p.sky,
                     Growth::Waiting => p.amber,
                     Growth::Failed => p.coral,
-                    Growth::Done | Growth::Resting => p.moss,
+                    Growth::Done | Growth::Resting => p.leaf,
                 };
                 let id = limb.id.clone();
+                let mut name: String = limb.name.chars().take(24).collect();
+                if limb.name.chars().count() > 24 {
+                    name.push('…');
+                }
                 v_flex()
                     .id(SharedString::from(format!("limb-{}", limb.id)))
                     .occlude()
                     .absolute()
-                    .left(px(beside.clamp(8.0, (width - tag_w - 8.0).max(8.0))))
-                    .top(px((tag.anchor.y - tag_h / 2.0).clamp(8.0, (height - tag_h - 8.0).max(8.0))))
+                    .left(px(left))
+                    .top(px(top))
                     .w(px(tag_w))
                     .h(px(tag_h))
-                    .px_2()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(if selected { p.lime } else { p.line_strong })
-                    .bg(p.raised)
+                    .px_1()
+                    .items_center()
                     .opacity(tag.alpha)
                     .cursor_pointer()
-                    .hover(|tag| tag.bg(p.lifted))
                     .child(
-                        h_flex().gap_1p5().child(div().size(px(6.)).flex_none().rounded_full().bg(dot)).child(
-                            div().min_w_0().truncate().text_size(px(13.)).font_medium().child(limb.name.clone()),
-                        ),
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_medium()
+                            .text_color(if selected { p.lime } else { p.text })
+                            .child(SharedString::from(name)),
                     )
                     .when(!narrow, |tag| {
-                        tag.child(div().truncate().text_xs().text_color(p.muted).child(limb.status.clone()))
+                        tag.child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .child(div().size(px(7.)).flex_none().rounded_full().bg(dot))
+                                .child(div().truncate().text_xs().text_color(dot).child(limb.status.clone())),
+                        )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let id = id.clone();
@@ -515,7 +639,11 @@ impl Grove {
                     effects.three_d,
                     "3D camera: drag to turn the tree, shift and drag to move it",
                 )
-                .on_click(|_, _, cx| Settings::change(cx, |s| s.effects.three_d = !s.effects.three_d)),
+                .on_click(|_, _, cx| {
+                    Settings::change(cx, |s| {
+                        s.effects.three_d = !s.effects.three_d;
+                    })
+                }),
             )
             .child(
                 toggle("tree-reset", "icons/maximize.svg", false, "Fit the whole tree")
@@ -584,8 +712,9 @@ impl Render for Grove {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step(window, cx);
         let p = Palette::of(cx);
-        let (behind, known, this) = (self.behind.clone(), self.bounds.clone(), cx.entity());
+        let (known, this) = (self.bounds.clone(), cx.entity());
         let grove = this.clone();
+        let colours = SceneColours::for_choice(Settings::get(cx).effects.tree_colours, &p);
         let scene = canvas(
             move |bounds, window, _| {
                 if known.replace(bounds) != bounds {
@@ -593,9 +722,20 @@ impl Render for Grove {
                 }
             },
             move |bounds, _, window, cx| {
-                let mut shapes = Shapes::new(bounds, p);
-                behind.iter().chain(grove.read(cx).voxels.drawn()).for_each(|facet| shapes.facet(facet));
-                shapes.paint(window);
+                let grove = grove.read(cx);
+                let mut picture = grove.picture.borrow_mut();
+                let kept = picture.as_ref().filter(|kept| kept.bounds == bounds && kept.colours == colours);
+                let paths = kept.map(|kept| kept.paths.clone()).unwrap_or_else(|| {
+                    let mut shapes = Shapes::tree(bounds, &colours);
+                    let faces = grove.voxels.drawn().iter();
+                    let faces =
+                        faces.filter_map(|face| Some((face.corners, shapes.tone(&face.tone)?))).collect::<Vec<_>>();
+                    let order = by_colour(&faces, v2(bounds.size.width.into(), bounds.size.height.into()));
+                    order.into_iter().for_each(|ix| shapes.face(faces[ix].0, faces[ix].1));
+                    Rc::new(shapes.build_paths())
+                });
+                *picture = Some(Picture { bounds, colours, paths: paths.clone() });
+                Shapes::from_paths(bounds, paths).paint(window);
             },
         )
         .absolute()
@@ -631,7 +771,7 @@ impl Render for Grove {
                     .max_w(px(320.))
                     .px_2()
                     .py_1()
-                    .rounded(px(6.))
+                    .rounded(p.corners.normal)
                     .border_1()
                     .border_color(p.line_strong)
                     .bg(p.lifted)
@@ -639,6 +779,30 @@ impl Render for Grove {
                     .truncate()
                     .child(hover.text.clone())
             }))
+            .when(self.voxels.hidden_count() > 0, |root| {
+                let n = self.voxels.hidden_count();
+                root.child(
+                    div()
+                        .id("more-islands")
+                        .occlude()
+                        .absolute()
+                        .left_3()
+                        .bottom_3()
+                        .px_2()
+                        .py_1()
+                        .rounded(p.corners.normal)
+                        .border_1()
+                        .border_color(p.line_strong)
+                        .bg(p.raised)
+                        .text_xs()
+                        .cursor_pointer()
+                        .hover(|el| el.bg(p.lifted))
+                        .child(SharedString::from(format!("+{n} more")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |state, cx| state.show(Stage::Fleet, cx));
+                        })),
+                )
+            })
             .child(self.controls(cx))
     }
 }

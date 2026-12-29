@@ -5,6 +5,8 @@
 
 mod city;
 mod paths;
+#[allow(dead_code)]
+mod reveal;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -31,7 +33,7 @@ use gpui_kit::{
 };
 
 use self::city::{City, Shape};
-use crate::paint::{Shapes, mix, turn_to};
+use crate::paint::{Shapes, lit, mix, turn_to};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, Stage};
 use crate::theme::Palette;
@@ -43,17 +45,29 @@ const MAX_HITS: usize = 8;
 /// How often to ask whether the service is done building.
 const BUILD_POLL: Duration = Duration::from_millis(700);
 /// A lit file fades over TOUCH_MS: while it fades the map redraws at this step.
-/// Camera and agent moves run at display rate instead; see `step`.
-const FRAME_STEP: Duration = Duration::from_millis(50);
+/// Five frames a second is enough for a fade, and an idle map then costs no
+/// more than the rest of the window. Camera and agent moves run at display
+/// rate instead; see `step`.
+const FRAME_STEP: Duration = Duration::from_millis(200);
+/// How far past the edge the built picture is kept, so a pan can shift it
+/// instead of rebuilding; past `PAN_SHIFT_MAX` the picture is rebuilt.
+const PAN_MARGIN: f32 = 160.0;
+const PAN_SHIFT_MAX: f32 = 140.0;
+/// Quiet time after the camera last changed before the full picture is rebuilt.
+const CAMERA_QUIET: Duration = Duration::from_millis(150);
 /// The camera at rest: over a corner, high enough to read the plan.
-const YAW: f32 = 0.62;
+const YAW: f32 = 0.27;
 const PITCH: f32 = 0.78;
 const TILT: (f32, f32) = (0.35, 1.45);
 const ZOOM: (f32, f32) = (0.5, 2000.0);
 /// Room for an agent's coloured dot and the space around it, beside its name.
 const DOT: f32 = 24.0;
 /// Side of a block, for a file of radius 1.
-const SIDE: f32 = 1.16;
+const SIDE: f32 = 1.45;
+/// How far a district plate stands below the ground plane, in world units.
+const PLATE_THICK: f32 = 0.03;
+/// Folder plates inside a district sit this far above the district plate.
+const SUB_TOP: f32 = 0.006;
 
 pub struct CodeMap {
     state: Entity<AppState>,
@@ -66,7 +80,7 @@ pub struct CodeMap {
     graph: Option<Rc<Graph>>,
     symbols: Vec<u32>,
     /// How many files use the most used one.
-    most_used: u32,
+
     /// Height of the highest block, in world units.
     tallest: f32,
     task: Option<Task<()>>,
@@ -82,12 +96,32 @@ pub struct CodeMap {
     was_map: bool,
     /// The transcripts changed since the last frame.
     stale: bool,
-    detail: Detail,
-    detail_key: Option<[f32; 8]>,
-    picture: Rc<Vec<Shape>>,
-    /// What the last frame drew, far to near.
-    blocks: Vec<Block>,
-    labels: Vec<Label>,
+    /// The camera the scene and overlay were built with. A pan only shifts
+    /// that picture (see `pan_shift`); turns and zooms rebuild it, coarsely
+    /// while they move and in full once the camera rests.
+    built_cam: Camera,
+    /// Screen shift of the built picture under the current camera, when the
+    /// camera only panned since the build. Zero whenever the picture is fresh.
+    pan_shift: V2,
+    /// The camera at the previous step, to tell a camera still moving from one at rest.
+    prev_camera: Camera,
+    /// When the camera last changed, for knowing it has settled.
+    cam_changed_at: Instant,
+    /// Whether the built scene is the reduced one drawn while turning or zooming.
+    scene_reduced: bool,
+    /// The built scene (paths, blocks, names), reused until its key changes.
+    /// Hover, touches and agents live in the overlay, so they never rebuild it.
+    scene: Rc<ScenePicture>,
+    scene_key: Option<SceneKey>,
+    overlay: Rc<OverlayPicture>,
+    overlay_key: Option<OverlayKey>,
+    graph_gen: u64,
+    sel_gen: u64,
+    edited_gen: u64,
+    depth_order: Rc<Vec<u32>>,
+    depth_key: Option<(u64, u32)>,
+    /// Floors per file, from how much it is used. Set when a graph is arranged.
+    floors_of: Rc<Vec<u32>>,
     drag: Option<Drag>,
     hover: Option<Hover>,
     selected: Option<u32>,
@@ -176,12 +210,176 @@ struct Block {
 struct Label {
     at: V2,
     text: SharedString,
+    /// The text as wide as the text system draws it, in pixels.
+    wide: f32,
     kind: LabelKind,
+}
+
+/// The scene picture: built paths painted in order, blocks for picking, names.
+/// Rebuilt only when its key changes (camera, graph, theme, selection, search).
+#[derive(Default)]
+struct ScenePicture {
+    paths: Rc<Vec<(gpui_kit::Path, Hsla)>>,
+    /// The batched shapes the paths were built from, for shifted repainting on a pan.
+    shapes: Rc<Vec<Shape>>,
+    /// What the scene drew, far to near.
+    blocks: Vec<Block>,
+    labels: Vec<Label>,
+}
+
+/// Hover, touched files and agents. Rebuilt cheaply whenever any of them moves.
+#[derive(Default)]
+struct OverlayPicture {
+    shapes: Vec<Shape>,
+    labels: Vec<Label>,
+}
+
+/// Everything that can change the scene picture. Hover, the moment and touch
+/// ages are deliberately absent: those live in the overlay.
+#[derive(Clone, Debug, PartialEq)]
+struct SceneKey {
+    graph_gen: u64,
+    /// Camera bits and palette, hashed together.
+    view: u64,
+    selected: Option<u32>,
+    sel_gen: u64,
+    hit: Option<u32>,
+    edited_gen: u64,
+    three_d: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct OverlayKey {
+    graph_gen: u64,
+    cam: [u32; 8],
+    palette: u64,
+    hover: Option<(u32, u32, u32)>,
+    agents: u64,
+    /// Touch fades advance in steps; replotting the overlay more often than that is wasted work.
+    fade_step: i64,
+}
+
+fn cam_bits(camera: &Camera) -> [u32; 8] {
+    [
+        camera.focus[0].value.to_bits(),
+        camera.focus[1].value.to_bits(),
+        camera.focus[2].value.to_bits(),
+        camera.zoom.value.to_bits(),
+        camera.yaw.value.to_bits(),
+        camera.pitch.value.to_bits(),
+        camera.viewport.x.to_bits(),
+        camera.viewport.y.to_bits(),
+    ]
+}
+
+/// Whether two cameras differ only in where they look: panning. Projection is
+/// linear, so that only shifts the whole picture by a constant.
+fn pan_only(built: &Camera, now: &Camera) -> bool {
+    built.zoom.value.to_bits() == now.zoom.value.to_bits()
+        && built.yaw.value.to_bits() == now.yaw.value.to_bits()
+        && built.pitch.value.to_bits() == now.pitch.value.to_bits()
+        && built.viewport == now.viewport
+}
+
+/// How far the built picture has moved on screen, or zero when the cameras
+/// differ by more than a pan.
+fn pan_shift(built: &Camera, now: &Camera) -> V2 {
+    if !pan_only(built, now) {
+        return v2(0.0, 0.0);
+    }
+    let focus = v3(built.focus[0].value, built.focus[1].value, built.focus[2].value);
+    now.project(focus) - built.project(focus)
+}
+
+/// Whether the camera has moved far enough from the built one to rebuild:
+/// a pan past the kept margin, or a zoom or turn past a small step. Between
+/// steps the built picture stands, so a turn never snaps back to an older one.
+fn camera_gate(built: &Camera, now: &Camera, shift: V2) -> bool {
+    if built.viewport != now.viewport {
+        return true;
+    }
+    if pan_only(built, now) {
+        return shift.length() > PAN_SHIFT_MAX;
+    }
+    let zoom_moved = (now.zoom.value - built.zoom.value).abs() > built.zoom.value.abs() * 0.02;
+    let yaw_moved = (now.yaw.value - built.yaw.value).abs() > 0.005;
+    let pitch_moved = (now.pitch.value - built.pitch.value).abs() > 0.005;
+    zoom_moved || yaw_moved || pitch_moved
+}
+
+/// Hash of the palette colours the map paints with, so a theme flip rebuilds once.
+fn palette_key(p: &Palette) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let colors = [
+        p.bg,
+        p.text,
+        p.muted,
+        p.line,
+        p.line_strong,
+        p.accent,
+        p.amber,
+        p.coral,
+        p.leaf,
+        p.sky,
+        p.violet,
+        p.bark,
+        p.moss,
+        p.lime,
+    ];
+    for color in colors {
+        let rgb = color.to_rgb();
+        for part in [rgb.r, rgb.g, rgb.b, rgb.a] {
+            hash ^= f64::from(part).to_bits();
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+fn view_key(cam: [u32; 8], palette: u64) -> u64 {
+    let mut hash = palette;
+    for part in cam {
+        hash ^= u64::from(part);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn scene_key_of(
+    graph_gen: u64,
+    view: u64,
+    selected: Option<u32>,
+    sel_gen: u64,
+    hit: Option<u32>,
+    edited_gen: u64,
+    three_d: bool,
+) -> SceneKey {
+    SceneKey { graph_gen, view, selected, sel_gen, hit, edited_gen, three_d }
+}
+
+/// The view part of the scene key, with the reduced picture (plates and large
+/// blocks only, while the camera moves) folded in.
+fn scene_view(cam: [u32; 8], pal: u64, reduced: bool) -> u64 {
+    let view = view_key(cam, pal);
+    if reduced { view ^ 0x9e37_79b9_7f4a_7c15 } else { view }
+}
+
+fn overlay_key_of(
+    graph_gen: u64,
+    cam: [u32; 8],
+    palette: u64,
+    hover: Option<(u32, u32, u32)>,
+    agents: u64,
+    fade_step: i64,
+) -> OverlayKey {
+    OverlayKey { graph_gen, cam, palette, hover, agents, fade_step }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum LabelKind {
     Folder,
+    /// A folder's name on top of its blocks.
+    Backed,
     File,
     Agent(usize),
 }
@@ -224,6 +422,7 @@ impl CodeMap {
         let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 80.0);
         camera.yaw.snap(YAW);
         camera.pitch.snap(PITCH);
+        let prev_camera = camera.clone();
         let mut map = Self {
             state,
             focus: cx.focus_handle(),
@@ -234,7 +433,7 @@ impl CodeMap {
             load: Load::Idle,
             graph: None,
             symbols: Vec::new(),
-            most_used: 0,
+
             tallest: 0.0,
             task: None,
             directory: String::new(),
@@ -244,11 +443,21 @@ impl CodeMap {
             fitted_to: None,
             was_map: false,
             stale: true,
-            detail: Detail::default(),
-            detail_key: None,
-            picture: Rc::default(),
-            blocks: Vec::new(),
-            labels: Vec::new(),
+            built_cam: Camera::new(v3(0.0, 0.0, 0.0), 1.0),
+            pan_shift: v2(0.0, 0.0),
+            prev_camera,
+            cam_changed_at: Instant::now(),
+            scene_reduced: false,
+            scene: Rc::default(),
+            scene_key: None,
+            overlay: Rc::default(),
+            overlay_key: None,
+            graph_gen: 0,
+            sel_gen: 0,
+            edited_gen: 0,
+            depth_order: Rc::default(),
+            depth_key: None,
+            floors_of: Rc::default(),
             drag: None,
             hover: None,
             selected: None,
@@ -289,16 +498,16 @@ impl CodeMap {
             .background_executor()
             .spawn(async move {
                 let paths: Vec<String> = inputs.files.iter().map(|file| file.path.clone()).collect();
-                let graph = Graph::layout(inputs.files, inputs.edges, 2);
+                let graph = Graph::layout_framed(inputs.files, inputs.edges, 2, city_aspect());
                 let symbols = arrange_symbols(&graph, &paths, &inputs.symbols);
                 (graph, symbols, inputs.root)
             })
             .await;
         this.update(cx, |this, cx| {
-            this.most_used = graph.nodes.iter().map(|node| node.degree_in).max().unwrap_or(0);
-            let heights = graph.nodes.iter().map(|node| {
+            let ranked = rank_floors(&graph);
+            let heights = graph.nodes.iter().zip(&ranked).map(|(node, floors)| {
                 // One more for the roof of a changed file.
-                node.radius * SIDE * (floors(node.degree_in, this.most_used) + 1) as f32
+                node.radius * SIDE * (floors + 1) as f32
             });
             this.tallest = heights.fold(0.0, f32::max);
             let kept = this.graph.as_ref().zip(this.selected).map(|(old, ix)| old.nodes[ix as usize].path.clone());
@@ -308,8 +517,15 @@ impl CodeMap {
             this.symbols = symbols;
             this.root = root;
             this.load = Load::Ready;
-            (this.stale, this.detail_key, this.hover) = (true, None, None);
-            this.blocks.clear();
+            this.graph_gen += 1;
+            this.scene_key = None;
+            this.overlay_key = None;
+            this.depth_key = None;
+            this.floors_of = Rc::new(ranked);
+            this.stale = true;
+            this.hover = None;
+            this.scene = Rc::default();
+            this.overlay = Rc::default();
             this.select(kept, cx);
             this.refresh_hits(cx);
         })
@@ -327,9 +543,13 @@ impl CodeMap {
     /// Takes everything off the map, for another folder.
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.graph = None;
-        self.picture = Rc::default();
-        self.blocks.clear();
-        self.labels.clear();
+        self.graph_gen += 1;
+        self.scene = Rc::default();
+        self.scene_key = None;
+        self.overlay = Rc::default();
+        self.overlay_key = None;
+        self.depth_key = None;
+        self.floors_of = Rc::default();
         self.agents.clear();
         self.touches.clear();
         self.edited.clear();
@@ -431,7 +651,8 @@ impl CodeMap {
             self.fitted = true;
         }
         let dt = if first || resized || !effects.motion { 10.0 } else { dt };
-        let mut moving = self.camera.step(dt);
+        let camera_moving = self.camera.step(dt);
+        let mut moving = camera_moving;
         let keep = (-dt * 5.0).exp();
         for agent in &mut self.agents {
             agent.at = agent.target + (agent.at - agent.target) * keep;
@@ -440,15 +661,76 @@ impl CodeMap {
         let ends = self.touches.iter().filter(|_| live).map(|touch| touch.at + TOUCH_MS);
         let end = ends.filter(|end| (0.0..TOUCH_MS).contains(&(end - moment))).min_by(f64::total_cmp);
         self.darken_at(end, moment, cx);
-        self.draw(moment, Palette::of(cx));
+        let palette = Palette::of(cx);
+        let hit = self.search_open.then(|| self.hits.get(self.hit_ix).copied()).flatten();
+        let now = Instant::now();
+        if cam_bits(&self.camera) != cam_bits(&self.prev_camera) {
+            self.cam_changed_at = now;
+        }
+        let quiet = now.duration_since(self.cam_changed_at) >= CAMERA_QUIET && !camera_moving && self.drag.is_none();
+        let zoom_turn_changed =
+            (self.camera.zoom.value.to_bits(), self.camera.yaw.value.to_bits(), self.camera.pitch.value.to_bits())
+                != (
+                    self.prev_camera.zoom.value.to_bits(),
+                    self.prev_camera.yaw.value.to_bits(),
+                    self.prev_camera.pitch.value.to_bits(),
+                );
+        let turning = self.drag.as_ref().is_some_and(|drag| drag.turns);
+        let reduced = !quiet && (camera_moving || turning || zoom_turn_changed);
+        let pal = palette_key(&palette);
+        let mut skey = scene_key_of(
+            self.graph_gen,
+            scene_view(cam_bits(&self.built_cam), pal, reduced),
+            self.selected,
+            self.sel_gen,
+            hit,
+            self.edited_gen,
+            effects.three_d,
+        );
+        self.pan_shift = pan_shift(&self.built_cam, &self.camera);
+        let rebuild = self.scene_key != Some(skey.clone())
+            || camera_gate(&self.built_cam, &self.camera, self.pan_shift)
+            || (quiet && cam_bits(&self.built_cam) != cam_bits(&self.camera));
+        if rebuild {
+            self.built_cam = self.camera.clone();
+            self.pan_shift = v2(0.0, 0.0);
+            skey = scene_key_of(
+                self.graph_gen,
+                scene_view(cam_bits(&self.built_cam), pal, reduced),
+                self.selected,
+                self.sel_gen,
+                hit,
+                self.edited_gen,
+                effects.three_d,
+            );
+            self.scene_key = Some(skey);
+            self.build_scene(&palette, reduced, window);
+        }
+        self.prev_camera = self.camera.clone();
+        let cam = cam_bits(&self.built_cam);
         // The map may have moved under a pointer that stays.
         if let Some(at) = self.hover.as_ref().map(|hover| hover.at) {
-            self.hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
+            self.hover = pick(&self.scene.blocks, at - self.pan_shift).map(|ix| Hover { at, ix });
         }
-        if effects.motion && window.is_window_active() {
-            if moving {
+        let okey = overlay_key_of(
+            self.graph_gen,
+            cam,
+            pal,
+            self.hover.as_ref().map(|hover| (hover.ix, hover.at.x.to_bits(), hover.at.y.to_bits())),
+            self.agent_sig(),
+            self.fade_step(moment),
+        );
+        if self.overlay_key != Some(okey.clone()) {
+            self.overlay_key = Some(okey);
+            self.build_overlay(&palette, moment, window);
+        }
+        if window.is_window_active() {
+            // A shifted or reduced picture also needs a later frame, to rebuild
+            // it in full once the camera has rested.
+            let stale_picture = self.scene_reduced || self.pan_shift.x != 0.0 || self.pan_shift.y != 0.0;
+            if effects.motion && moving {
                 self.schedule_next_frame(window, cx);
-            } else if end.is_some() {
+            } else if end.is_some() || (stale_picture && self.drag.is_none()) {
                 self.schedule_frame(cx);
             }
         }
@@ -473,29 +755,75 @@ impl CodeMap {
         });
     }
 
+    /// Floors for one file, from the rank table set when the graph was arranged.
+    fn floors_at(&self, ix: u32) -> usize {
+        self.floors_of.get(ix as usize).copied().unwrap_or(1) as usize
+    }
+
+    /// How tall a block is drawn, busy files taller from far out.
+    fn drawn_height(&self, floors: usize, roofed: bool, half: f32) -> f32 {
+        let levels = floors + roofed as usize;
+        let mut h = half * 2.0 * levels as f32;
+        let px = h * self.built_cam.zoom.value * self.built_cam.pitch.value.sin().abs();
+        if floors >= 3 && px > 0.0 {
+            h *= (18.0 / px).clamp(1.0, 2.5);
+        }
+        h
+    }
+
+    /// A cheap signature of where agents stand and head, for the overlay key.
+    fn agent_sig(&self) -> u64 {
+        let mut hash = self.agents.len() as u64;
+        for agent in &self.agents {
+            let mix = |hash: &mut u64, value: f32| {
+                *hash ^= (value * 20.0).round() as i64 as u64;
+                *hash = hash.wrapping_mul(0x0100_0000_01b3);
+            };
+            hash ^= agent.id.bytes().fold(0u64, |h, byte| h.wrapping_mul(31) ^ u64::from(byte));
+            mix(&mut hash, agent.at.x);
+            mix(&mut hash, agent.at.y);
+            mix(&mut hash, agent.at.z);
+            mix(&mut hash, agent.target.x);
+            mix(&mut hash, agent.target.y);
+            mix(&mut hash, agent.target.z);
+        }
+        hash
+    }
+
+    /// The touch fade in 50ms steps, or 0 when nothing is lit.
+    fn fade_step(&self, moment: Millis) -> i64 {
+        let lit = self.touches.iter().any(|touch| touch.at <= moment && moment - touch.at < TOUCH_MS);
+        if lit { (moment / 200.0) as i64 } else { 0 }
+    }
+
     fn fit_all(&mut self) {
         let Some(graph) = &self.graph else { return };
         let corners = graph.clusters.iter().flat_map(|cluster| {
-            let (at, r) = (cluster.center, cluster.radius);
-            [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| v3(at.x + x, 0.0, at.y + y))
+            if cluster.flat {
+                let (at, h) = (cluster.center, cluster.half);
+                [(-h.x, -h.y), (h.x, -h.y), (h.x, h.y), (-h.x, h.y)].map(|(x, y)| v3(at.x + x, 0.0, at.y + y))
+            } else {
+                let (at, r) = (cluster.center, cluster.radius);
+                [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| v3(at.x + x, 0.0, at.y + y))
+            }
         });
-        let roofs = graph.nodes.iter().map(|node| {
-            let height = node.radius * SIDE * floors(node.degree_in, self.most_used) as f32;
-            v3(node.at.x, height, node.at.y)
-        });
-        self.camera.fit(corners.chain(roofs), 36.0);
+        let roofs: Vec<V3> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(ix, node)| {
+                let height = node.radius * SIDE * self.floors_at(ix as u32) as f32;
+                v3(node.at.x, height, node.at.y)
+            })
+            .collect();
+        self.camera.fit(corners.chain(roofs), 18.0);
         self.fitted_to = Some(self.camera.viewport);
     }
 
-    /// Asks the graph what to draw, only when the camera moved.
-    fn refresh_detail(&mut self) {
-        let Some(graph) = &self.graph else { return };
-        let view = &self.camera;
-        let [x, y, z] = [0, 1, 2].map(|ix| view.focus[ix].value);
-        let key = [x, y, z, view.zoom.value, view.yaw.value, view.pitch.value, view.viewport.x, view.viewport.y];
-        if self.detail_key.replace(key) == Some(key) {
-            return;
-        }
+    /// Asks the graph what is in view. The budget covers every file, so the
+    /// scene draws flat tiles at rest instead of dropping files altogether.
+    fn compute_detail(&self, graph: &Graph) -> Detail {
+        let view = &self.built_cam;
         let size = view.viewport;
         // A tall block still shows when its foot is just below the view.
         let up = view.project(v3(0.0, 0.0, 0.0)).y - view.project(v3(0.0, self.tallest, 0.0)).y;
@@ -504,63 +832,89 @@ impl CodeMap {
         let corners = corners.map(|corner| view.ground(corner));
         let low = corners.iter().fold(v2(f32::MAX, f32::MAX), |low, at| v2(low.x.min(at.x), low.y.min(at.z)));
         let high = corners.iter().fold(v2(f32::MIN, f32::MIN), |high, at| v2(high.x.max(at.x), high.y.max(at.z)));
-        let budget = (size.x * size.y / 500.0).clamp(400.0, 3000.0) as usize;
-        self.detail = graph.detail(low, high, view.zoom.value.max(0.001), budget);
+        let budget = (graph.nodes.len() * 2 + 2048).clamp(512, 120_000);
+        graph.detail(low, high, view.zoom.value.max(0.001), budget)
     }
 
-    fn draw(&mut self, moment: Millis, p: Palette) {
-        self.refresh_detail();
-        let Some(graph) = self.graph.clone() else { return };
-        let mut city = City::new(&self.camera);
-        let zoom = self.camera.zoom.value;
+    /// Builds the scene picture. Called only when its key changed, so an idle
+    /// or merely hovered map reuses the paths built here at no cost.
+    fn build_scene(&mut self, p: &Palette, reduced: bool, window: &Window) {
+        self.scene_reduced = reduced;
+        let Some(graph) = self.graph.clone() else {
+            self.scene = Rc::default();
+            return;
+        };
+        let detail = self.compute_detail(&graph);
+        let mut city = City::new(&self.built_cam);
+        let zoom = self.built_cam.zoom.value;
         let ground = |ix: u32| {
             let at = graph.nodes[ix as usize].at;
             v2(at.x, at.y)
         };
+        let size = self.built_cam.viewport;
 
-        // Folder plates. Zoomed right out they carry the whole picture, so they get stronger colours.
-        let far_out = self.detail.nodes.is_empty();
-        for cluster in plates(&graph, &self.camera) {
+        // District plates carry the resting picture: one flat rectangle each,
+        // in a clear colour, with folder plates inside once zoomed in enough.
+        for cluster in plates(&graph, &self.built_cam) {
             let middle = v2(cluster.center.x, cluster.center.y);
-            let radius = cluster.radius * zoom;
             let at = city.at(middle, 0.0);
-            let size = self.camera.viewport;
-            if radius < 2.0 || at.x < -radius || at.y < -radius || at.x > size.x + radius || at.y > size.y + radius {
+            let reach = cluster.radius * zoom + 40.0;
+            if at.x < -reach || at.y < -reach || at.x > size.x + reach || at.y > size.y + reach {
                 continue;
             }
-            let color = mix(p.bg, group_color(&p, &cluster.path), if far_out { 0.5 } else { 0.16 });
-            city.plate(middle, cluster.radius, (cluster.radius * 0.08).min(9.0 / zoom), color);
-        }
-
-        let recent: HashMap<u32, (ToolKind, f32)> = self
-            .touches
-            .iter()
-            .filter(|touch| touch.at <= moment && moment - touch.at < TOUCH_MS)
-            .map(|touch| (touch.node, (touch.kind, ((moment - touch.at) / TOUCH_MS) as f32)))
-            .collect();
-        let hit = self.search_open.then(|| self.hits.get(self.hit_ix).copied()).flatten();
-        let named = self.selected.into_iter().chain(hit).chain(self.path.iter().copied());
-        let mut drawn: Vec<u32> = self.detail.nodes.clone();
-        let mut known: HashSet<u32> = drawn.iter().copied().collect();
-        drawn.extend(named.chain(recent.keys().copied()).filter(|ix| known.insert(*ix)));
-        let away = |ix: u32| self.camera.depth(v3(ground(ix).x, 0.0, ground(ix).y));
-        drawn.sort_by(|a, b| away(*b).total_cmp(&away(*a)));
-
-        let asking = self.selected.is_some() || self.break_on;
-        let edges: Vec<Edge> = self.detail.edges.iter().map(|ix| graph.edges[*ix as usize]).collect();
-        // Every line at once is a tangle: the strongest give the overall shape, the rest appear up close.
-        // At rest they stay faint, so the city reads first and the links second.
-        let close = self.detail.nodes.len() < 60;
-        let rest = ((zoom - 0.4) / 1.0).clamp(0.25, 1.0);
-        if !asking {
-            for edge in edges.iter().take(if close { 400 } else { 90 }) {
-                city.line(ground(edge.from), ground(edge.to), 1.0, p.line_strong.opacity(0.5 * rest));
+            let color = cluster_color(p, cluster);
+            if cluster.flat {
+                let low = v2(middle.x - cluster.half.x, middle.y - cluster.half.y);
+                let high = v2(middle.x + cluster.half.x, middle.y + cluster.half.y);
+                // The plate is a darker shade of the district colour, so the
+                // bright blocks on it read as a built-up city.
+                city.rect_plate(low, high, PLATE_THICK, mix(color, p.bg, 0.48));
+                for sub in &cluster.subs {
+                    let wide = (sub.high.x - sub.low.x) * zoom;
+                    if wide > 26.0 {
+                        city.flat_rect(sub.low, sub.high, SUB_TOP, mix(color, p.bg, 0.24));
+                    }
+                }
+            } else {
+                let radius = cluster.radius * zoom;
+                if radius < 2.0 {
+                    continue;
+                }
+                let plate_color = mix(color, p.bg, 0.30);
+                city.plate(middle, cluster.radius, (cluster.radius * 0.08).min(9.0 / zoom), plate_color);
             }
         }
 
+        let hit = self.search_open.then(|| self.hits.get(self.hit_ix).copied()).flatten();
+        let named = self.selected.into_iter().chain(hit).chain(self.path.iter().copied());
+        let mut drawn: Vec<u32> = detail.nodes.clone();
+        let mut known: HashSet<u32> = drawn.iter().copied().collect();
+        drawn.extend(named.filter(|ix| known.insert(*ix)));
+        // Far to near depends only on the turn, so the order is reused while panning.
+        let yaw_bits = self.built_cam.yaw.value.to_bits();
+        if self.depth_key != Some((self.graph_gen, yaw_bits)) {
+            self.depth_key = Some((self.graph_gen, yaw_bits));
+            let mut order: Vec<u32> = (0..graph.nodes.len() as u32).collect();
+            order.sort_by(|a, b| {
+                self.built_cam
+                    .depth(graph.nodes[*b as usize].at)
+                    .total_cmp(&self.built_cam.depth(graph.nodes[*a as usize].at))
+            });
+            self.depth_order = Rc::new(order);
+        }
+        let mut shown = vec![false; graph.nodes.len()];
+        for ix in drawn.iter() {
+            shown[*ix as usize] = true;
+        }
+        let drawn: Vec<u32> = self.depth_order.iter().copied().filter(|ix| shown[*ix as usize]).collect();
+
+        let asking = self.selected.is_some() || self.break_on;
+        let edges: Vec<Edge> = detail.edges.iter().map(|ix| graph.edges[*ix as usize]).collect();
+        // Plain links are never drawn: they read as scribble between the blocks.
+        // Asked-about files get arcs below instead.
+
         let half = |ix: u32| graph.nodes[ix as usize].radius * SIDE * 0.5;
-        let floors = |ix: u32| floors(graph.nodes[ix as usize].degree_in, self.most_used);
-        let height = |ix: u32| half(ix) * 2.0 * floors(ix) as f32;
+        let height = |ix: u32| half(ix) * 2.0 * self.floors_at(ix) as f32;
         for ix in &drawn {
             let outline = [
                 (Some(*ix) == self.selected).then_some(p.text),
@@ -570,25 +924,33 @@ impl CodeMap {
             if let Some(color) = outline.into_iter().flatten().next() {
                 city.outline(ground(*ix), half(*ix) + 5.0 / zoom, 2.0, color);
             }
-            if let Some((kind, age)) = recent.get(ix) {
-                let color = mix(p.tool(*kind), p.bg, *age);
-                city.outline(ground(*ix), half(*ix) + (3.0 + age * 16.0) / zoom, 1.5, color);
-            }
         }
-        self.blocks.clear();
+        let mut blocks: Vec<Block> = Vec::with_capacity(drawn.len());
+        let pitch_sin = self.built_cam.pitch.value.sin().abs();
         for ix in &drawn {
-            let color = self.color(&p, &graph, *ix, recent.get(ix).map(|touch| touch.0));
-            let mut colors = vec![color; floors(*ix)];
+            let color = self.color(p, &graph, *ix);
+            let floors = self.floors_at(*ix);
             // A changed file wears its change as a roof.
-            if self.edited.contains(ix) && !asking {
-                colors.push(p.leaf);
-            }
+            let roofed = self.edited.contains(ix) && !asking;
             let (middle, half) = (ground(*ix), half(*ix));
-            city.tower(middle, half, 0.0, &colors);
-            let height = half * 2.0 * colors.len() as f32;
-            let (foot, roof) = (city.at(middle, 0.0), city.at(middle, height));
-            let faces = city.faces(middle, half, height);
-            self.blocks.push(Block { ix: *ix, foot, roof, half: half * zoom, faces });
+            let block_h = self.drawn_height(floors, roofed, half);
+            // While turning or zooming, only plates (above) and blocks taller
+            // than one floor or at least about 5 px wide are drawn; the full
+            // picture returns when the camera rests.
+            if reduced && floors <= 1 && half * 2.0 * zoom < 5.0 && !roofed {
+                continue;
+            }
+            // A block too small on screen to show its sides reads as a flat tile instead.
+            if block_h * zoom * pitch_sin >= 2.0 && (half * 2.0 * zoom >= 6.0 || floors >= 3) {
+                city.tower_h(middle, half, 0.0, block_h, color, if roofed { p.leaf } else { color });
+            } else if roofed {
+                city.tile(middle, half, 0.0, p.leaf);
+            } else {
+                city.tile(middle, half, 0.0, color);
+            }
+            let (foot, roof) = (city.at(middle, 0.0), city.at(middle, block_h));
+            let faces = city.faces_at(middle, half, 0.0, block_h);
+            blocks.push(Block { ix: *ix, foot, roof, half: half * zoom, faces });
         }
         if asking {
             // Arcs only cross one step boundary, outward from the file asked about:
@@ -625,79 +987,211 @@ impl CodeMap {
         for pair in self.path.windows(2) {
             city.arc((ground(pair[0]), height(pair[0])), (ground(pair[1]), height(pair[1])), 2.5, p.accent);
         }
-        let mut labels = Vec::new();
+        let labels = self.name(&city, &graph, hit, &detail, &blocks, window);
+        let batches = batch_shapes(
+            std::mem::take(&mut city.shapes),
+            v2(-PAN_MARGIN, -PAN_MARGIN),
+            self.built_cam.viewport + v2(PAN_MARGIN, PAN_MARGIN),
+        );
+        city.shapes = batches.into_iter().flatten().collect();
+        let bounds = self.bounds.get();
+        // The paths are clipped to the view: margin shapes only ever show in a
+        // shifted repaint, which paints the geometry, not these paths.
+        let mut shapes = Shapes::new(bounds);
+        city::paint(&city.shapes, &mut shapes);
+        let paths = shapes.build_paths();
+        self.scene = Rc::new(ScenePicture { paths: Rc::new(paths), shapes: Rc::new(city.shapes), blocks, labels });
+    }
+
+    /// Builds the overlay: touches lighting up, the hovered block, and agents.
+    /// Cheap, and the only picture a hover or a streaming chat rebuilds.
+    fn build_overlay(&mut self, p: &Palette, moment: Millis, window: &Window) {
+        let mut city = City::new(&self.built_cam);
+        let zoom = self.built_cam.zoom.value;
+        let Some(graph) = self.graph.clone() else {
+            self.overlay = Rc::default();
+            return;
+        };
+        let ground = |ix: u32| {
+            let at = graph.nodes[ix as usize].at;
+            v2(at.x, at.y)
+        };
+        let half = |ix: u32| graph.nodes[ix as usize].radius * SIDE * 0.5;
+        let asking = self.selected.is_some() || self.break_on;
+        let recent: HashMap<u32, (ToolKind, f32)> = self
+            .touches
+            .iter()
+            .filter(|touch| touch.at <= moment && moment - touch.at < TOUCH_MS)
+            .map(|touch| (touch.node, (touch.kind, ((moment - touch.at) / TOUCH_MS) as f32)))
+            .collect();
+        for (ix, (kind, age)) in &recent {
+            if graph.nodes.get(*ix as usize).is_none() {
+                continue;
+            }
+            let mixed = mix(p.tool(*kind), p.bg, age * 0.45);
+            let floors = self.floors_at(*ix);
+            let roofed = self.edited.contains(ix) && !asking;
+            let h = self.drawn_height(floors, roofed, half(*ix));
+            city.tower_h(ground(*ix), half(*ix), 0.0, h, mixed, if roofed { p.leaf } else { mixed });
+            city.outline(ground(*ix), half(*ix) + (3.0 + age * 16.0) / zoom, 1.5, mixed);
+        }
+        if let Some(hover) = self.hover.as_ref()
+            && let Some(node) = graph.nodes.get(hover.ix as usize)
+        {
+            let middle = v2(node.at.x, node.at.y);
+            let half = half(hover.ix);
+            let roofed = self.edited.contains(&hover.ix) && !asking;
+            let h = self.drawn_height(self.floors_at(hover.ix), roofed, half);
+            let base = cluster_color(p, &graph.clusters[node.cluster as usize]);
+            // Lighten the block and outline its roof, where the eye is looking.
+            city.tower_h(middle, half, 0.0, h, lit(base, 1.30), lit(if roofed { p.leaf } else { base }, 1.30));
+            city.outline_at(middle, half + 2.0 / zoom, 1.8, p.text, h);
+            if self.break_on && self.break_seeds.contains(&hover.ix) {
+                city.outline_at(middle, half + 5.0 / zoom, 1.8, p.amber, h);
+            }
+        }
+        let mut labels: Vec<Label> = Vec::new();
         for agent in &self.agents {
             let size = 5.0 / zoom;
             let at = v2(agent.at.x, agent.at.z);
-            city.tower(at, size, agent.at.y + size * 2.0, &[agent_color(p, agent.slot)]);
+            city.tower(at, size, agent.at.y + size * 2.0, &[agent_color(*p, agent.slot)]);
             let mut label = city.at(at, agent.at.y + size * 5.0) - v2(0.0, 12.0);
-            let view = self.camera.viewport;
+            let view = self.built_cam.viewport;
+            let wide = text_width(window, &agent.name, true);
             if label.x > 0.0 && label.x < view.x {
-                let side = (width(&agent.name) + DOT) * 0.5 + 4.0;
+                let side = (wide + DOT) * 0.5 + 4.0;
                 label.x = label.x.min(view.x - side).max(side);
             }
             let covers = |label: V2, other: &Label| {
-                (other.at.y - label.y).abs() < 17.0
-                    && (other.at.x - label.x).abs() < (width(&other.text) + width(&agent.name)) * 0.5 + DOT
+                (other.at.y - label.y).abs() < 17.0 && (other.at.x - label.x).abs() < (other.wide + wide) * 0.5 + DOT
             };
-            while labels.iter().any(|other| covers(label, other)) {
+            while labels.iter().chain(self.scene.labels.iter()).any(|other| covers(label, other)) {
                 label.y -= 17.0;
             }
-            labels.push(Label { at: label, text: agent.name.clone(), kind: LabelKind::Agent(agent.slot) });
+            labels.push(Label { at: label, text: agent.name.clone(), wide, kind: LabelKind::Agent(agent.slot) });
         }
-        self.name(labels, &city, &graph, hit);
-        self.picture = Rc::new(city.shapes);
+        self.overlay = Rc::new(OverlayPicture { shapes: city.shapes, labels });
     }
 
-    /// Names agents, then folders, then files, leaving out what would cover a name already there.
-    fn name(&mut self, mut labels: Vec<Label>, city: &City, graph: &Graph, hit: Option<u32>) {
-        let size = self.camera.viewport;
-        let mut taken: Vec<(V2, f32)> = labels.iter().map(|label| (label.at, width(&label.text))).collect();
+    /// Names the picked file, then districts and folders (largest first), then
+    /// files, leaving out what would cover a name already there. District names
+    /// sit on the free strip at a plate's near edge, with no box, and only where
+    /// no block is under them; file names keep a tight backing, at most about
+    /// fourteen at once and only on blocks wide enough to carry one.
+    fn name(
+        &self,
+        city: &City,
+        graph: &Graph,
+        hit: Option<u32>,
+        detail: &Detail,
+        blocks: &[Block],
+        window: &Window,
+    ) -> Vec<Label> {
+        let mut labels: Vec<Label> = Vec::new();
+        let size = self.built_cam.viewport;
+        let mut taken: Vec<(V2, f32)> = Vec::new();
         // The buttons in the corners have no ground of their own.
         taken.extend([(v2(100.0, 22.0), 200.0), (v2(size.x - 36.0, size.y - 22.0), 72.0)]);
-        let mut place = |at: V2, text: &str, kind: LabelKind| {
-            let wide = width(text);
+        let mut cache: HashMap<(String, bool), f32> = HashMap::new();
+        let mut place = |at: V2, text: String, text_w: f32, kind: LabelKind| {
+            // Collision boxes carry the backing a file name sits on, plus a
+            // gap, so no two names touch. Nothing is cut off at the view edge.
+            let wide = match kind {
+                LabelKind::Folder => text_w + 4.0,
+                LabelKind::File | LabelKind::Backed => text_w + 14.0,
+                LabelKind::Agent(_) => text_w,
+            };
             let clear =
                 |(other, w): &(V2, f32)| (other.x - at.x).abs() > (w + wide) * 0.5 || (other.y - at.y).abs() > 17.0;
-            let side = wide * 0.5;
-            let inside = at.x > side && at.x < size.x - side && at.y > 10.0 && at.y < size.y - 14.0;
+            let side = wide * 0.5 + 4.0;
+            let inside = at.x > side && at.x < size.x - side && at.y > 12.0 && at.y < size.y - 16.0;
             if inside && taken.iter().all(clear) {
                 taken.push((at, wide));
-                labels.push(Label { at, text: text.to_owned().into(), kind });
+                labels.push(Label { at, text: text.into(), wide: text_w, kind });
+                return true;
             }
+            false
         };
         let centre = size * 0.5;
-        let near = self.camera.ground(centre + v2(0.0, 1.0)) - self.camera.ground(centre);
+        let near = self.built_cam.ground(centre + v2(0.0, 1.0)) - self.built_cam.ground(centre);
         let near = v2(near.x, near.z).normalized();
-        let blocks: HashMap<u32, &Block> = self.blocks.iter().map(|block| (block.ix, block)).collect();
-        let roof = |ix: u32| blocks.get(&ix).map(|block| block.roof - v2(0.0, block.half * 0.7 + 10.0));
+        let needed: HashSet<u32> = self
+            .selected
+            .into_iter()
+            .chain(hit)
+            .chain(self.path.iter().copied())
+            .chain(detail.node_labels.iter().take(120).copied())
+            .collect();
+        let block_of: HashMap<u32, &Block> =
+            blocks.iter().filter(|block| needed.contains(&block.ix)).map(|block| (block.ix, block)).collect();
+        let roof = |ix: u32| block_of.get(&ix).map(|block| block.roof - v2(0.0, block.half * 0.7 + 10.0));
+        let mut files_shown = 0usize;
         for ix in self.selected.into_iter().chain(hit).chain(self.path.iter().copied()) {
             if let Some(at) = roof(ix) {
-                place(at, &graph.nodes[ix as usize].name, LabelKind::File);
+                let text = cut_to(window, &mut cache, &graph.nodes[ix as usize].name, false, 240.0);
+                let wide = cached_width(window, &mut cache, &text, false);
+                if place(at, text, wide, LabelKind::File) {
+                    files_shown += 1;
+                }
             }
         }
-        let mut folders: Vec<_> = graph.clusters.iter().collect();
-        folders.sort_by_key(|cluster| std::cmp::Reverse(cluster.members.len()));
-        for cluster in folders {
-            // Zoomed far out the plates are small and their names would pile up.
-            if cluster.radius * self.camera.zoom.value < 30.0 {
-                continue;
-            }
-            let edge = v2(cluster.center.x, cluster.center.y) + near * (cluster.radius * 1.12);
-            place(city.at(edge, 0.0) + v2(0.0, 14.0), &cluster.label, LabelKind::Folder);
+        // Blocks by district, for keeping district names off them.
+        let mut by_district: HashMap<u32, Vec<&Block>> = HashMap::new();
+        for block in blocks {
+            by_district.entry(graph.nodes[block.ix as usize].cluster).or_default().push(block);
         }
-        for ix in self.detail.node_labels.iter().take(120) {
-            if let Some(at) = roof(*ix).filter(|_| blocks[ix].half > 9.0) {
-                place(at, &graph.nodes[*ix as usize].name, LabelKind::File);
+        let district_at = |cluster: &Cluster, text_w: f32| {
+            if cluster.flat {
+                district_anchor(&self.built_cam, city, cluster, text_w)
+            } else if cluster.radius * self.built_cam.zoom.value >= 30.0 {
+                let edge = v2(cluster.center.x, cluster.center.y) + near * (cluster.radius * 1.12);
+                Some(city.at(edge, 0.0) + v2(0.0, 14.0))
+            } else {
+                None
+            }
+        };
+        // A hovered file's district is named even where the plate has no room.
+        if let Some(ref hover) = self.hover
+            && let Some(node) = graph.nodes.get(hover.ix as usize)
+        {
+            let cluster = &graph.clusters[node.cluster as usize];
+            let text = cut_to(window, &mut cache, &cluster.label, true, 240.0);
+            let wide = cached_width(window, &mut cache, &text, true);
+            let at = district_at(cluster, wide).unwrap_or(hover.at - v2(0.0, 26.0));
+            place(at, text, wide, LabelKind::Folder);
+        }
+        let mut folders: Vec<(usize, &Cluster)> = graph.clusters.iter().enumerate().collect();
+        folders.sort_by_key(|(_, cluster)| std::cmp::Reverse(cluster.members.len()));
+        for (ix, cluster) in folders {
+            let text = cut_to(window, &mut cache, &cluster.label, true, 240.0);
+            let wide = cached_width(window, &mut cache, &text, true);
+            let Some(at) = district_at(cluster, wide) else { continue };
+            let own = by_district.get(&(ix as u32));
+            let over = own.is_some_and(|own| over_blocks(at, wide, own));
+            // From far away the blocks fill the plate, so the name gets a backing to stay readable.
+            place(at, text, wide, if over { LabelKind::Backed } else { LabelKind::Folder });
+        }
+        for ix in detail.node_labels.iter().take(120) {
+            if files_shown >= 14 {
+                break;
+            }
+            // The label list is busiest file first; only blocks wide enough for
+            // the words are named.
+            if let Some(at) = roof(*ix).filter(|_| block_of[ix].half > 9.0) {
+                let text = cut_to(window, &mut cache, &graph.nodes[*ix as usize].name, false, 240.0);
+                let wide = cached_width(window, &mut cache, &text, false);
+                if place(at, text, wide, LabelKind::File) {
+                    files_shown += 1;
+                }
             }
         }
-        self.labels = labels;
+        labels
     }
 
-    /// The colour of one file: its folder, what agents are doing to it, or how far it sits from the files asked about.
-    fn color(&self, p: &Palette, graph: &Graph, ix: u32, touched: Option<ToolKind>) -> Hsla {
+    /// The colour of one file: its folder, or how far it sits from the files asked about.
+    fn color(&self, p: &Palette, graph: &Graph, ix: u32) -> Hsla {
         let node = &graph.nodes[ix as usize];
-        let folder = group_color(p, &graph.clusters[node.cluster as usize].path);
+        let folder = cluster_color(p, &graph.clusters[node.cluster as usize]);
         if self.break_on {
             return match self.break_dist.get(&ix) {
                 _ if self.break_seeds.contains(&ix) => p.coral,
@@ -714,7 +1208,7 @@ impl CodeMap {
                 None => mix(folder, p.bg, 0.72),
             };
         }
-        touched.map_or(folder, |kind| p.tool(kind))
+        folder
     }
 
     /// Re-reads the open family's transcripts: touches, edits and where agents are.
@@ -750,7 +1244,7 @@ impl CodeMap {
                     return None;
                 }
                 let node = &graph.nodes[ix as usize];
-                let height = node.radius * SIDE * (floors(node.degree_in, self.most_used) + 1) as f32;
+                let height = node.radius * SIDE * (self.floors_at(ix) + 1) as f32;
                 // Two agents at one file stand side by side.
                 let beside = seen.entry(ix).or_insert(0u32);
                 let target = v3(node.at.x + *beside as f32 * node.radius, height, node.at.y);
@@ -760,6 +1254,9 @@ impl CodeMap {
             })
             .collect();
         self.touches = activity.touches;
+        if self.edited != activity.edited {
+            self.edited_gen += 1;
+        }
         self.edited = activity.edited;
         self.notes = activity.notes;
         if self.break_on {
@@ -768,6 +1265,7 @@ impl CodeMap {
     }
 
     fn select(&mut self, ix: Option<u32>, cx: &mut Context<Self>) {
+        self.sel_gen += 1;
         self.selected = ix;
         self.path.clear();
         self.sel_list = self.graph.as_ref().zip(ix).map(|(graph, ix)| graph.dependents(ix, 3)).unwrap_or_default();
@@ -776,12 +1274,14 @@ impl CodeMap {
     }
 
     fn set_path(&mut self, a: u32, b: u32, cx: &mut Context<Self>) {
+        self.sel_gen += 1;
         self.path = self.graph.as_ref().and_then(|graph| graph.path_between(a, b)).unwrap_or_default();
         cx.notify();
     }
 
     /// Marks every edited file and what depends on it, by distance.
     fn compute_break(&mut self) {
+        self.sel_gen += 1;
         let Some(graph) = self.graph.clone() else { return };
         self.break_seeds = self.edited.clone();
         self.break_seeds.extend(self.worktree.iter().filter_map(|path| file_at(&graph, path, "", &self.root)));
@@ -846,7 +1346,7 @@ impl CodeMap {
             (self.hover, self.fitted_to) = (None, None);
             return cx.notify();
         }
-        let hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
+        let hover = pick(&self.scene.blocks, at - self.pan_shift).map(|ix| Hover { at, ix });
         if hover != self.hover {
             self.hover = hover;
             cx.notify();
@@ -854,10 +1354,14 @@ impl CodeMap {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_none_or(|drag| drag.moved) || event.button != MouseButton::Left {
-            return;
+        match self.drag.take() {
+            // A finished drag still needs this frame, to rebuild the shifted
+            // or reduced picture in full now the camera has rested.
+            Some(drag) if drag.moved => return cx.notify(),
+            Some(_) if event.button == MouseButton::Left => {}
+            _ => return,
         }
-        let hit = pick(&self.blocks, self.local(event.position));
+        let hit = pick(&self.scene.blocks, self.local(event.position) - self.pan_shift);
         if event.click_count == 2 && hit.is_none() {
             self.fit_all();
             return cx.notify();
@@ -935,7 +1439,7 @@ impl CodeMap {
                     .id(SharedString::from(format!("map-hit-{hit}")))
                     .px_2()
                     .py_1()
-                    .rounded(px(6.))
+                    .rounded(p.corners.small)
                     .cursor_pointer()
                     .when(active, |row| row.bg(p.lifted))
                     .child(div().text_sm().child(name))
@@ -956,7 +1460,7 @@ impl CodeMap {
             .gap_1()
             .child(
                 div()
-                    .rounded(px(8.))
+                    .rounded(p.corners.normal)
                     .border_1()
                     .border_color(p.line_strong)
                     .bg(p.raised)
@@ -967,7 +1471,7 @@ impl CodeMap {
                     v_flex()
                         .p_1()
                         .gap_0p5()
-                        .rounded(px(8.))
+                        .rounded(p.corners.normal)
                         .border_1()
                         .border_color(p.line)
                         .bg(p.raised)
@@ -976,21 +1480,39 @@ impl CodeMap {
             })
     }
 
-    fn names(&self, p: Palette) -> impl Iterator<Item = impl IntoElement + use<>> {
-        self.labels.iter().map(move |label| {
-            let wide = width(&label.text) + DOT;
-            let place = div().absolute().left(px(label.at.x - wide * 0.5)).top(px(label.at.y - 9.0)).w(px(wide));
-            let row = h_flex().justify_center().gap_1().text_xs().whitespace_nowrap().text_color(p.muted);
-            let row = match label.kind {
-                LabelKind::Folder => row.font_semibold(),
-                LabelKind::File => row,
-                LabelKind::Agent(slot) => row
-                    .font_semibold()
-                    .text_color(p.text)
-                    .child(div().size(px(7.)).flex_none().rounded(px(2.)).bg(agent_color(p, slot))),
-            };
-            place.child(row.child(div().min_w_0().truncate().child(label.text.clone())))
-        })
+    fn names(&self, p: Palette, labels: &[Label]) -> Vec<AnyElement> {
+        labels
+            .iter()
+            .map(move |label| {
+                // The backing of a file name is exactly its text plus 5 px a
+                // side, centred on the text; a district name has no box.
+                let wide = match label.kind {
+                    LabelKind::Folder => label.wide,
+                    LabelKind::File | LabelKind::Backed => label.wide + 10.0,
+                    LabelKind::Agent(_) => label.wide + 11.0,
+                };
+                let at = label.at + self.pan_shift;
+                let place = div().absolute().left(px(at.x - wide * 0.5)).top(px(at.y - 9.0)).w(px(wide));
+                let row = h_flex().justify_center().gap_1().text_xs().whitespace_nowrap().text_color(p.muted);
+                let row = match label.kind {
+                    LabelKind::Folder => row.font_semibold().text_color(p.text),
+                    LabelKind::Backed => row
+                        .font_semibold()
+                        .text_color(p.text)
+                        .bg(p.bg.opacity(0.78))
+                        .px(px(5.0))
+                        .rounded(p.corners.small),
+                    LabelKind::File => {
+                        row.text_color(p.text).bg(p.bg.opacity(0.62)).px(px(5.0)).rounded(p.corners.small)
+                    }
+                    LabelKind::Agent(slot) => row
+                        .font_semibold()
+                        .text_color(p.text)
+                        .child(div().size(px(7.)).flex_none().rounded(px(2.)).bg(agent_color(p, slot))),
+                };
+                place.child(row.child(div().min_w_0().truncate().child(label.text.clone()))).into_any_element()
+            })
+            .collect()
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1040,7 +1562,7 @@ impl CodeMap {
             .gap_1()
             .px_2p5()
             .py_2()
-            .rounded(px(8.))
+            .rounded(p.corners.normal)
             .border_1()
             .border_color(p.line)
             .bg(p.raised)
@@ -1071,7 +1593,7 @@ impl CodeMap {
             .max_w(px(320.))
             .gap_2()
             .p_3()
-            .rounded(px(10.))
+            .rounded(p.corners.large)
             .border_1()
             .border_color(p.line_strong)
             .bg(p.raised)
@@ -1173,7 +1695,7 @@ impl CodeMap {
                         .gap_2()
                         .px_4()
                         .py_3()
-                        .rounded(px(10.))
+                        .rounded(p.corners.large)
                         .border_1()
                         .border_color(p.line)
                         .bg(p.raised)
@@ -1185,7 +1707,11 @@ impl CodeMap {
         match &self.load {
             Load::Loading | Load::Idle if self.graph.is_none() => Some(panel(
                 "Loading the code map",
-                div().text_sm().text_color(p.muted).child("Reading the files and their imports.").into_any_element(),
+                v_flex()
+                    .gap_3()
+                    .child(div().text_sm().text_color(p.muted).child("Reading the files and their imports."))
+                    .child(crate::views::progress::bar(p, "map-loading", cx))
+                    .into_any_element(),
             )),
             Load::Empty => {
                 let body = v_flex()
@@ -1223,7 +1749,14 @@ impl Render for CodeMap {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step(window, cx);
         let p = Palette::of(cx);
-        let (picture, known, this) = (self.picture.clone(), self.bounds.clone(), cx.entity());
+        let (paths, scene_shapes, overlay_shapes, known, this, shift) = (
+            self.scene.paths.clone(),
+            self.scene.shapes.clone(),
+            self.overlay.clone(),
+            self.bounds.clone(),
+            cx.entity(),
+            self.pan_shift,
+        );
         let scene = canvas(
             move |bounds, window, _| {
                 if known.replace(bounds) != bounds {
@@ -1231,8 +1764,24 @@ impl Render for CodeMap {
                 }
             },
             move |bounds, _, window, _| {
-                let mut shapes = Shapes::new(bounds, p);
-                city::paint(&picture, &mut shapes);
+                if shift.x == 0.0 && shift.y == 0.0 {
+                    let shapes = Shapes::from_paths(bounds, paths.clone());
+                    shapes.paint(window);
+                } else {
+                    // A pan: repaint the built shapes shifted, no scene rebuild.
+                    let mut shapes = Shapes::new(bounds).shifted(shift);
+                    city::paint(&scene_shapes, &mut shapes);
+                    shapes.paint(window);
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+        let overlay_canvas = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let mut shapes = Shapes::new(bounds).shifted(shift);
+                city::paint(&overlay_shapes.shapes, &mut shapes);
                 shapes.paint(window);
             },
         )
@@ -1251,7 +1800,7 @@ impl Render for CodeMap {
                     .max_w(px(320.))
                     .px_2()
                     .py_1()
-                    .rounded(px(6.))
+                    .rounded(p.corners.small)
                     .border_1()
                     .border_color(p.line_strong)
                     .bg(p.lifted)
@@ -1276,7 +1825,20 @@ impl Render for CodeMap {
             .tooltip("Mark changed files and everything that depends on them")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_break(cx)));
 
-        let top_left = h_flex().occlude().absolute().top_3().left_3().gap_1().child(search_button).child(break_button);
+        let top_left = h_flex()
+            .occlude()
+            .absolute()
+            .top_3()
+            .left_3()
+            .gap_1()
+            .bg(p.lifted)
+            .px_1()
+            .py_1()
+            .rounded(p.corners.normal)
+            .border_1()
+            .border_color(p.line)
+            .child(search_button)
+            .child(break_button);
 
         let path_chip = (!self.path.is_empty()).then(|| {
             let Some(graph) = self.graph.as_ref() else { return div() };
@@ -1287,7 +1849,7 @@ impl Render for CodeMap {
                     .max_w(px(640.))
                     .px_2p5()
                     .py_1()
-                    .rounded(px(8.))
+                    .rounded(p.corners.normal)
                     .border_1()
                     .border_color(p.line)
                     .bg(p.raised)
@@ -1314,8 +1876,20 @@ impl Render for CodeMap {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
-            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| this.drag = None))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.drag = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.drag = None;
+                    cx.notify();
+                }),
+            )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let by = f32::from(event.delta.pixel_delta(px(20.)).y);
                 this.camera.zoom_at(this.local(event.position), (by * 0.004).exp(), ZOOM);
@@ -1323,7 +1897,9 @@ impl Render for CodeMap {
                 cx.notify();
             }))
             .child(scene)
-            .children(self.names(p))
+            .child(overlay_canvas)
+            .children(self.names(p, &self.scene.labels))
+            .children(self.names(p, &self.overlay.labels))
             .when(self.search_open, |root| root.child(self.search_box(p, cx)))
             .when(!self.search_open, |root| root.child(top_left))
             .children(hover_card)
@@ -1561,11 +2137,194 @@ fn arc_step(from: u8, to: u8, chain: bool) -> Option<u8> {
 }
 
 /// The folder plates, far to near. They never overlap on the ground, but the rim of one hangs down behind the next.
+///
+/// One plate lies behind another when an axis separates them on the ground and
+/// it sits on the far side of that axis. Centre depth alone can put a large
+/// plate behind a small neighbour it actually stands in front of, so the order
+/// follows those separations, with centre depth only where plates overlap or
+/// no separation decides.
 fn plates<'a>(graph: &'a Graph, camera: &Camera) -> Vec<&'a Cluster> {
+    let clusters = &graph.clusters;
+    let rect = |cluster: &Cluster| {
+        (
+            v2(cluster.center.x - cluster.half.x, cluster.center.y - cluster.half.y),
+            v2(cluster.center.x + cluster.half.x, cluster.center.y + cluster.half.y),
+        )
+    };
     let away = |cluster: &Cluster| camera.depth(v3(cluster.center.x, 0.0, cluster.center.y));
-    let mut plates: Vec<_> = graph.clusters.iter().collect();
-    plates.sort_by(|a, b| away(b).total_cmp(&away(a)));
-    plates
+    let here = camera.depth(v3(0.0, 0.0, 0.0));
+    let far_x = camera.depth(v3(1.0, 0.0, 0.0)) - here;
+    let far_y = camera.depth(v3(0.0, 0.0, 1.0)) - here;
+    // `before[i][j]` when plate i must be painted before plate j.
+    let count = clusters.len();
+    let mut before = vec![vec![false; count]; count];
+    for (i, a) in clusters.iter().enumerate() {
+        let (a_low, a_high) = rect(a);
+        for (j, b) in clusters.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let (b_low, b_high) = rect(b);
+            let separated_x = a_high.x <= b_low.x || b_high.x <= a_low.x;
+            let separated_y = a_high.y <= b_low.y || b_high.y <= a_low.y;
+            let overlap_x = a_low.x < b_high.x && b_low.x < a_high.x;
+            let overlap_y = a_low.y < b_high.y && b_low.y < a_high.y;
+            before[i][j] = if separated_x && overlap_y {
+                (far_x > 0.0 && a_low.x >= b_high.x) || (far_x < 0.0 && a_high.x <= b_low.x)
+            } else if separated_y && overlap_x {
+                (far_y > 0.0 && a_low.y >= b_high.y) || (far_y < 0.0 && a_high.y <= b_low.y)
+            } else {
+                false
+            };
+        }
+    }
+    let mut remaining = vec![true; count];
+    let mut order: Vec<&Cluster> = Vec::with_capacity(count);
+    // How many plates are still to paint before each plate.
+    let mut left_before = vec![0usize; count];
+    for row in &before {
+        for (j, edge) in row.iter().enumerate() {
+            left_before[j] += usize::from(*edge);
+        }
+    }
+    for _ in 0..count {
+        let pick = (0..count)
+            .filter(|ix| remaining[*ix] && left_before[*ix] == 0)
+            .max_by(|a, b| away(&clusters[*a]).total_cmp(&away(&clusters[*b])))
+            .or_else(|| {
+                (0..count)
+                    .filter(|ix| remaining[*ix])
+                    .max_by(|a, b| away(&clusters[*a]).total_cmp(&away(&clusters[*b])))
+            });
+        let Some(pick) = pick else { break };
+        remaining[pick] = false;
+        order.push(&clusters[pick]);
+        for j in 0..count {
+            if before[pick][j] {
+                left_before[j] = left_before[j].saturating_sub(1);
+            }
+        }
+    }
+    order
+}
+
+/// Puts shapes painted in order into colour batches that paint the same picture.
+///
+/// A coarse screen grid remembers the last batch to touch each cell. A shape may
+/// only join a batch from the highest batch among the cells of its bounding box
+/// onward (that batch only when it already has this shape's colour), so nothing
+/// it covers can be painted after it. Shapes outside the view are dropped.
+fn batch_shapes(shapes: Vec<Shape>, view_low: V2, view_high: V2) -> Vec<Vec<Shape>> {
+    const CELL: f32 = 8.0;
+    let cols = (((view_high.x - view_low.x).max(1.0) / CELL).ceil() as i32).max(1);
+    let rows = (((view_high.y - view_low.y).max(1.0) / CELL).ceil() as i32).max(1);
+    let mut touched = vec![-1i32; (cols * rows) as usize];
+    let mut batches: Vec<Vec<Shape>> = Vec::new();
+    let mut colours: Vec<u64> = Vec::new();
+    let cell_x = |at: f32| (((at - view_low.x) / CELL).floor() as i32).clamp(0, cols - 1);
+    let cell_y = |at: f32| (((at - view_low.y) / CELL).floor() as i32).clamp(0, rows - 1);
+    for shape in shapes {
+        let (low, high, colour) = match shape {
+            Shape::Face(corners, colour) => {
+                let low = corners.iter().fold(v2(f32::MAX, f32::MAX), |low, at| v2(low.x.min(at.x), low.y.min(at.y)));
+                let high =
+                    corners.iter().fold(v2(f32::MIN, f32::MIN), |high, at| v2(high.x.max(at.x), high.y.max(at.y)));
+                (low, high, colour)
+            }
+            Shape::Line(from, to, width, colour) => {
+                let pad = width * 0.5;
+                (
+                    v2(from.x.min(to.x) - pad, from.y.min(to.y) - pad),
+                    v2(from.x.max(to.x) + pad, from.y.max(to.y) + pad),
+                    colour,
+                )
+            }
+        };
+        if high.x < view_low.x || high.y < view_low.y || low.x > view_high.x || low.y > view_high.y {
+            continue;
+        }
+        let (x0, x1) = (cell_x(low.x), cell_x(high.x));
+        let (y0, y1) = (cell_y(low.y), cell_y(high.y));
+        let key = colour_key(colour);
+        let mut lowest = -1i32;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                lowest = lowest.max(touched[(y * cols + x) as usize]);
+            }
+        }
+        let start = if lowest >= 0 && colours[lowest as usize] == key { lowest } else { lowest + 1 };
+        let batch = (start as usize..batches.len()).find(|batch| colours[*batch] == key).unwrap_or_else(|| {
+            colours.push(key);
+            batches.push(Vec::new());
+            batches.len() - 1
+        });
+        batches[batch].push(shape);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                touched[(y * cols + x) as usize] = batch as i32;
+            }
+        }
+    }
+    batches
+}
+
+/// Colour identity from the floats themselves, as in `paint::Shapes::run`.
+fn colour_key(colour: Hsla) -> u64 {
+    colour.h.to_bits() as u64
+        ^ (colour.s.to_bits() as u64).rotate_left(8)
+        ^ (colour.l.to_bits() as u64).rotate_left(16)
+        ^ (colour.a.to_bits() as u64).rotate_left(24)
+}
+
+/// Where a district's name sits: inside its own plate, on the free strip at
+/// its near edge. None when the plate has no room for the words yet.
+fn district_anchor(camera: &Camera, city: &City, cluster: &Cluster, text_w: f32) -> Option<V2> {
+    let low = v2(cluster.center.x - cluster.half.x, cluster.center.y - cluster.half.y);
+    let high = v2(cluster.center.x + cluster.half.x, cluster.center.y + cluster.half.y);
+    let corners = [
+        city.at(v2(low.x, low.y), 0.0),
+        city.at(v2(high.x, low.y), 0.0),
+        city.at(v2(high.x, high.y), 0.0),
+        city.at(v2(low.x, high.y), 0.0),
+    ];
+    let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+    for corner in corners {
+        min_x = min_x.min(corner.x);
+        max_x = max_x.max(corner.x);
+    }
+    if max_x - min_x < text_w + 8.0 {
+        return None;
+    }
+    let mut by_y = corners;
+    by_y.sort_by(|a, b| b.y.total_cmp(&a.y));
+    let near_mid = (by_y[0] + by_y[1]) * 0.5;
+    let far_mid = (by_y[2] + by_y[3]) * 0.5;
+    // The name sits in the free strip at the near edge: just inside it, by
+    // about the height of the text. A plate too shallow on screen has no strip.
+    let inward = far_mid - near_mid;
+    let depth = inward.length();
+    if depth < 24.0 {
+        return None;
+    }
+    let anchor = near_mid + inward * (9.0 / depth);
+    let ground = camera.ground(anchor);
+    if ground.x < low.x + 0.05 || ground.x > high.x - 0.05 || ground.z < low.y + 0.05 || ground.z > high.y - 0.05 {
+        return None;
+    }
+    Some(anchor)
+}
+
+/// Whether a name centred at `at`, `wide` pixels across, would sit on a block.
+/// A block is its foot to roof span thickened by its half diagonal.
+fn over_blocks(at: V2, wide: f32, blocks: &[&Block]) -> bool {
+    blocks.iter().any(|block| {
+        let reach = block.half * 1.42;
+        [block.foot, (block.foot + block.roof) * 0.5, block.roof].iter().any(|point| {
+            let dx = ((point.x - at.x).abs() - wide * 0.5).max(0.0);
+            let dy = ((point.y - at.y).abs() - 6.5).max(0.0);
+            v2(dx, dy).length() < reach
+        })
+    })
 }
 
 /// The file under a point: the nearest block it is on, else the closest one within a few pixels.
@@ -1589,10 +2348,28 @@ fn path_text(graph: &Graph, path: &[u32]) -> String {
 }
 
 /// The quiet colour of a folder, the same after every reload. Full colours are for what agents do.
+/// The flat city's width-to-height ratio, worked out so the city seen at the
+/// resting angle fills a wide window: projected width is cos(yaw)*w +
+/// sin(yaw)*h, projected height is sin(pitch) times the other pairing.
+fn city_aspect() -> f32 {
+    let (sy, cy) = YAW.sin_cos();
+    let sp = PITCH.sin();
+    let target = 1.08f32;
+    ((target * sp * cy - sy) / (cy - target * sp * sy)).clamp(0.45, 1.8)
+}
+
+/// A district's flat colour, taken straight from the palette. No grey mix:
+/// the city has to read at a glance, in either theme. Flat districts use the
+/// hue they were handed in packing order, so neighbours never match.
+fn cluster_color(p: &Palette, cluster: &Cluster) -> Hsla {
+    let hues = [p.leaf, p.sky, p.violet, p.amber, p.bark, p.moss, p.accent, p.coral];
+    if cluster.flat { hues[(cluster.hue % 8) as usize] } else { group_color(p, &cluster.path) }
+}
+
 fn group_color(p: &Palette, folder: &str) -> Hsla {
     let hues = [p.leaf, p.sky, p.violet, p.amber, p.bark, p.moss, p.accent, p.coral];
     let pick = Rng::from_text(folder).unit() * hues.len() as f32;
-    mix(hues[pick as usize % hues.len()], p.line_strong, 0.62)
+    hues[pick as usize % hues.len()]
 }
 
 fn agent_color(p: Palette, slot: usize) -> Hsla {
@@ -1608,10 +2385,21 @@ fn agent_color(p: Palette, slot: usize) -> Hsla {
     }
 }
 
-/// One floor for a file nobody uses, up to seven for the most used one.
-/// The curve drops faster than a square root, so middling files do not all stand the same height.
-fn floors(used_by: u32, most: u32) -> usize {
-    1 + (6.0 * (used_by as f32 / most.max(1) as f32).powf(0.75)).round() as usize
+/// Floors by rank in the whole city: the busiest 1% get 7, the next 4% get 5,
+/// the next 10% get 3, the next 25% get 2 and the rest 1, so skylines read at rest.
+fn rank_floors(graph: &Graph) -> Vec<u32> {
+    let n = graph.nodes.len();
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.sort_unstable_by(|a, b| {
+        graph.nodes[*b as usize].degree_in.cmp(&graph.nodes[*a as usize].degree_in).then_with(|| a.cmp(b))
+    });
+    let bands = [(0.01f32, 7u32), (0.05, 5), (0.15, 3), (0.40, 2)];
+    let mut floors = vec![1u32; n];
+    for (rank, ix) in order.iter().enumerate() {
+        let share = (rank + 1) as f32 / n.max(1) as f32;
+        floors[*ix as usize] = bands.iter().find(|(up_to, _)| share <= *up_to).map_or(1, |(_, f)| *f);
+    }
+    floors
 }
 
 /// How far a file is from a change.
@@ -1624,8 +2412,46 @@ fn step_color(p: &Palette, steps: u8) -> Hsla {
 }
 
 /// About how wide a name is on screen, in pixels. A longer one is cut short.
+/// Only a fallback now: drawn names are measured with the text system.
+#[cfg(test)]
 fn width(text: &str) -> f32 {
-    (text.chars().count() as f32 * 6.6).min(200.0)
+    (text.chars().count() as f32 * 7.6).min(240.0)
+}
+
+/// How wide a name is drawn, measured with the text system at the size names
+/// use, instead of guessed from the character count.
+fn text_width(window: &Window, text: &str, semibold: bool) -> f32 {
+    let mut font = window.text_style().font();
+    if semibold {
+        font.weight = gpui_kit::FontWeight::SEMIBOLD;
+    }
+    let run = gpui_kit::TextRun {
+        len: text.len(),
+        font,
+        color: gpui_kit::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = window.rem_size() * 0.75;
+    f32::from(window.text_system().shape_line(text.into(), size, &[run], None).width)
+}
+
+fn cached_width(window: &Window, cache: &mut HashMap<(String, bool), f32>, text: &str, semibold: bool) -> f32 {
+    *cache.entry((text.to_owned(), semibold)).or_insert_with(|| text_width(window, text, semibold))
+}
+
+/// Cuts a name at a character boundary until the text system draws it within
+/// `max` pixels, with an ellipsis. Names are short, so the loop is brief.
+fn cut_to(window: &Window, cache: &mut HashMap<(String, bool), f32>, text: &str, semibold: bool, max: f32) -> String {
+    if cached_width(window, cache, text, semibold) <= max {
+        return text.to_owned();
+    }
+    let mut cut = text.to_owned();
+    while cut.chars().count() > 1 && cached_width(window, cache, &format!("{cut}…"), semibold) > max {
+        cut.pop();
+    }
+    format!("{cut}…")
 }
 
 #[cfg(test)]
@@ -1654,6 +2480,28 @@ mod tests {
     }
 
     #[test]
+    fn hover_changes_the_overlay_key_but_never_the_scene_key() {
+        // The scene key has no hover or moment in it, so moving the pointer
+        // (or the clock) can only ever rebuild the cheap overlay.
+        let cam = [1u32, 2, 3, 4, 5, 6, 7, 8];
+        let view = view_key(cam, 99);
+        let base = scene_key_of(3, view, Some(4), 2, None, 1, true);
+        let again = scene_key_of(3, view, Some(4), 2, None, 1, true);
+        assert_eq!(base, again);
+        assert_ne!(base, scene_key_of(3, view_key([9, 2, 3, 4, 5, 6, 7, 8], 99), Some(4), 2, None, 1, true));
+        assert_ne!(base, scene_key_of(4, view, Some(4), 2, None, 1, true));
+        assert_ne!(base, scene_key_of(3, view, Some(5), 2, None, 1, true));
+        assert_ne!(scene_view(cam, 99, false), scene_view(cam, 99, true));
+
+        let idle = overlay_key_of(3, cam, 99, None, 7, 0);
+        let hovering = overlay_key_of(3, cam, 99, Some((4, 10, 20)), 7, 0);
+        let fading = overlay_key_of(3, cam, 99, None, 7, 42);
+        assert_ne!(idle, hovering);
+        assert_ne!(idle, fading);
+        assert_eq!(idle, overlay_key_of(3, cam, 99, None, 7, 0));
+    }
+
+    #[test]
     fn a_click_picks_the_block_that_shows_there() {
         let spots = [(0u32, v2(0.0, 0.0), 1.0, 1), (1, v2(2.4, 0.3), 1.0, 5), (2, v2(1.0, 2.6), 0.5, 2)];
         for (yaw, pitch) in (0..12).flat_map(|turn| [0.35, 0.78, 1.45].map(|pitch| (turn as f32 * 0.55, pitch))) {
@@ -1675,7 +2523,7 @@ mod tests {
                     Some((ix, *corners))
                 }));
                 let (foot, roof) = (city.at(middle, 0.0), city.at(middle, height));
-                let faces = city.faces(middle, half, height);
+                let faces = city.faces_at(middle, half, 0.0, height);
                 blocks.push(Block { ix, foot, roof, half: half * 40.0, faces });
             }
             for at in (0..80 * 60).map(|ix| v2((ix % 80) as f32 * 10.0 + 0.3, (ix / 80) as f32 * 10.0 + 0.3)) {
@@ -1688,36 +2536,120 @@ mod tests {
     }
 
     #[test]
+    fn batching_keeps_the_top_colour_at_every_point() {
+        // A fixed seed, so the boxes, colours and cameras are the same every run.
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let unit = |next: &mut dyn FnMut() -> u32| next() as f32 / u32::MAX as f32;
+        let colours: Vec<Hsla> =
+            (0..8).map(|ix| Hsla { h: ix as f32 * 0.13, s: 0.72, l: 0.38 + ix as f32 * 0.05, a: 1.0 }).collect();
+        let top = |shapes: &[Shape], at: V2| {
+            shapes.iter().rev().find_map(|shape| match shape {
+                Shape::Face(corners, colour) => city::inside(corners, at).then_some(*colour),
+                Shape::Line(from, to, width, colour) => {
+                    let side = (*to - *from).perp().normalized() * (*width * 0.5);
+                    city::inside(&[*from + side, *to + side, *to - side, *from - side], at).then_some(*colour)
+                }
+            })
+        };
+        for (yaw, pitch) in [(0.27f32, 0.78f32), (1.2, 0.35), (2.9, 1.1), (4.4, 0.6), (5.8, 1.4), (0.9, 0.9)] {
+            let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 40.0);
+            camera.viewport = v2(800.0, 600.0);
+            camera.yaw.snap(yaw);
+            camera.pitch.snap(pitch);
+            let mut city = City::new(&camera);
+            for i in 0..220 {
+                let middle = v2((unit(&mut next) - 0.5) * 36.0, (unit(&mut next) - 0.5) * 36.0);
+                let half = 0.4 + unit(&mut next) * 2.2;
+                let colour = colours[(next() % colours.len() as u32) as usize];
+                let floors = 1 + (next() % 3) as usize;
+                city.tower(middle, half, 0.0, &vec![colour; floors]);
+                if i % 3 == 0 {
+                    city.outline(middle, half + 0.15, 1.5, colours[(next() % colours.len() as u32) as usize]);
+                }
+            }
+            let before = city.shapes.clone();
+            let batches = batch_shapes(before.clone(), v2(0.0, 0.0), camera.viewport);
+            assert!(batches.len() < before.len(), "batching should merge shapes at yaw {yaw}");
+            let after: Vec<Shape> = batches.into_iter().flatten().collect();
+            for y in (3..600).step_by(13) {
+                for x in (3..800).step_by(13) {
+                    let at = v2(x as f32 + 0.31, y as f32 + 0.17);
+                    let key = |colour: Option<Hsla>| {
+                        colour.map(|c| (c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()))
+                    };
+                    assert_eq!(key(top(&after, at)), key(top(&before, at)), "at {at:?}, yaw {yaw}, pitch {pitch}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn no_plate_covers_a_nearer_one() {
         let seed = banyan_client::demo::seed(0.0);
-        let inputs = inputs_from("", seed.files, seed.nodes, seed.edges);
-        let graph = Graph::layout(inputs.files, inputs.edges, 2);
+        // Repeat the demo files, in their own folders, until there are over 800:
+        // only then does the layout use the flat rectangles this check is about.
+        let reps = (801 + seed.files.len() - 1) / seed.files.len().max(1);
+        let files = (0..reps)
+            .flat_map(|rep| {
+                seed.files.iter().map(move |file| banyan_client::model::GraphFile {
+                    id: format!("{}#{rep}", file.id),
+                    path: format!("{}#{rep}", file.path),
+                    language: file.language.clone(),
+                    size: file.size,
+                })
+            })
+            .collect();
+        let inputs = inputs_from("", files, Vec::new(), Vec::new());
+        let graph = Graph::layout_framed(inputs.files, inputs.edges, 2, city_aspect());
+        assert!(graph.clusters.iter().all(|cluster| cluster.flat), "this check needs rectangle plates");
         for turn in 0..12 {
             let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 60.0);
             camera.yaw.snap(turn as f32 * 0.55);
             camera.pitch.snap(0.35);
             let mut city = City::new(&camera);
-            let mut painted = Vec::new();
+            let mut painted: Vec<&str> = Vec::new();
             for cluster in plates(&graph, &camera) {
                 let from = city.shapes.len();
-                city.plate(
-                    v2(cluster.center.x, cluster.center.y),
-                    cluster.radius,
-                    cluster.radius * 0.08,
-                    gpui_kit::white(),
-                );
-                painted.resize(painted.len() + city.shapes.len() - from, &cluster.path);
+                if cluster.flat {
+                    let low = v2(cluster.center.x - cluster.half.x, cluster.center.y - cluster.half.y);
+                    let high = v2(cluster.center.x + cluster.half.x, cluster.center.y + cluster.half.y);
+                    city.rect_plate(low, high, PLATE_THICK, gpui_kit::white());
+                } else {
+                    city.plate(
+                        v2(cluster.center.x, cluster.center.y),
+                        cluster.radius,
+                        (cluster.radius * 0.08).min(9.0 / 60.0),
+                        gpui_kit::white(),
+                    );
+                }
+                painted.resize(painted.len() + city.shapes.len() - from, cluster.path.as_str());
             }
+            // Sample along every plate at 0.95 of its half sizes. The plate on
+            // top at each point must be the plate the point was sampled on, so a
+            // farther plate never paints over a nearer one's own plate.
             for cluster in &graph.clusters {
-                for step in 0..64 {
-                    let (sin, cos) = (step as f32 * 0.0982).sin_cos();
-                    let edge = v2(cos, sin) * (cluster.radius * 0.95);
-                    let at = city.at(v2(cluster.center.x, cluster.center.y) + edge, 0.0);
-                    let top = city.shapes.iter().zip(&painted).rev().find(|(shape, _)| match shape {
-                        Shape::Face(corners, _) => city::inside(corners, at),
-                        Shape::Line(..) => false,
+                let centre = v2(cluster.center.x, cluster.center.y);
+                let mut samples = Vec::new();
+                for i in 0..16 {
+                    let f = -0.95 + 1.9 * i as f32 / 15.0;
+                    samples.push(v2(centre.x + f * cluster.half.x, centre.y - 0.95 * cluster.half.y));
+                    samples.push(v2(centre.x + f * cluster.half.x, centre.y + 0.95 * cluster.half.y));
+                    samples.push(v2(centre.x - 0.95 * cluster.half.x, centre.y + f * cluster.half.y));
+                    samples.push(v2(centre.x + 0.95 * cluster.half.x, centre.y + f * cluster.half.y));
+                }
+                for ground in samples {
+                    let at = city.at(ground, 0.0);
+                    let top = city.shapes.iter().zip(&painted).rev().find_map(|(shape, path)| match shape {
+                        Shape::Face(corners, _) => city::inside(corners, at).then_some(*path),
+                        Shape::Line(..) => None,
                     });
-                    assert_eq!(top.map(|(_, path)| *path), Some(&cluster.path), "turned {turn}");
+                    assert_eq!(top, Some(cluster.path.as_str()), "turned {turn} at {ground:?}");
                 }
             }
         }
@@ -1862,11 +2794,63 @@ mod tests {
 
     #[test]
     fn floors_spread_between_unused_and_most_used() {
-        assert_eq!(floors(0, 10), 1);
-        assert_eq!(floors(10, 10), 7);
-        assert!(floors(1, 10) < floors(5, 10));
-        assert!(floors(5, 10) < floors(10, 10));
-        assert_eq!(floors(3, 0), floors(3, 1));
+        // Floors follow rank in the whole city, not the raw count.
+        let file =
+            |path: &str| FileInput { path: path.to_owned(), language: "TypeScript".into(), symbols: 3, size: 10.0 };
+        let mut files = vec![file("f0.ts"), file("f1.ts")];
+        let mut edges = Vec::new();
+        for i in 2..100u32 {
+            files.push(file(&format!("f{i}.ts")));
+        }
+        for i in 2..61u32 {
+            edges.push(EdgeInput { from: i, to: 0, weight: 1.0 });
+        }
+        for i in 61..81u32 {
+            edges.push(EdgeInput { from: i, to: 1, weight: 1.0 });
+        }
+        let graph = Graph::layout(files, edges, 2);
+        let floors = rank_floors(&graph);
+        assert_eq!(floors[0], 7);
+        assert_eq!(floors[1], 5);
+        assert_eq!(floors.iter().filter(|f| **f == 7).count(), 1);
+        assert!(floors.iter().filter(|f| **f == 5).count() <= 4);
+        assert_eq!(*floors.iter().max().unwrap(), 7);
+        assert_eq!(*floors.iter().min().unwrap(), 1);
+    }
+
+    #[test]
+    fn district_name_anchors_land_inside_their_own_plate() {
+        let file = |path: String| FileInput { path, language: "TypeScript".into(), symbols: 3, size: 10.0 };
+        let mut files = Vec::new();
+        for top in 0..6 {
+            for mid in 0..4 {
+                for i in 0..40 {
+                    files.push(file(format!("top{top}/mid{mid}/f{i}.ts")));
+                }
+            }
+        }
+        let graph = Graph::layout_framed(files, Vec::new(), 2, city_aspect());
+        let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 30.0);
+        camera.viewport = v2(1200.0, 900.0);
+        camera.pitch.snap(PITCH);
+        camera.yaw.snap(YAW);
+        let city = City::new(&camera);
+        let mut shown = 0;
+        for cluster in &graph.clusters {
+            if let Some(at) = district_anchor(&camera, &city, cluster, width(&cluster.label)) {
+                shown += 1;
+                let ground = camera.ground(at);
+                assert!(
+                    ground.x >= cluster.center.x - cluster.half.x
+                        && ground.x <= cluster.center.x + cluster.half.x
+                        && ground.z >= cluster.center.y - cluster.half.y
+                        && ground.z <= cluster.center.y + cluster.half.y,
+                    "anchor for {} lands outside its plate",
+                    cluster.path
+                );
+            }
+        }
+        assert!(shown > 0, "some districts should have room for their name");
     }
 
     #[test]

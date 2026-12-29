@@ -15,10 +15,11 @@ use gpui_kit::{
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
+use crate::own;
 use crate::settings::Settings;
 use crate::shell::{
-    GoLive, NewSession, OpenPalette, OpenSettings, ShowFleet, ShowGrove, ShowMap, ShowReview, ShowTerminal, StopAgent,
-    ToggleChat, ToggleSessions, ToggleTimeline,
+    GoLive, NewSession, OpenPalette, OpenSettings, ShowFleet, ShowGrove, ShowInsight, ShowMap, ShowReview,
+    ShowTerminal, StopAgent, ToggleChat, ToggleSessions, ToggleTimeline,
 };
 use crate::state::AppState;
 use crate::theme::{self, Palette, SCHEMES};
@@ -42,6 +43,7 @@ pub const ACTIONS: &[Entry] = &[
     Entry { label: "Go to agents", action: || Box::new(ShowFleet) },
     Entry { label: "Go to review", action: || Box::new(ShowReview) },
     Entry { label: "Go to the terminal", action: || Box::new(ShowTerminal) },
+    Entry { label: "Go to insight", action: || Box::new(ShowInsight) },
     Entry { label: "Stop the agent", action: || Box::new(StopAgent) },
     Entry { label: "Back to live", action: || Box::new(GoLive) },
 ];
@@ -73,7 +75,7 @@ impl Kind {
     /// How many to show before anything is typed.
     fn preview(self) -> usize {
         match self {
-            Self::Action => ACTIONS.len(),
+            Self::Action => ACTIONS.len() + 12,
             Self::Scheme => SCHEMES.len(),
             _ => 5,
         }
@@ -89,6 +91,7 @@ enum Command {
     Model(ModelRef),
     Agent(String),
     Scheme(String),
+    Own(own::Run),
 }
 
 #[derive(Clone)]
@@ -107,6 +110,7 @@ impl Choice {
             Command::Session(id) => id.to_string(),
             Command::Model(model) => format!("{}/{}", model.provider, model.id),
             Command::Project(name) | Command::File(name) | Command::Agent(name) | Command::Scheme(name) => name.clone(),
+            Command::Own(_) => self.label.to_string(),
         };
         format!("{}:{name}", self.kind.title())
     }
@@ -305,6 +309,7 @@ fn perform(state: &Entity<AppState>, command: Command, window: &mut Window, cx: 
             state.call("switch the agent", cx, |api| api.switch_agent(&id, &agent));
         }),
         Command::Scheme(_) => {}
+        Command::Own(run) => run(state, window, cx),
     }
 }
 
@@ -324,6 +329,9 @@ fn gather(state: &Entity<AppState>, cx: &App) -> Vec<Choice> {
         .skip(1)
         .map(|(ix, entry)| choice(Kind::Action, entry.label, "", Command::Action(ix)))
         .collect();
+    all.extend(
+        own::commands(settings).map(|command| choice(Kind::Action, command.label, "", Command::Own(command.run))),
+    );
     all.extend(state.store.roots().into_iter().map(|session| {
         let title = session.info.title.as_deref().unwrap_or("Untitled session");
         let folder = session.info.location.directory.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -468,7 +476,7 @@ impl CommandPalette {
             .w_full()
             .px_2()
             .gap_3()
-            .rounded(px(7.))
+            .rounded(p.corners.large)
             .cursor_pointer()
             .when(ix == self.selected, |row| row.bg(p.lifted))
             .hover(|row| row.bg(p.lifted))

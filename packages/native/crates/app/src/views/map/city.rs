@@ -8,6 +8,7 @@ use gpui_kit::Hsla;
 
 use crate::paint::{Shapes, lit};
 
+#[derive(Clone, Copy)]
 pub enum Shape {
     Face([V2; 4], Hsla),
     Line(V2, V2, f32, Hsla),
@@ -26,8 +27,6 @@ pub struct City {
 }
 
 const TOP: f32 = 1.14;
-/// Cells from the middle of a plate to its edge.
-const CELLS: f32 = 8.5;
 
 impl City {
     pub fn new(camera: &Camera) -> Self {
@@ -78,50 +77,66 @@ impl City {
         self.shapes.push(Shape::Face(corners, color));
     }
 
-    /// Everything of a tower on the ground that shows.
-    pub fn faces(&self, middle: V2, half: f32, height: f32) -> [[V2; 4]; 3] {
+    /// The faces of a tower standing on `bottom`, `height` tall.
+    pub fn faces_at(&self, middle: V2, half: f32, bottom: f32, height: f32) -> [[V2; 4]; 3] {
         let half = v2(half, half);
-        let [along_x, along_z] = self.walls(middle, half, (0.0, height));
-        [along_x, along_z, self.lid(middle, half, height)]
+        let [along_x, along_z] = self.walls(middle, half, (bottom, bottom + height));
+        [along_x, along_z, self.lid(middle, half, bottom + height)]
     }
 
-    /// Cubes on top of each other, lowest first.
+    /// One block for the whole stack: floors share a colour, so floor seams
+    /// would only cost faces. The last colour is the roof, for a changed file.
     pub fn tower(&mut self, middle: V2, half: f32, bottom: f32, floors: &[Hsla]) {
-        let half = v2(half, half);
-        for (floor, color) in floors.iter().enumerate() {
-            let low = bottom + floor as f32 * half.x * 2.0;
-            // Every second floor is a touch darker, so the cubes can be told apart.
-            let color = if floor % 2 == 0 { *color } else { lit(*color, 0.93) };
-            self.sides(middle, half, (low, low + half.x * 2.0), color);
-        }
-        if let Some(color) = floors.last() {
-            self.top(middle, half, bottom + floors.len() as f32 * half.x * 2.0, lit(*color, TOP));
+        if let (Some(side), Some(top)) = (floors.first(), floors.last()) {
+            self.tower_h(middle, half, bottom, bottom + floors.len() as f32 * half * 2.0, *side, *top);
         }
     }
 
-    /// A round plate made of cells, its top level with the ground.
+    /// A block of a given height, for busy files drawn taller at rest.
+    pub fn tower_h(&mut self, middle: V2, half: f32, bottom: f32, top_at: f32, side: Hsla, top: Hsla) {
+        let half = v2(half, half);
+        self.sides(middle, half, (bottom, top_at), side);
+        self.top(middle, half, top_at, lit(top, TOP));
+    }
+
+    /// A flat tile: the roof of a block too short to show its sides.
+    pub fn tile(&mut self, middle: V2, half: f32, height: f32, color: Hsla) {
+        self.top(middle, v2(half, half), height, lit(color, TOP));
+    }
+
+    /// A rectangular plate under a district, its top a little above the ground.
+    pub fn rect_plate(&mut self, low: V2, high: V2, thick: f32, color: Hsla) {
+        let (middle, half) = ((low + high) * 0.5, (high - low) * 0.5);
+        self.sides(middle, half, (-thick, 0.0), color);
+        self.top(middle, half, 0.0, color);
+    }
+
+    /// A flat rectangle lying on a plate, for a folder inside a district.
+    pub fn flat_rect(&mut self, low: V2, high: V2, height: f32, color: Hsla) {
+        let (middle, half) = ((low + high) * 0.5, (high - low) * 0.5);
+        self.top(middle, half, height, color);
+    }
+
+    /// A square plate, its top level with the ground.
     pub fn plate(&mut self, middle: V2, radius: f32, thick: f32, color: Hsla) {
-        let cell = radius / CELLS;
-        let last = CELLS as i32;
-        let rows: Vec<_> = (-last..=last)
-            .map(|row| {
-                let half = (CELLS * CELLS - (row * row) as f32).sqrt().floor() + 0.5;
-                (middle + v2(0.0, row as f32 * cell * self.near.y), v2(half * cell, cell * 0.5))
-            })
-            .collect();
-        rows.iter().for_each(|(middle, half)| self.sides(*middle, *half, (-thick, 0.0), color));
-        rows.iter().for_each(|(middle, half)| self.top(*middle, *half, 0.0, color));
+        self.rect_plate(
+            v2(middle.x - radius, middle.y - radius),
+            v2(middle.x + radius, middle.y + radius),
+            thick,
+            color,
+        );
     }
 
     /// The outline of a square lying on the ground.
     pub fn outline(&mut self, middle: V2, half: f32, width: f32, color: Hsla) {
-        let corners = [v2(-half, -half), v2(half, -half), v2(half, half), v2(-half, half)];
-        let corners = corners.map(|corner| self.at(middle + corner, 0.0));
-        (0..4).for_each(|ix| self.shapes.push(Shape::Line(corners[ix], corners[(ix + 1) % 4], width, color)));
+        self.outline_at(middle, half, width, color, 0.0);
     }
 
-    pub fn line(&mut self, from: V2, to: V2, width: f32, color: Hsla) {
-        self.shapes.push(Shape::Line(self.at(from, 0.0), self.at(to, 0.0), width, color));
+    /// The outline of a square at a height, for blocks standing on a plate.
+    pub fn outline_at(&mut self, middle: V2, half: f32, width: f32, color: Hsla, height: f32) {
+        let corners = [v2(-half, -half), v2(half, -half), v2(half, half), v2(-half, half)];
+        let corners = corners.map(|corner| self.at(middle + corner, height));
+        (0..4).for_each(|ix| self.shapes.push(Shape::Line(corners[ix], corners[(ix + 1) % 4], width, color)));
     }
 
     /// A line through the air between two points above the ground.

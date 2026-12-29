@@ -1,8 +1,11 @@
 //! The chat beside the stage: transcript, asks and composer for the shown session.
 
+pub mod above;
 mod asks;
 mod composer;
 mod parts;
+#[allow(dead_code)]
+mod reveal;
 mod transcript;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -227,7 +230,7 @@ impl Chat {
                 .py_1()
                 .gap_2()
                 .flex_none()
-                .rounded(px(8.))
+                .rounded(p.corners.large)
                 .border_1()
                 .border_color(p.line_strong)
                 .bg(p.raised)
@@ -281,14 +284,16 @@ impl Chat {
                 (false, Some(_)) => "Nothing had happened yet",
                 (false, None) => "No messages yet",
             };
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(p.faint)
-                .child(text)
-                .into_any_element();
+            let placeholder = div().flex_1().flex().items_center().justify_center().text_color(p.faint).child(text);
+            if loading {
+                return v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(crate::views::progress::bar(p, "transcript-loading", cx))
+                    .child(placeholder)
+                    .into_any_element();
+            }
+            return placeholder.into_any_element();
         }
         let chat = cx.entity().downgrade();
         div()
@@ -296,7 +301,8 @@ impl Chat {
             .min_h_0()
             .child(
                 MessageScroller::new("transcript", self.scroller.clone(), move |ix, window, cx| {
-                    chat.update(cx, |chat, cx| chat.row(ix, window, cx)).unwrap_or_else(|_| div().into_any_element())
+                    chat.update(cx, |chat, cx| chat.marked_row(ix, window, cx))
+                        .unwrap_or_else(|_| div().into_any_element())
                 })
                 .with_row_style(StyleRefinement::default().pb(px(10.)).px_4())
                 .with_jump_button_renderer(|button| button.label("Jump to latest")),
@@ -335,8 +341,10 @@ impl Render for Chat {
             .size_full()
             .min_h_0()
             .children(header)
+            .children(above::shown(cx))
             .child(transcript)
             .children(bars)
+            .children(crate::views::find::left_off::bar(parts::clock, cx))
             .child(self.asks.clone())
             .child(self.composer.clone())
             .into_any_element()

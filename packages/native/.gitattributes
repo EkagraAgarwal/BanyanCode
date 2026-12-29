@@ -1,0 +1,2 @@
+crates/client/src/insight/mod.rs merge=union
+crates/app/src/views/insight/mod.rs merge=union

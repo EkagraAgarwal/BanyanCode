@@ -6,7 +6,9 @@
 
 pub mod anim;
 pub mod camera;
+mod cells;
 pub mod graph;
+pub mod jump;
 pub mod math;
 pub mod timeline;
 pub mod tree;

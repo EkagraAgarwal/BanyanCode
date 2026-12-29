@@ -1,5 +1,5 @@
 use banyan_scene::math::Rng;
-use banyan_scene::timeline::{LaneInput, MarkInput, MarkKind, Millis, Moment, Playhead, Timeline};
+use banyan_scene::timeline::{Bar, LaneInput, MarkInput, MarkKind, Millis, Moment, Playhead, Timeline};
 use std::time::Instant;
 
 const ALL: [MarkKind; 14] = [
@@ -591,5 +591,171 @@ fn perf_build_and_visible() {
     {
         assert!(build_ms < 150.0, "build took {build_ms:.2} ms");
         assert!(visible_ms < 1.0, "visible took {visible_ms:.3} ms");
+    }
+}
+
+/// Marks close together, pauses, marks without length and a few that still run.
+fn busy_session(rng: &mut Rng, count: usize) -> Timeline {
+    let mut now = 1.0e12;
+    let lanes = (0..6).map(|ix| lane_in(&format!("l{ix}"), (ix > 2).then_some(1), now, None)).collect();
+    let marks = (0..count)
+        .map(|ix| {
+            let pause = if rng.unit() < 0.04 { 90_000.0 } else { 700.0 };
+            now += frange(rng, 0.0, pause).floor();
+            let end = match rng.next_u64() % 8 {
+                0 => Some(now),
+                1 if ix + 20 > count => None,
+                _ => Some(now + frange(rng, 0.0, 5_000.0)),
+            };
+            let kind = [MarkKind::Edit, MarkKind::Read, MarkKind::Writing][(rng.next_u64() % 3) as usize];
+            let mut mark = inp((rng.next_u64() % 6) as u32, kind, now, end, &format!("k{ix}"));
+            mark.failed = rng.unit() < 0.1;
+            mark
+        })
+        .collect();
+    Timeline::build(lanes, marks, now + 1_000.0)
+}
+
+fn plain_visible(tl: &Timeline, lo: f32, hi: f32, width: f32) -> Vec<Bar> {
+    let (from, to) = (tl.scale.to_time(lo), tl.scale.to_time(hi));
+    let mut bars: Vec<Bar> = Vec::new();
+    for (lane, row) in tl.lanes.iter().zip(0u32..).flat_map(|(lane, ix)| (0..lane.rows).map(move |row| (ix, row))) {
+        let first = bars.len();
+        for (mark, ix) in tl.marks.iter().zip(0u32..) {
+            let shows = mark.start < to && (mark.start >= from || mark.end.is_none_or(|end| end > from));
+            if !shows || (mark.lane, mark.row) != (lane, row) {
+                continue;
+            }
+            let (x0, x1) = (tl.scale.to_x(mark.start), tl.scale.to_x(eff(mark, tl.end)));
+            match bars[first..].last_mut().filter(|bar| bar.kind == mark.kind && x0 - bar.x1 < 2.0 / width) {
+                Some(bar) => {
+                    bar.x1 = bar.x1.max(x1);
+                    bar.count += 1;
+                    bar.failed |= mark.failed;
+                }
+                None => {
+                    bars.push(Bar { lane, row, kind: mark.kind, x0, x1, count: 1, failed: mark.failed, mark: ix });
+                }
+            }
+        }
+    }
+    bars.iter().map(|bar| Bar { x0: bar.x0.clamp(lo, hi), x1: bar.x1.clamp(lo, hi), ..*bar }).collect()
+}
+
+fn plain_density(tl: &Timeline, buckets: usize) -> Vec<[f32; 3]> {
+    let edge = |ix: usize| tl.scale.to_time(ix as f32 / buckets as f32);
+    let bucket = |at: Millis| ((f64::from(tl.scale.to_x(at)) * buckets as f64).floor() as usize).min(buckets - 1);
+    let mut sums = vec![[0.0f64; 3]; buckets];
+    for mark in &tl.marks {
+        let channel = [MarkKind::Edit, MarkKind::Read].iter().position(|kind| *kind == mark.kind).unwrap_or(2);
+        let (from, to) = (mark.start, eff(mark, tl.end));
+        for (ix, sum) in sums.iter_mut().enumerate().take(bucket(to) + 1).skip(bucket(from)) {
+            let (low, high) = (edge(ix), edge(ix + 1));
+            if to > from {
+                sum[channel] += (to.min(high) - from.max(low)).max(0.0);
+            } else if from >= low && (from < high || (ix + 1 == buckets && from <= high)) {
+                sum[channel] += 1_000.0;
+            }
+        }
+    }
+    let share = |ix: usize, sum: f64| match edge(ix + 1) - edge(ix) {
+        long if long > 0.0 => (sum / long).clamp(0.0, 1.0) as f32,
+        _ => f32::from(u8::from(sum > 0.0)),
+    };
+    sums.iter().enumerate().map(|(ix, sum)| sum.map(|sum| share(ix, sum))).collect()
+}
+
+#[test]
+fn bars_and_density_match_a_plain_walk_over_every_mark() {
+    for seed in 0..15 {
+        let mut rng = Rng::new(seed);
+        let tl = busy_session(&mut rng, 20 + seed as usize * 40);
+        for buckets in [1, 7, 200] {
+            assert_eq!(tl.density(buckets), plain_density(&tl, buckets), "seed {seed}, {buckets} buckets");
+        }
+        assert_eq!(tl.visible(0.0, 1.0, 1400.0), plain_visible(&tl, 0.0, 1.0, 1400.0), "seed {seed}");
+        for _ in 0..12 {
+            let (a, b, width) = (rng.unit(), rng.unit(), rng.range(50.0, 3_000.0));
+            let (lo, hi) = (a.min(b), a.max(b));
+            if lo < hi {
+                assert_eq!(tl.visible(lo, hi, width), plain_visible(&tl, lo, hi, width), "seed {seed} {lo} to {hi}");
+            }
+        }
+    }
+}
+
+#[test]
+fn odd_sessions_still_give_a_sound_timeline() {
+    const TIMES: [Millis; 10] =
+        [0.0, 1_000.0, 1_000.0, 1_000.5, 30_000.0, 9.0e7, -5_000.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    for seed in 0..400 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |limit: usize| (rng.next_u64() % limit as u64) as usize;
+        let lane_count = pick(5);
+        let lanes: Vec<LaneInput> = (0..lane_count)
+            .map(|ix| {
+                let parent = (pick(2) == 0).then(|| pick(7) as u32);
+                let ended = (pick(2) == 0).then(|| TIMES[pick(10)]);
+                lane_in(&format!("l{ix}"), parent, TIMES[pick(10)], ended)
+            })
+            .collect();
+        let marks: Vec<MarkInput> = (0..pick(25))
+            .map(|ix| {
+                let lane = [pick(5) as u32, pick(9) as u32, u32::MAX][pick(3)];
+                let end = (pick(4) != 0).then(|| TIMES[pick(10)]);
+                inp(lane, ALL[pick(14)], TIMES[pick(10)], end, &format!("k{}", ix / 2))
+            })
+            .collect();
+        let now = TIMES[pick(10)];
+        let mut tl = Timeline::build(lanes, marks.clone(), now);
+        assert_eq!(tl.marks.len(), marks.len());
+        for step in 0..4 {
+            let sound = |at: f32| (0.0..=1.0).contains(&at);
+            assert!(tl.start.is_finite() && tl.end.is_finite() && tl.start <= tl.end);
+            assert!(tl.marks.is_sorted_by_key(|mark| mark.start));
+            for (ix, mark) in tl.marks.iter().enumerate() {
+                assert!(mark.start.is_finite() && mark.end.is_none_or(|end| end >= mark.start && end.is_finite()));
+                assert!(mark.row < tl.lanes[mark.lane as usize].rows);
+                for other in &tl.marks[ix + 1..] {
+                    if (mark.lane, mark.row) == (other.lane, other.row) {
+                        assert!(eff(mark, tl.end) <= other.start, "seed {seed} step {step}: marks cover each other");
+                    }
+                }
+            }
+            let mut last = (0.0, tl.start);
+            for ix in 0..=300 {
+                let x = ix as f32 / 300.0;
+                let time = tl.scale.to_time(x);
+                assert!(time >= last.1, "seed {seed}: time runs backwards at {x}");
+                let back = tl.scale.to_x(time);
+                assert!(sound(back) && back >= last.0, "seed {seed}: x runs backwards at {x}");
+                if tl.end > tl.start {
+                    // A stretch of time can be too short for a clock that counts from 1970, never wider than a step.
+                    assert!((back - x).abs() < 1e-3, "seed {seed}: {x} came back as {back}");
+                }
+                last = (back, time);
+            }
+            for at in TIMES {
+                assert!(sound(tl.scale.to_x(at)));
+                assert_eq!(format!("{:?}", tl.at(at)), format!("{:?}", naive_at(&tl, at)));
+                tl.next(at, &[]);
+                tl.previous(at, &[MarkKind::Edit]);
+            }
+            for x in [0.0, 0.3, 1.0, -4.0, 9.0, f32::NAN, f32::INFINITY] {
+                assert!(tl.snap(x, 0.1).is_finite());
+                assert!(tl.hit(x, 0, 0.1).is_none_or(|ix| tl.marks[ix as usize].lane == 0));
+                for bar in tl.visible(x, 1.0 - x, 800.0) {
+                    assert!(sound(bar.x0) && sound(bar.x1) && bar.x0 <= bar.x1 && bar.count > 0);
+                }
+                let ticks = tl.ticks(x, 1.0 - x, 800.0);
+                assert!(ticks.windows(2).all(|pair| (pair[1].x - pair[0].x) * 800.0 >= 69.9));
+            }
+            assert!(tl.density(37).iter().flatten().all(|share| sound(*share)));
+            match step {
+                0 => tl.extend(inp(pick(9) as u32, ALL[pick(14)], TIMES[pick(10)], None, "live"), TIMES[pick(10)]),
+                1 => tl.finish("live", TIMES[pick(10)], true),
+                _ => tl.tick(TIMES[pick(10)]),
+            }
+        }
     }
 }

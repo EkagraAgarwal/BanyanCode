@@ -72,6 +72,13 @@ fn assert_clusters_disjoint(graph: &Graph) {
         for j in (i + 1)..graph.clusters.len() {
             let a = &graph.clusters[i];
             let b = &graph.clusters[j];
+            if a.flat && b.flat {
+                // Rectangular districts: separated on at least one axis.
+                let apart_x = (a.center.x - b.center.x).abs() >= a.half.x + b.half.x - 1e-3;
+                let apart_y = (a.center.y - b.center.y).abs() >= a.half.y + b.half.y - 1e-3;
+                assert!(apart_x || apart_y, "districts {} and {} overlap", a.path, b.path);
+                continue;
+            }
             let dist = a.center.distance(b.center);
             assert!(
                 dist >= a.radius + b.radius - 1e-3,
@@ -84,6 +91,102 @@ fn assert_clusters_disjoint(graph: &Graph) {
         }
     }
 }
+#[test]
+fn district_merging_packs_a_large_repo_into_readable_blocks() {
+    // 2400 files in 400 small folders under twelve top folders.
+    let mut files = Vec::new();
+    let mut ix = 0u32;
+    for top in 0..12 {
+        for mid in 0..10 {
+            for leaf in 0..4 {
+                for i in 0..5 {
+                    files.push(file(&format!("top{top}/mid{mid}/leaf{leaf}/f{i}.rs"), 2 + (ix % 9)));
+                    ix += 1;
+                }
+            }
+        }
+    }
+    let total = files.len() as u32;
+    let mut edges = Vec::new();
+    for i in 0..total - 1 {
+        if i % 97 != 0 {
+            edges.push(edge(i, i + 1, 1.0));
+        }
+    }
+    let graph = Graph::layout(files, edges, 2);
+    assert_finite(&graph);
+    assert_eq!(graph.nodes.len(), 2400);
+    // Hundreds of folders become a few dozen districts, all rectangular.
+    assert!(graph.clusters.len() <= 44, "expected at most 44 districts, got {}", graph.clusters.len());
+    assert!(graph.clusters.iter().all(|cluster| cluster.flat), "districts are rectangular");
+    assert!(graph.clusters.iter().all(|cluster| !cluster.subs.is_empty()), "folders keep inner plates");
+    assert_clusters_disjoint(&graph);
+    // Plates stay close to square, and touching districts never share a hue
+    // (or a near-identical one: the two greens and the two reds).
+    for cluster in &graph.clusters {
+        let ratio = (2.0 * cluster.half.x) / (2.0 * cluster.half.y);
+        assert!((0.45..2.2).contains(&ratio), "district {} ratio {ratio}", cluster.path);
+    }
+    for i in 0..graph.clusters.len() {
+        for j in (i + 1)..graph.clusters.len() {
+            let (a, b) = (&graph.clusters[i], &graph.clusters[j]);
+            let touching = (a.center.x - b.center.x).abs() < a.half.x + b.half.x + 1.2
+                && (a.center.y - b.center.y).abs() < a.half.y + b.half.y + 1.2;
+            if touching {
+                let similar = matches!((a.hue.min(b.hue), a.hue.max(b.hue)), (0, 5) | (4, 5) | (4, 7));
+                assert!(!(a.hue == b.hue || similar), "neighbours {} and {} share hue {}", a.path, b.path, a.hue);
+            }
+        }
+    }
+    // Files inside a district never overlap: rectangles are packed with a gap.
+    for node in &graph.nodes {
+        let cluster = &graph.clusters[node.cluster as usize];
+        assert!(
+            node.at.x - node.radius >= cluster.center.x - cluster.half.x - 1e-4
+                && node.at.x + node.radius <= cluster.center.x + cluster.half.x + 1e-4
+                && node.at.y - node.radius >= cluster.center.y - cluster.half.y - 1e-4
+                && node.at.y + node.radius <= cluster.center.y + cluster.half.y + 1e-4,
+            "node {} at {:?} r {} escapes its district {} centre {:?} half {:?}",
+            node.name,
+            node.at,
+            node.radius,
+            cluster.path,
+            cluster.center,
+            cluster.half
+        );
+    }
+    let ratio = worst_node_ratio(&graph);
+    let mut worst_pair = (0u32, 0u32);
+    let mut worst_seen = f32::INFINITY;
+    for i in 0..graph.nodes.len() {
+        for j in (i + 1)..graph.nodes.len() {
+            let (a, b) = (&graph.nodes[i], &graph.nodes[j]);
+            let seen = a.at.distance(b.at) / (a.radius + b.radius);
+            if seen < worst_seen {
+                worst_seen = seen;
+                worst_pair = (i as u32, j as u32);
+            }
+        }
+    }
+    let (wa, wb) = (&graph.nodes[worst_pair.0 as usize], &graph.nodes[worst_pair.1 as usize]);
+    // Drawn blocks are narrower than their layout circles, and a squeezed
+    // district packs at 85% pitch, so 0.80 of the circle sum still leaves streets.
+    assert!(
+        ratio >= 0.80,
+        "worst node ratio {ratio}: {:?} in {} half {:?} near {:?} in {} half {:?}",
+        wa.path,
+        graph.clusters[wa.cluster as usize].path,
+        graph.clusters[wa.cluster as usize].half,
+        wb.path,
+        graph.clusters[wb.cluster as usize].path,
+        graph.clusters[wb.cluster as usize].half
+    );
+    let (lo, hi) = graph.bounds();
+    let aspect = (hi.x - lo.x) / (hi.y - lo.y).max(1e-4);
+    // The default frame is a square city; the app frames it wider for its window.
+    assert!((0.75..1.35).contains(&aspect), "city aspect {aspect}");
+}
+
 #[test]
 fn deterministic_spacing_and_aspect() {
     let (files, edges) = repo_180();
@@ -365,13 +468,19 @@ fn detail_respects_budget_and_label_spacing() {
     }
     assert_labels_do_not_overlap(&graph, &zoomed, low, high, 160.0);
 
+    // Zoomed right out, files are still listed (drawn as flat tiles by the
+    // caller), up to half the budget, busiest first. District names come first.
     let out = graph.detail(low, high, 2.0, 80);
     assert!(total(&out) <= 80);
-    assert!(out.nodes.is_empty());
-    assert!(out.node_labels.is_empty());
+    assert!(!out.nodes.is_empty() && out.nodes.len() <= 40);
     assert!(!out.cluster_labels.is_empty());
+    let mut chosen_out = vec![false; graph.nodes.len()];
+    for ix in out.nodes.iter() {
+        chosen_out[*ix as usize] = true;
+    }
     for eix in out.edges.iter() {
-        assert!(graph.edges[*eix as usize].bridge);
+        let edge = &graph.edges[*eix as usize];
+        assert!(chosen_out[edge.from as usize] && chosen_out[edge.to as usize]);
     }
     let weights: Vec<f32> = out.edges.iter().map(|eix| graph.edges[*eix as usize].weight).collect();
     assert!(weights.windows(2).all(|pair| pair[0] >= pair[1]));
@@ -570,4 +679,219 @@ fn dump_svg_snapshot() {
     std::fs::write(&path, svg).expect("write svg snapshot");
     assert!(std::fs::metadata(&path).expect("svg metadata").len() > 0);
     println!("svg written to {}", path.display());
+}
+
+fn random_repo(rng: &mut Rng, count: usize) -> (Vec<FileInput>, Vec<EdgeInput>) {
+    let mut pick = |limit: usize| (rng.next_u64() % limit.max(1) as u64) as usize;
+    let files = (0..count)
+        .map(|ix| {
+            let folder = ["", "src/", "src/core/", "src/core/io/", "lib/", "lib/ui/parts/", "a/b/c/d/e/"][pick(7)];
+            file(&format!("{folder}f{ix}.rs"), pick(50) as u32)
+        })
+        .collect();
+    let edges = (0..count * 4).map(|_| edge(pick(count) as u32, pick(count) as u32, pick(4) as f32)).collect();
+    (files, edges)
+}
+
+#[test]
+fn detail_and_hit_match_a_plain_search_of_everything() {
+    for seed in 0..12 {
+        let mut rng = Rng::new(seed);
+        let (files, edges) = random_repo(&mut rng, 40 + seed as usize * 60);
+        let graph = Graph::layout(files, edges, 2);
+        let (low, high) = graph.bounds();
+        let busier = |a: &u32, b: &u32| {
+            let key = |ix: u32| {
+                let node = &graph.nodes[ix as usize];
+                (node.degree_in + node.degree_out, node.radius)
+            };
+            key(*b).partial_cmp(&key(*a)).expect("no NaN").then(a.cmp(b))
+        };
+        for _ in 0..30 {
+            let mut corner = || v2(rng.range(low.x - 1.0, high.x + 1.0), rng.range(low.y - 1.0, high.y + 1.0));
+            let (a, b) = (corner(), corner());
+            let budget = 1 + (rng.unit() * 900.0) as usize;
+            let detail = graph.detail(a, b, 900.0, budget);
+            let mut shown: Vec<u32> = (0..graph.nodes.len() as u32)
+                .filter(|ix| {
+                    let node = &graph.nodes[*ix as usize];
+                    let inside = |at: f32, a: f32, b: f32| at >= a.min(b) - node.radius && at <= a.max(b) + node.radius;
+                    inside(node.at.x, a.x, b.x) && inside(node.at.y, a.y, b.y)
+                })
+                .collect();
+            shown.sort_by(busier);
+            shown.truncate((budget / 2).max(1));
+            assert_eq!(detail.nodes, shown, "seed {seed}");
+            let mut inner: Vec<u32> = (0..graph.edges.len() as u32)
+                .filter(|ix| {
+                    let edge = graph.edges[*ix as usize];
+                    shown.contains(&edge.from) && shown.contains(&edge.to)
+                })
+                .collect();
+            inner.sort_by(|a, b| {
+                graph.edges[*b as usize].weight.total_cmp(&graph.edges[*a as usize].weight).then(a.cmp(b))
+            });
+            assert!(inner.starts_with(&detail.edges), "seed {seed}: the heaviest edges come first");
+            assert!(total(&detail) <= budget);
+            assert!(detail.edges.len() == inner.len() || total(&detail) == budget, "seed {seed}: room was left");
+
+            let reach = rng.range(0.0, 3.0);
+            let away = |ix: &u32| {
+                let at = graph.nodes[*ix as usize].at;
+                (at.x - a.x) * (at.x - a.x) + (at.y - a.y) * (at.y - a.y)
+            };
+            let nearest = (0..graph.nodes.len() as u32)
+                .filter(|ix| away(ix) <= reach * reach)
+                .min_by(|a, b| away(a).total_cmp(&away(b)).then(a.cmp(b)));
+            assert_eq!(graph.hit(a, reach), nearest, "seed {seed} at {a:?} within {reach}");
+        }
+    }
+}
+
+/// What `index_of` promises, read literally: the longest known end of the path, then the same without
+/// regard to case, then the shortest known path that ends with all of it.
+fn plain_index_of(paths: &[String], query: &str) -> Option<u32> {
+    let tidy = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_owned();
+    let query = tidy(query).trim_start_matches("./").to_owned();
+    if query.is_empty() {
+        return None;
+    }
+    let whole = !query.starts_with('/') && !query.starts_with("D:") && query.contains('/');
+    let find = |query: &str, known: &[String]| {
+        let ends = (0..query.len()).filter(|at| {
+            let start = *at == 0 || query[*at..].starts_with('/') || query[..*at].ends_with('/');
+            start && !(whole && !query[*at..].trim_start_matches('/').contains('/'))
+        });
+        ends.filter_map(|at| known.iter().position(|path| *path == query[at..])).next()
+    };
+    let known: Vec<String> = paths.iter().map(|path| tidy(path)).collect();
+    let lower: Vec<String> = known.iter().map(|path| path.to_lowercase()).collect();
+    let small = query.to_lowercase();
+    let longer = || {
+        let ends = lower.iter().enumerate().filter(|(_, path)| path.ends_with(&format!("/{small}")));
+        ends.min_by_key(|(ix, path)| (path.len(), *ix)).map(|(ix, _)| ix)
+    };
+    find(&query, &known).or_else(|| find(&small, &lower)).or_else(longer).map(|ix| ix as u32)
+}
+
+#[test]
+fn paths_are_found_as_a_plain_search_finds_them() {
+    const PARTS: [&str; 7] = ["src", "Lib", "core", "a", "Main.rs", "main.rs", "index.ts"];
+    let mut found = 0;
+    for seed in 0..40 {
+        let mut rng = Rng::new(seed);
+        let mut path = |most: usize| -> Vec<&str> {
+            (0..1 + rng.next_u64() as usize % most).map(|_| PARTS[rng.next_u64() as usize % PARTS.len()]).collect()
+        };
+        let paths: Vec<String> = (0..40).map(|_| path(5).join("/")).collect();
+        let graph = Graph::layout(paths.iter().map(|path| file(path, 1)).collect(), Vec::new(), 2);
+        for path in &paths {
+            let ix = graph.index_of(path).expect("a known path") as usize;
+            assert_eq!(paths[ix], *path);
+        }
+        for ix in 0..200 {
+            let parts = path(6);
+            let query = match ix % 5 {
+                0 => format!("/home/me/{}", parts.join("/")),
+                1 => format!("D:\\work\\{}", parts.join("\\")),
+                2 => parts.join("/").to_uppercase(),
+                3 => format!("./{}/", parts.join("/")),
+                _ => parts.join("/"),
+            };
+            let known = graph.index_of(&query);
+            assert_eq!(known, plain_index_of(&paths, &query), "seed {seed}: {query}");
+            found += usize::from(known.is_some());
+        }
+    }
+    assert!(found > 1000, "only {found} queries found a file");
+}
+
+#[test]
+fn odd_repositories_still_give_a_sound_map() {
+    let paths = [
+        "",
+        "/",
+        "//",
+        "a",
+        "a",
+        "./b.rs",
+        "x/b.rs",
+        "x//y///z.rs",
+        "\\win\\file.rs",
+        "C:\\repo\\src\\a.rs",
+        "dir/",
+        "ünï/Straße.rs",
+        " / ",
+        "../up/one.rs",
+        "x/b.rs",
+    ];
+    for seed in 0..20 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |limit: usize| (rng.next_u64() % limit as u64) as usize;
+        let mut files: Vec<FileInput> = (0..5 + pick(200)).map(|_| file(paths[pick(paths.len())], 0)).collect();
+        files.iter_mut().for_each(|file| {
+            file.symbols = [0, 1, 40, u32::MAX][pick(4)];
+            file.size = [0.0, -1.0, f32::NAN, f32::INFINITY][pick(4)];
+        });
+        let count = files.len();
+        // Reaches past the last file, meets itself, repeats and runs in circles.
+        let edges: Vec<EdgeInput> = (0..count * 3)
+            .map(|_| {
+                let weight = [1.0, 0.0, -5.0, f32::NAN, f32::INFINITY, f32::MAX][pick(6)];
+                edge(pick(count + 2) as u32, pick(count.min(6)) as u32, weight)
+            })
+            .collect();
+        for dimensions in [2, 3] {
+            let graph = Graph::layout(files.clone(), edges.clone(), dimensions);
+            assert_finite(&graph);
+            assert_clusters_disjoint(&graph);
+            assert!(worst_node_ratio(&graph) >= 0.95, "seed {seed}: {}", worst_node_ratio(&graph));
+            let mut members: Vec<u32> = graph.clusters.iter().flat_map(|cluster| cluster.members.clone()).collect();
+            members.sort_unstable();
+            assert_eq!(members, (0..count as u32).collect::<Vec<_>>());
+            assert!(graph.edges.iter().all(|edge| edge.from != edge.to && (edge.from.max(edge.to) as usize) < count));
+            let again = Graph::layout(files.clone(), edges.clone(), dimensions);
+            assert_eq!((&graph.nodes, &graph.clusters, &graph.edges), (&again.nodes, &again.clusters, &again.edges));
+
+            let plain = |path: &str| path.replace('\\', "/").trim_end_matches('/').trim_start_matches("./").to_owned();
+            for path in paths.iter().filter(|path| files.iter().any(|file| file.path == **path)) {
+                let known = graph.index_of(path).map(|ix| plain(&files[ix as usize].path));
+                assert_eq!(known.unwrap_or_default(), plain(path), "seed {seed}");
+            }
+            for ix in 0..count as u32 {
+                let near = graph.dependents(ix, 255);
+                assert!(near.is_sorted_by_key(|(node, hops)| (*hops, *node)));
+                assert!(near.iter().all(|(node, hops)| *node != ix && *hops > 0));
+                for (node, hops) in near.iter().take(5) {
+                    let path = graph.path_between(ix, *node).expect("a dependent is connected");
+                    assert!(path.len() <= *hops as usize + 1 && path[0] == ix && path.last() == Some(node));
+                }
+            }
+            assert_eq!(graph.hit(v2(f32::NAN, 0.0), 1.0), None);
+            assert_eq!(graph.hit(v2(f32::NAN, 0.0), f32::INFINITY), None);
+            assert!(graph.hit(v2(0.0, 0.0), f32::INFINITY).is_some());
+        }
+    }
+}
+
+#[test]
+fn a_path_written_from_here_is_not_mistaken_for_a_deeper_one() {
+    let graph = Graph::layout(vec![file("x/src/a.rs", 1), file("./src/a.rs", 1)], Vec::new(), 2);
+    assert_eq!(graph.index_of("./src/a.rs"), Some(1));
+    assert_eq!(graph.index_of("src/a.rs"), Some(1));
+    assert_eq!(graph.index_of("SRC/a.rs"), Some(1));
+    assert_eq!(graph.index_of("/repo/x/src/a.rs"), Some(0));
+}
+
+#[test]
+fn a_short_list_of_hits_is_the_start_of_the_long_one() {
+    let mut rng = Rng::new(8);
+    let (files, edges) = random_repo(&mut rng, 600);
+    let graph = Graph::layout(files, edges, 2);
+    for query in ["f", "f1", "src", "ui9", "CORE", "zz", "é"] {
+        let all = graph.search(query, usize::MAX);
+        for limit in [1, 2, 50, all.len(), all.len() + 1] {
+            assert_eq!(graph.search(query, limit), all[..limit.min(all.len())], "{query} {limit}");
+        }
+    }
 }

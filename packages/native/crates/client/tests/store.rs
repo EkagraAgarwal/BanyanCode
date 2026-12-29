@@ -158,6 +158,16 @@ fn inbox_items_change_and_cancel() {
 }
 
 #[test]
+fn an_inbox_item_already_listed_is_not_listed_twice() {
+    let mut feed = Feed::new();
+    feed.enqueue("inb_1", "one", "queue");
+    feed.enqueue("inb_2", "two", "queue");
+    feed.enqueue("inb_1", "one", "steer");
+    let items: Vec<_> = feed.store.inbox["ses_1"].iter().map(|item| (&*item.id, item.delivery.as_str())).collect();
+    assert_eq!(items, [("inb_1", "steer"), ("inb_2", "queue")]);
+}
+
+#[test]
 fn revert_is_staged_cleared_and_committed() {
     let mut feed = Feed::new();
     for id in ["msg_1", "msg_2"] {
@@ -202,6 +212,44 @@ fn subagents_form_a_tree() {
 }
 
 #[test]
+fn a_family_lists_parents_before_children() {
+    let mut feed = Feed::new();
+    let walk = |store: &Store, id: &str| {
+        let mut family: Vec<banyan_client::Id> = vec![id.into()];
+        let mut ix = 0;
+        while ix < family.len() {
+            let children: Vec<_> = store.children(&family[ix]).iter().map(|child| child.info.id.clone()).collect();
+            family.extend(children.into_iter().filter(|child| !family.contains(child)).collect::<Vec<_>>());
+            ix += 1;
+        }
+        family
+    };
+    // Children arrive before their parents and out of order.
+    for (id, parent) in [
+        ("d", "b"),
+        ("a", "ses_1"),
+        ("e", "a"),
+        ("b", "ses_1"),
+        ("f", "d"),
+        ("c", "ses_1"),
+        ("g", "a"),
+        ("x", "y"),
+        ("y", "z"),
+        ("z", "x"),
+        ("self", "self"),
+        ("orphan", "gone"),
+    ] {
+        feed.create(id, Some(parent));
+    }
+    feed.store.sessions.get_mut("c").unwrap().info.time.created = 0.0;
+    let ids = |family: &[banyan_client::Id]| family.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(" ");
+    assert_eq!(ids(&feed.store.family(&"ses_1".into())), "ses_1 c a b e g d f");
+    for id in ["ses_1", "a", "f", "x", "y", "self", "orphan", "gone", "unknown"] {
+        assert_eq!(ids(&feed.store.family(&id.into())), ids(&walk(&feed.store, id)), "family of {id}");
+    }
+}
+
+#[test]
 fn permissions_are_asked_and_replied() {
     let mut feed = Feed::new();
     let request = json!({ "id": "per_1", "sessionID": "ses_1", "action": "shell", "resources": ["ls"] });
@@ -210,6 +258,21 @@ fn permissions_are_asked_and_replied() {
     assert_eq!(feed.store.permissions.len(), 1);
     feed.send("permission.replied", json!({ "sessionID": "ses_1", "requestID": "per_1", "reply": "once" }));
     assert!(feed.store.permissions.is_empty());
+}
+
+#[test]
+fn only_listed_sessions_run_after_a_reconnect() {
+    let mut feed = Feed::new();
+    for id in ["ses_2", "ses_3", "ses_4"] {
+        feed.create(id, None);
+    }
+    feed.store.set_active(&["ses_1".into(), "ses_2".into(), "ses_9".into()]);
+    feed.store.sessions.get_mut("ses_2").unwrap().run = RunState::Working;
+    feed.store.sessions.get_mut("ses_4").unwrap().info.outcome = Some(Outcome::Failed);
+    feed.store.sessions.get_mut("ses_4").unwrap().run = RunState::Writing;
+    feed.store.set_active(&["ses_2".into(), "ses_3".into(), "ses_3".into()]);
+    let runs: Vec<_> = feed.store.sessions.values().map(|session| session.run).collect();
+    assert_eq!(runs, [RunState::Idle, RunState::Working, RunState::Thinking, RunState::Failed]);
 }
 
 #[test]
@@ -238,6 +301,33 @@ fn a_restarted_step_keeps_its_content() {
 }
 
 #[test]
+fn a_tool_that_reports_after_the_end_does_not_restart_the_run() {
+    for (end, reason, rest) in [
+        ("execution.interrupted", "user", RunState::Interrupted),
+        ("execution.interrupted", "shutdown", RunState::Interrupted),
+        ("execution.succeeded", "", RunState::Idle),
+    ] {
+        let mut feed = Feed::new();
+        feed.session("execution.started", json!({}));
+        feed.start_step("msg_a");
+        feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "shell" }));
+        feed.session(end, json!({ "reason": reason }));
+        feed.step("tool.failed", "msg_a", json!({ "id": "call_1", "error": { "type": "x", "message": "stopped" } }));
+        assert_eq!(feed.run(), rest);
+        assert!(matches!(&feed.content("msg_a")[0], Part::Tool(tool) if !tool.state.is_live()));
+        feed.start_step("msg_b");
+        assert_eq!(feed.run(), RunState::Thinking);
+    }
+}
+
+#[test]
+fn a_run_joined_in_the_middle_shows_as_running() {
+    let mut feed = Feed::new();
+    feed.step("tool.called", "msg_a", json!({ "id": "call_1", "input": {} }));
+    assert_eq!(feed.run(), RunState::Working);
+}
+
+#[test]
 fn a_shutdown_interruption_adds_no_message() {
     let mut feed = Feed::new();
     feed.session("execution.interrupted", json!({ "reason": "shutdown" }));
@@ -258,10 +348,151 @@ fn an_interrupted_retry_is_cleared() {
 }
 
 #[test]
+fn a_start_the_fetched_transcript_already_shows_adds_no_part() {
+    let mut feed = Feed::new();
+    let page = json!([{ "id": "msg_a", "type": "assistant", "content": [
+        { "type": "reasoning", "text": "", "time": { "created": 2 } },
+        { "type": "text", "text": "" },
+        { "type": "tool", "id": "call_1", "name": "read", "time": { "created": 4 }, "state": { "status": "streaming" } },
+    ] }]);
+    feed.store.set_messages(&"ses_1".into(), serde_json::from_value(page).unwrap(), None);
+    feed.step("reasoning.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    assert_eq!(feed.content("msg_a").len(), 3);
+
+    feed.step("text.started", "msg_a", json!({ "ordinal": 1 }));
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 1, "delta": "next" }));
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    assert_eq!(feed.content("msg_a")[3], Part::Text { text: "next".into() });
+    assert_eq!(feed.content("msg_a").len(), 5);
+}
+
+#[test]
+fn a_started_text_the_copy_holds_is_restarted_rather_than_doubled() {
+    let mut feed = Feed::new();
+    let page = json!([{ "id": "msg_a", "type": "assistant", "content": [{ "type": "text", "text": "Hello" }] }]);
+    feed.store.set_messages(&"ses_1".into(), serde_json::from_value(page).unwrap(), None);
+    let text = |feed: &Feed| match &feed.content("msg_a")[0] {
+        Part::Text { text } => text.clone(),
+        other => panic!("not text: {other:?}"),
+    };
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    assert!(text(&feed).len() <= "Hello".len(), "after text.started: {:?}", text(&feed));
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "Hel" }));
+    assert!(text(&feed).len() <= "Hello".len(), "after the first delta: {:?}", text(&feed));
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "lo" }));
+    assert_eq!(text(&feed), "Hello");
+}
+
+#[test]
+fn a_repeated_tool_call_id_in_a_later_attempt_adds_a_new_part() {
+    let mut feed = Feed::new();
+    feed.start_step("msg_a");
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    feed.step("tool.input.ended", "msg_a", json!({ "id": "call_1", "text": "{}" }));
+    feed.step("tool.called", "msg_a", json!({ "id": "call_1", "input": {}, "executed": false }));
+    feed.step("tool.success", "msg_a", json!({ "id": "call_1", "content": [], "executed": true }));
+    assert_eq!(feed.content("msg_a").len(), 1);
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    assert_eq!(feed.content("msg_a").len(), 2);
+    let Part::Tool(first) = &feed.content("msg_a")[0] else { panic!("no first tool") };
+    assert!(matches!(first.state, ToolState::Completed { .. }), "the old part stays: {first:?}");
+    let Part::Tool(second) = &feed.content("msg_a")[1] else { panic!("no second tool") };
+    assert!(matches!(second.state, ToolState::Streaming { .. }), "the new attempt streams: {second:?}");
+}
+
+#[test]
 fn compaction_takes_its_input_id() {
     let mut feed = Feed::new();
     feed.session("compaction.started", json!({ "reason": "manual", "inputID": "msg_c" }));
     assert_eq!(feed.ids(), ["msg_c"]);
+}
+
+#[test]
+fn events_that_overtake_the_fetched_transcript_are_kept() {
+    let mut feed = Feed::new();
+    let id = "ses_1".into();
+    feed.enqueue("inb_1", "do it", "queue");
+    feed.store.keep_transcripts(&[]);
+    feed.session("inbox.delivered", json!({ "inboxID": "inb_1" }));
+    feed.start_step("msg_a");
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    feed.step("tool.called", "msg_a", json!({ "id": "call_1", "input": {} }));
+    feed.step("tool.success", "msg_a", json!({ "id": "call_1", "content": [], "metadata": {} }));
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "Hel" }));
+    assert!(feed.store.transcript("ses_1").is_none());
+
+    // The server read its copy when only the step had started.
+    let copy = json!([{ "id": "msg_a", "type": "assistant", "content": [] }]);
+    feed.store.set_messages(&id, serde_json::from_value(copy).unwrap(), None);
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "lo" }));
+    assert!(matches!(feed.content("msg_a"), [Part::Tool(tool), Part::Text { text }]
+        if text == "Hello" && matches!(tool.state, ToolState::Completed { .. })));
+    assert!(feed.transcript().get("inb_1").is_some());
+    assert!(feed.store.inbox["ses_1"].is_empty());
+
+    // A reconnect drops the replay buffer, and an empty answer then shows nothing.
+    feed.store.keep_transcripts(&[]);
+    feed.store.set_messages(&id, Vec::new(), None);
+    assert!(feed.transcript().messages.is_empty());
+}
+
+#[test]
+fn a_tool_that_finishes_during_a_load_does_not_stay_running() {
+    let mut feed = Feed::new();
+    feed.start_step("msg_a");
+    feed.step("tool.input.started", "msg_a", json!({ "id": "call_1", "name": "read" }));
+    feed.step("tool.input.ended", "msg_a", json!({ "id": "call_1", "text": "{}" }));
+    feed.step("tool.called", "msg_a", json!({ "id": "call_1", "input": {}, "executed": false }));
+    assert_eq!(feed.run(), RunState::Working);
+    // The copy being fetched was read before the tool answered, so it still shows it running.
+    let running = feed.transcript().get("msg_a").unwrap().clone();
+    feed.step("tool.success", "msg_a", json!({ "id": "call_1", "content": [], "executed": true }));
+    feed.store.set_messages(&"ses_1".into(), vec![running], None);
+    let Part::Tool(tool) = &feed.content("msg_a")[0] else { panic!("no tool") };
+    assert!(matches!(tool.state, ToolState::Completed { .. }), "tool settled as: {tool:?}");
+}
+
+#[test]
+fn reconnecting_and_refetching_shows_nothing_twice() {
+    let mut feed = Feed::new();
+    feed.enqueue("msg_u", "do it", "steer");
+    feed.session("inbox.delivered", json!({ "inboxID": "msg_u" }));
+    feed.start_step("msg_a");
+    feed.step("text.started", "msg_a", json!({ "ordinal": 0 }));
+    feed.step("text.delta", "msg_a", json!({ "ordinal": 0, "delta": "hi" }));
+    let page = feed.transcript().messages.clone();
+    feed.store.keep_transcripts(&["ses_1".into()]);
+    feed.store.set_messages(&"ses_1".into(), page.clone(), None);
+    feed.store.set_messages(&"ses_1".into(), page, None);
+    assert_eq!(feed.ids(), ["msg_u", "msg_a"]);
+    assert!(matches!(&feed.content("msg_a")[0], Part::Text { text } if text == "hi"));
+}
+
+#[test]
+fn an_unknown_event_leaves_the_rest_of_the_stream_alone() {
+    let mut feed = Feed::new();
+    feed.session("from_the_future", json!({ "anything": 1 }));
+    feed.enqueue("msg_u", "do it", "steer");
+    feed.session("inbox.delivered", json!({ "inboxID": "msg_u" }));
+    assert_eq!(feed.ids(), ["msg_u"]);
+    feed.send("brand.new.thing", json!({}));
+    feed.start_step("msg_a");
+    assert_eq!(feed.ids(), ["msg_u", "msg_a"]);
+}
+
+#[test]
+fn a_shell_already_listed_keeps_running_until_it_ends() {
+    let mut feed = Feed::new();
+    let shell = |status: &str| json!({ "shell": { "id": "sh_1", "command": "ls", "status": status, "exit": 0 } });
+    feed.session("shell.started", shell("running"));
+    feed.session("shell.started", shell("running"));
+    assert_eq!(feed.transcript().messages.len(), 1);
+    assert_eq!(feed.transcript().messages[0].time.completed, None);
+    feed.session("shell.ended", shell("exited"));
+    assert_eq!(feed.transcript().messages[0].time.completed, Some(4.0));
 }
 
 #[test]
@@ -844,5 +1075,24 @@ fn a_transcript_loaded_at_any_moment_ends_as_the_server_has_it() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn older_pages_join_in_front_and_every_message_is_found() {
+    let page = |ids: std::ops::Range<u32>| -> Vec<banyan_client::Message> {
+        ids.map(|id| serde_json::from_value(json!({ "id": format!("msg_{id}"), "type": "user" })).unwrap()).collect()
+    };
+    let mut store = Store::default();
+    let id = "ses_1".into();
+    store.set_messages(&id, page(20..30), Some("second".into()));
+    // Pages overlap when a message arrived between the two requests.
+    store.prepend_messages(&id, page(10..22), Some("third".into()));
+    store.prepend_messages(&id, page(0..10), None);
+    let transcript = store.transcript("ses_1").unwrap();
+    assert_eq!(transcript.messages, page(0..30));
+    assert_eq!(transcript.older, None);
+    for (ix, message) in transcript.messages.iter().enumerate() {
+        assert_eq!(transcript.position(&message.id), Some(ix));
     }
 }

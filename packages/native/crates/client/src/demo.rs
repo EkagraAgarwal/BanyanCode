@@ -43,6 +43,7 @@ const SERVER: &str = "ses_demo_server";
 const CLIENT: &str = "ses_demo_client";
 const SCOUT: &str = "ses_demo_scout";
 const REVIEWER: &str = "ses_demo_reviewer";
+const STORE: &str = "ses_demo_store";
 const HARBOR: &str = "proj_harbor";
 const HARBOR_DIR: &str = r"C:\work\harbor";
 const MINUTE: f64 = 60_000.0;
@@ -67,12 +68,43 @@ const M_REVIEWER_1: &str = "msg_demo_reviewer_1";
 const M_REVIEWER_2: &str = "msg_demo_reviewer_2";
 const CALL_SERVER_EDIT: &str = "call_demo_server_edit_1";
 
+/// A graph file named by BANYANCODE_DEMO_GRAPH, made by script/demo-graph.py.
+/// Only driver builds read it, so a release demo never loads a stray file. A
+/// missing or unreadable file leaves the built-in demo graph in place.
+#[cfg(feature = "driver")]
+fn loaded_graph() -> Option<(Vec<GraphFile>, Vec<GraphNode>, Vec<GraphEdge>)> {
+    #[derive(serde::Deserialize)]
+    struct Loaded {
+        #[serde(default)]
+        files: Vec<GraphFile>,
+        #[serde(default)]
+        nodes: Vec<GraphNode>,
+        #[serde(default)]
+        edges: Vec<GraphEdge>,
+    }
+    let path = std::env::var_os("BANYANCODE_DEMO_GRAPH")?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let loaded: Loaded = serde_json::from_str(&text).ok()?;
+    if loaded.files.is_empty() {
+        return None;
+    }
+    Some((loaded.files, loaded.nodes, loaded.edges))
+}
+
+#[cfg(not(feature = "driver"))]
+fn loaded_graph() -> Option<(Vec<GraphFile>, Vec<GraphNode>, Vec<GraphEdge>)> {
+    None
+}
+
 pub fn seed(now: Millis) -> Seed {
     let (mut sessions, mut messages) = demo_seed(now);
     let (other_sessions, other_messages) = other_seed(now);
     sessions.extend(other_sessions);
     messages.extend(other_messages);
-    let (files, nodes, edges) = graph();
+    let (tool_sessions, tool_messages) = tool_seed(now);
+    sessions.extend(tool_sessions);
+    messages.extend(tool_messages);
+    let (files, nodes, edges) = loaded_graph().unwrap_or_else(graph);
     Seed {
         sessions,
         messages,
@@ -106,7 +138,7 @@ fn coder_model() -> ModelRef {
     model_ref("deepseek-v4.1-flash", "opencode-go", None)
 }
 
-fn model_for_agent(agent: &str) -> ModelRef {
+pub(crate) fn model_for_agent(agent: &str) -> ModelRef {
     match agent {
         "orchestrator" => lead_model(),
         "reviewer" => model_ref("muse-ember-1.1", "opencode-go", Some("medium")),
@@ -115,11 +147,11 @@ fn model_for_agent(agent: &str) -> ModelRef {
     }
 }
 
-fn tokens(input: f64, output: f64, reasoning: f64, cache_read: f64, cache_write: f64) -> Tokens {
+pub(crate) fn tokens(input: f64, output: f64, reasoning: f64, cache_read: f64, cache_write: f64) -> Tokens {
     Tokens { input, output, reasoning, cache: CacheTokens { read: cache_read, write: cache_write } }
 }
 
-fn sess(
+pub(crate) fn sess(
     session: &str,
     parent: Option<&str>,
     project: &str,
@@ -145,7 +177,7 @@ fn sess(
     }
 }
 
-fn with_meta(
+pub(crate) fn with_meta(
     mut session: SessionInfo,
     agent: &str,
     model: ModelRef,
@@ -161,7 +193,7 @@ fn with_meta(
     session
 }
 
-fn user_msg(message: &str, created: Millis, text: &str) -> Message {
+pub(crate) fn user_msg(message: &str, created: Millis, text: &str) -> Message {
     Message {
         id: id(message),
         time: MessageTime { created, ..Default::default() },
@@ -177,7 +209,7 @@ fn synthetic_msg(message: &str, created: Millis, text: &str, description: &str) 
     }
 }
 
-fn idle_msg(message: &str, created: Millis, outcome: Outcome) -> Message {
+pub(crate) fn idle_msg(message: &str, created: Millis, outcome: Outcome) -> Message {
     Message {
         id: id(message),
         time: MessageTime { created, ..Default::default() },
@@ -185,7 +217,13 @@ fn idle_msg(message: &str, created: Millis, outcome: Outcome) -> Message {
     }
 }
 
-fn assistant_msg(message: &str, created: Millis, agent: &str, model: ModelRef, content: Vec<Part>) -> Message {
+pub(crate) fn assistant_msg(
+    message: &str,
+    created: Millis,
+    agent: &str,
+    model: ModelRef,
+    content: Vec<Part>,
+) -> Message {
     Message {
         id: id(message),
         time: MessageTime { created, ..Default::default() },
@@ -203,7 +241,13 @@ fn assistant_msg(message: &str, created: Millis, agent: &str, model: ModelRef, c
     }
 }
 
-fn finish_msg(mut message: Message, completed: Millis, finish: &str, cost: f64, message_tokens: Tokens) -> Message {
+pub(crate) fn finish_msg(
+    mut message: Message,
+    completed: Millis,
+    finish: &str,
+    cost: f64,
+    message_tokens: Tokens,
+) -> Message {
     message.time.completed = Some(completed);
     if let MessageBody::Assistant(assistant) = &mut message.body {
         assistant.finish = Some(finish.to_owned());
@@ -213,15 +257,15 @@ fn finish_msg(mut message: Message, completed: Millis, finish: &str, cost: f64, 
     message
 }
 
-fn text_part(text: &str) -> Part {
+pub(crate) fn text_part(text: &str) -> Part {
     Part::Text { text: text.to_owned() }
 }
 
-fn reasoning_part(text: &str, created: Millis, completed: Millis) -> Part {
+pub(crate) fn reasoning_part(text: &str, created: Millis, completed: Millis) -> Part {
     Part::Reasoning { text: text.to_owned(), time: Some(PartTime { created, ran: None, completed: Some(completed) }) }
 }
 
-fn completed_tool(
+pub(crate) fn completed_tool(
     call: &str,
     name: &str,
     created: Millis,
@@ -348,15 +392,81 @@ fn demo_seed(now: Millis) -> (Vec<SessionInfo>, Vec<(Id, Vec<Message>)>) {
         None,
     );
 
-    let sessions = vec![lead, server, client, scout, reviewer];
+    let store_created = now - 24.0 * MINUTE;
+    let mut store = with_meta(
+        sess(
+            STORE,
+            None,
+            HARBOR,
+            HARBOR_DIR,
+            "Server: move sessions to the new store",
+            store_created,
+            now - 9.0 * MINUTE,
+        ),
+        "coder",
+        coder_model(),
+        0.21,
+        tokens(88_000.0, 3_100.0, 12_000.0, 54_000.0, 4_200.0),
+        None,
+    );
+    store.time.busy = Some(store_created + 2_000.0);
+
+    let sessions = vec![lead, server, client, scout, reviewer, store];
     let messages = vec![
         (id(LEAD), lead_transcript(now)),
         (id(SERVER), server_transcript(now)),
         (id(CLIENT), client_transcript(now)),
         (id(SCOUT), scout_transcript(now)),
         (id(REVIEWER), Vec::new()),
+        (id(STORE), store_transcript(now)),
     ];
     (sessions, messages)
+}
+
+fn store_transcript(now: Millis) -> Vec<Message> {
+    let created = now - 24.0 * MINUTE;
+    let mut messages = vec![user_msg(
+        "msg_demo_store_1",
+        created + 2_000.0,
+        "Move the sessions to the new store and run the migration tests.",
+    )];
+    for ix in 0..3 {
+        let at = created + 30_000.0 + ix as f64 * 2.0 * MINUTE;
+        messages.push(finish_msg(
+            assistant_msg(
+                &format!("msg_demo_store_run_{ix}"),
+                at,
+                "coder",
+                coder_model(),
+                vec![Part::Tool(completed_tool(
+                    &format!("call_demo_store_{ix}"),
+                    "shell",
+                    at,
+                    at + 30_000.0,
+                    json!({ "command": "bun run test:migration" }),
+                    "pass",
+                    json!({ "exitCode": 0 }),
+                ))],
+            ),
+            at + 30_000.0,
+            "stop",
+            0.02,
+            tokens(20_000.0, 800.0, 3_000.0, 12_000.0, 900.0),
+        ));
+    }
+    messages.push(assistant_msg(
+        "msg_demo_store_5",
+        now - 9.0 * MINUTE,
+        "coder",
+        coder_model(),
+        vec![Part::Tool(running_tool(
+            "call_demo_store_dry",
+            "shell",
+            now - 9.0 * MINUTE,
+            json!({ "command": "bun run migrate --dry-run" }),
+        ))],
+    ));
+    messages
 }
 
 fn lead_transcript(now: Millis) -> Vec<Message> {
@@ -940,6 +1050,97 @@ fn other_seed(now: Millis) -> (Vec<SessionInfo>, Vec<(Id, Vec<Message>)>) {
     (sessions, messages)
 }
 
+/// Sessions other tools started through the MCP bridge, carrying the
+/// metadata the sessions list groups by.
+#[allow(clippy::too_many_arguments)]
+fn tool_session(
+    session_id: &str,
+    title: &str,
+    updated_age: f64,
+    cost: f64,
+    metadata: &[(&str, Value)],
+    prompt: &str,
+    answer: &str,
+    now: Millis,
+) -> (SessionInfo, Vec<Message>) {
+    let updated = now - updated_age;
+    let created = updated - 1_800_000.0;
+    let mut session = with_meta(
+        sess(session_id, None, "prj_harborlight_marina", r"C:\work\harborlight-marina", title, created, updated),
+        "coder",
+        model_for_agent("coder"),
+        cost,
+        tokens(12_000.0, 3_000.0, 900.0, 0.0, 0.0),
+        Some(Outcome::Succeeded),
+    );
+    session.metadata = metadata.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect();
+    session.time.idle = Some(updated);
+    let message_id = format!("msg_{}_u1", session_id.strip_prefix("ses_").unwrap_or(session_id));
+    let short = session_id.strip_prefix("ses_").unwrap_or(session_id);
+    let transcript = simple_finished(
+        user_msg(&message_id, created, prompt),
+        short,
+        created,
+        updated - MINUTE,
+        "coder",
+        answer,
+        (cost, tokens(12_000.0, 3_000.0, 900.0, 0.0, 0.0), Outcome::Succeeded),
+    );
+    (session, transcript)
+}
+
+fn tool_seed(now: Millis) -> (Vec<SessionInfo>, Vec<(Id, Vec<Message>)>) {
+    let hour = 3_600_000.0;
+    let claude_code: &[(&str, Value)] = &[("origin", json!("banyan-mcp")), ("mcp_client", json!("claude-code"))];
+    let cursor: &[(&str, Value)] = &[("origin", json!("banyan-mcp")), ("mcp_client", json!("cursor"))];
+    let unnamed: &[(&str, Value)] = &[("banyan_task", json!("task_demo_notes"))];
+    let specs = [
+        tool_session(
+            "ses_tool_claude_pricing",
+            "Claude Code: weekend pricing summary for the report",
+            2.0 * hour,
+            0.44,
+            claude_code,
+            "Summarise the weekend pricing changes for the marina report.",
+            "Weekend pricing is summarised here, with the new peak and off-peak rates side by side.",
+            now,
+        ),
+        tool_session(
+            "ses_tool_claude_docs",
+            "Claude Code: draft the marina newsletter section",
+            26.0 * hour,
+            0.31,
+            claude_code,
+            "Draft the newsletter section about the new berths.",
+            "The draft covers the new berths, the fuel dock hours and the guest slip changes.",
+            now,
+        ),
+        tool_session(
+            "ses_tool_cursor_map",
+            "Cursor: berth map pins overlap at low zoom",
+            5.0 * hour,
+            0.27,
+            cursor,
+            "The berth map pins overlap each other at low zoom. Fix the clustering.",
+            "Pins now cluster into a counted marker when they would overlap, spreading out as you zoom in.",
+            now,
+        ),
+        tool_session(
+            "ses_tool_cli_notes",
+            "Command line: check-in notes for the release",
+            3.0 * DAY,
+            0.19,
+            unnamed,
+            "Write the check-in notes for this release.",
+            "The notes list the berth map fix, the pricing summary and the newsletter draft.",
+            now,
+        ),
+    ];
+    let (sessions, transcripts): (Vec<SessionInfo>, Vec<Vec<Message>>) = specs.into_iter().unzip();
+    let messages = sessions.iter().map(|s| s.id.clone()).zip(transcripts).collect();
+    (sessions, messages)
+}
+
 fn project(project: &str, canonical: &str, name: &str, created: Millis, updated: Millis, active: Millis) -> Project {
     Project {
         id: project.to_owned(),
@@ -1190,20 +1391,20 @@ fn limits(now: Millis) -> UsageLimits {
     }
 }
 
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         self.0 >> 33
     }
 
-    fn below(&mut self, limit: usize) -> usize {
+    pub(crate) fn below(&mut self, limit: usize) -> usize {
         (self.next() % limit as u64) as usize
     }
 }
 
-fn pascal(stem: &str) -> String {
+pub(crate) fn pascal(stem: &str) -> String {
     stem.trim_end_matches(".spec")
         .split('-')
         .map(|part| {
@@ -1673,19 +1874,19 @@ fn diffs() -> Vec<FileDiff> {
     ]
 }
 
-struct Builder {
-    now: Millis,
+pub(crate) struct Builder {
+    pub(crate) now: Millis,
     prefix: String,
     seq: u32,
     items: Vec<(u64, u32, Event)>,
 }
 
 impl Builder {
-    fn new(now: Millis, prefix: String) -> Self {
+    pub(crate) fn new(now: Millis, prefix: String) -> Self {
         Self { now, prefix, seq: 0, items: Vec::new() }
     }
 
-    fn push(&mut self, at: u64, kind: &str, data: Value) -> u64 {
+    pub(crate) fn push(&mut self, at: u64, kind: &str, data: Value) -> u64 {
         self.seq += 1;
         let event = Event {
             id: format!("{}_{:04}", self.prefix, self.seq),
@@ -1698,7 +1899,7 @@ impl Builder {
         at
     }
 
-    fn finish(mut self) -> Vec<Beat> {
+    pub(crate) fn finish(mut self) -> Vec<Beat> {
         self.items.sort_by_key(|(at, seq, _)| (*at, *seq));
         let mut previous = 0_u64;
         self.items
@@ -1765,7 +1966,7 @@ fn stream_part(
     at
 }
 
-fn reasoning_stream(
+pub(crate) fn reasoning_stream(
     builder: &mut Builder,
     start: u64,
     session: &str,
@@ -1776,11 +1977,18 @@ fn reasoning_stream(
     stream_part(builder, start, session, message, ordinal, text, true)
 }
 
-fn text_stream(builder: &mut Builder, start: u64, session: &str, message: &str, ordinal: usize, text: &str) -> u64 {
+pub(crate) fn text_stream(
+    builder: &mut Builder,
+    start: u64,
+    session: &str,
+    message: &str,
+    ordinal: usize,
+    text: &str,
+) -> u64 {
     stream_part(builder, start, session, message, ordinal, text, false)
 }
 
-struct ToolSpec<'a> {
+pub(crate) struct ToolSpec<'a> {
     name: &'a str,
     input: Value,
     output: &'a str,
@@ -1789,11 +1997,17 @@ struct ToolSpec<'a> {
     error: Option<Value>,
 }
 
-fn ok_tool<'a>(name: &'a str, input: Value, output: &'a str, metadata: Value, duration: u64) -> ToolSpec<'a> {
+pub(crate) fn ok_tool<'a>(
+    name: &'a str,
+    input: Value,
+    output: &'a str,
+    metadata: Value,
+    duration: u64,
+) -> ToolSpec<'a> {
     ToolSpec { name, input, output, metadata, duration, error: None }
 }
 
-fn bad_tool<'a>(
+pub(crate) fn bad_tool<'a>(
     name: &'a str,
     input: Value,
     output: &'a str,
@@ -1804,7 +2018,14 @@ fn bad_tool<'a>(
     ToolSpec { name, input, output, metadata, duration, error: Some(error) }
 }
 
-fn tool_run(builder: &mut Builder, start: u64, session: &str, message: &str, call: &str, spec: &ToolSpec<'_>) -> u64 {
+pub(crate) fn tool_run(
+    builder: &mut Builder,
+    start: u64,
+    session: &str,
+    message: &str,
+    call: &str,
+    spec: &ToolSpec<'_>,
+) -> u64 {
     let input_text = serde_json::to_string(&spec.input).unwrap_or_default();
     builder.push(
         start,
@@ -1850,7 +2071,14 @@ fn tool_run(builder: &mut Builder, start: u64, session: &str, message: &str, cal
     end
 }
 
-fn step_started(builder: &mut Builder, at: u64, session: &str, message: &str, agent: &str, model: &ModelRef) {
+pub(crate) fn step_started(
+    builder: &mut Builder,
+    at: u64,
+    session: &str,
+    message: &str,
+    agent: &str,
+    model: &ModelRef,
+) {
     builder.push(
         at,
         "session.step.started",
@@ -1865,22 +2093,22 @@ fn step_started(builder: &mut Builder, at: u64, session: &str, message: &str, ag
     );
 }
 
-fn step_streamed(builder: &mut Builder, at: u64, session: &str, message: &str) {
+pub(crate) fn step_streamed(builder: &mut Builder, at: u64, session: &str, message: &str) {
     builder.push(at, "session.step.streamed", json!({"sessionID": session, "assistantMessageID": message}));
 }
 
-struct StepEnd<'a> {
-    finish: &'a str,
-    cost: f64,
-    tokens: Tokens,
-    files: &'a [&'a str],
+pub(crate) struct StepEnd<'a> {
+    pub(crate) finish: &'a str,
+    pub(crate) cost: f64,
+    pub(crate) tokens: Tokens,
+    pub(crate) files: &'a [&'a str],
 }
 
 fn end_spec<'a>(finish: &'a str, cost: f64, end_tokens: Tokens, files: &'a [&'static str]) -> StepEnd<'a> {
     StepEnd { finish, cost, tokens: end_tokens, files }
 }
 
-fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end: &StepEnd<'_>) {
+pub(crate) fn step_ended(builder: &mut Builder, at: u64, session: &str, message: &str, end: &StepEnd<'_>) {
     builder.push(
         at,
         "session.step.ended",
@@ -1911,11 +2139,11 @@ fn next_step(
     step_started(builder, at + 150, session, steps[1], who.0, who.1);
 }
 
-fn usage(builder: &mut Builder, at: u64, session: &str, cost: f64, usage_tokens: Tokens) {
+pub(crate) fn usage(builder: &mut Builder, at: u64, session: &str, cost: f64, usage_tokens: Tokens) {
     builder.push(at, "session.usage.updated", json!({"sessionID": session, "cost": cost, "tokens": usage_tokens}));
 }
 
-fn execution(builder: &mut Builder, at: u64, session: &str, kind: &str) {
+pub(crate) fn execution(builder: &mut Builder, at: u64, session: &str, kind: &str) {
     builder.push(at, kind, json!({"sessionID": session}));
 }
 

@@ -435,6 +435,32 @@ windows("windows leaves a source checkout's runtime alone", () =>
   }),
 )
 
+it.live("a setup install does not use npm and says to download the new setup", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture(
+      () => ({}),
+      "banyancode",
+      false,
+      undefined,
+      (root) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const directory = path.join(root, "Programs", "BanyanCode")
+          yield* fs.makeDirectory(directory, { recursive: true })
+          yield* fs.writeFileString(
+            path.join(directory, "banyancode-setup.json"),
+            JSON.stringify({ installer: "windows-setup", version: "1.2.3" }),
+          )
+          return path.join(directory, "banyancode.exe")
+        }),
+    )
+    expect(test.updater.setupInstalled).toBe(true)
+    expect(yield* test.updater.method()).toBeUndefined()
+    expect(yield* test.updater.check()).toEqual({ type: "unavailable", message: Updater.setupUpdateMessage })
+    expect(test.commands).toEqual([])
+  }),
+)
+
 unix("other platforms never link the running binary", () =>
   Effect.gen(function* () {
     const layout = { cache: "" }

@@ -485,14 +485,17 @@ jobs:
   # `needs: publish` means the main release exists first (latest/next), and
   # `continue-on-error` means a native build failure never blocks or delays
   # the version and npm publishing above. Version and npm publishing are
-  # unchanged.
+  # unchanged. After the zip this job also builds the Windows setup program
+  # from the CLI artifact above (never a second CLI build), tests it with a
+  # silent install and uninstall on the runner, then uploads it.
   #
   # latest/next: the publish job already created the GitHub release, so this
-  # job only uploads the zip and its checksum to it.
+  # job only uploads the zip, its checksum and the setup program to it.
   # dev: the publish job creates no GitHub release (npm `dev` dist-tag
   # only), so this job creates a prerelease release for the tag carrying
-  # only the native Windows package.
-  # dry_run: the package is still built and packed, but nothing is uploaded.
+  # only the native Windows package and setup program.
+  # dry_run: the package and setup program are still built and tested, but
+  # nothing is uploaded.
   native-windows:
     name: Native Windows package
     needs: [version, publish]
@@ -540,7 +543,7 @@ jobs:
 
       - name: Build and package BanyanCode Native (Windows)
         shell: bash
-        run: bun packages/native/script/package.ts --target=windows-x64 --jobs=4
+        run: bun packages/native/script/package.ts --target=windows-x64 --jobs=4 --version="$VERSION"
 
       - name: Save cargo build cache
         if: steps.cache.outputs.cache-hit != 'true'
@@ -549,7 +552,10 @@ jobs:
           path: packages/native/target
           key: native-release-${{ runner.os }}-${{ hashFiles('packages/native/Cargo.lock', 'packages/native/rust-toolchain.toml') }}
 
-      - name: Upload native package to the GitHub release
+      # The zip is uploaded before anything below, in its own step, so a
+      # failed setup compile or test can never stop the zip reaching the
+      # release. The setup upload at the end runs only after its test.
+      - name: Upload native package zip to the GitHub release
         if: env.DRY_RUN != 'true'
         shell: bash
         env:
@@ -564,7 +570,42 @@ jobs:
           else
             gh release create "$TAG" --target "$GITHUB_SHA" --prerelease \
               --title "BanyanCode ${VERSION}" \
-              --notes "BanyanCode ${VERSION}. The main dev build is published to npm (dev dist-tag); this release carries the BanyanCode Native (preview) Windows package." \
+              --notes "BanyanCode ${VERSION}. The main dev build is published to npm (dev dist-tag); this release carries the BanyanCode Native (preview) Windows package and setup program." \
               --repo "$GH_REPO"
           fi
           gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber --repo "$GH_REPO"
+
+      # The setup embeds the unsigned CLI artifact from the build job
+      # directly: this job no longer waits for sign-windows, so a skipped
+      # or failed signing cannot block the native zip uploaded above.
+      - name: Download Windows CLI artifact for the setup program
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-banyancode-windows-x64
+          path: packages/cli/dist/cli-windows-x64
+
+      - name: Build Windows setup program
+        shell: bash
+        run: bun packages/native/script/build-installer.ts --version="$VERSION" --native-zip=packages/native/dist/banyancode-native-windows-x64.zip --cli-dir=packages/cli/dist/cli-windows-x64
+
+      - name: Test Windows setup program with a silent install and uninstall
+        shell: pwsh
+        env:
+          BANYANCODE_INSTALLER_TEST: "1"
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packages/native/installer/test-installer.ps1 -Setup packages/native/dist/banyancode-setup-windows-x64.exe -Version "$env:VERSION"
+
+      # Only reached when the setup build and test above passed: a failed
+      # step stops the job before this upload. The zip was already
+      # uploaded earlier, so a failure here never loses it.
+      - name: Upload setup program to the GitHub release
+        if: success() && env.DRY_RUN != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          SETUP="packages/native/dist/banyancode-setup-windows-x64.exe"
+          ls -la "$SETUP" "$SETUP.sha256"
+          gh release upload "$TAG" "$SETUP" "$SETUP.sha256" --clobber --repo "$GH_REPO"

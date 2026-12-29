@@ -1,8 +1,12 @@
 pub mod chat;
+pub mod context_panel;
+pub mod find;
 pub mod fleet;
 pub mod grove;
+pub mod insight;
 pub mod map;
 pub mod palette;
+pub mod progress;
 pub mod review;
 pub mod sessions;
 pub mod settings;

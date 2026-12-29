@@ -1,10 +1,12 @@
 //! Colours by role, and how they map onto the component kit's theme.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use banyan_client::{RunState, ToolKind};
 use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
-use gpui_kit::{App, Global, Hsla, Rgba, SharedString, Window, px, rgb};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, ElementId, Global, Hsla, Pixels, Rgba, Role, SharedString, TestSupportExt, Window, div, px, rgb};
 
 use crate::settings::{Appearance, CustomScheme, Settings};
 
@@ -14,6 +16,8 @@ macro_rules! palette {
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub struct Palette {
             pub dark: bool,
+            /// Corner sizes from the radius setting. Not a colour role.
+            pub corners: Corners,
             $($(#[$doc])* pub $role: Hsla,)*
         }
 
@@ -28,7 +32,7 @@ macro_rules! palette {
                 }
             }
 
-            fn set(&mut self, role: &str, color: Hsla) {
+            pub fn set(&mut self, role: &str, color: Hsla) {
                 match role {
                     $(stringify!($role) => self.$role = color,)*
                     _ => {}
@@ -69,6 +73,74 @@ palette! {
     soil: "Soil",
     added: "Added lines",
     removed: "Removed lines",
+}
+
+/// Corner sizes, all from the one radius setting. At 0 every size is square.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corners {
+    pub small: Pixels,
+    pub normal: Pixels,
+    pub large: Pixels,
+}
+
+impl Corners {
+    pub fn from_setting(radius: f32) -> Self {
+        let base = radius.clamp(0.0, 16.0);
+        Self { small: px(base * 0.5), normal: px(base), large: px(base * 1.5) }
+    }
+}
+
+impl Default for Corners {
+    fn default() -> Self {
+        Self::from_setting(4.0)
+    }
+}
+
+type ToggleClick = Arc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+/// A square-cornered switch. The kit switch turns into a pill at radius 4 and up, so our own
+/// track takes its corners from the setting too. The callback gets the next checked value.
+pub fn toggle(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
+    p: Palette,
+    on_click: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_click: ToggleClick = Arc::new(on_click);
+    let key_click = on_click.clone();
+    let thumb =
+        div().size(px(14.)).rounded(p.corners.small).flex_none().bg(p.bg).when(checked, |thumb| thumb.ml_auto());
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_selected(checked)
+        .tab_index(0)
+        .flex_none()
+        .w(px(36.))
+        .h(px(20.))
+        .p(px(2.))
+        .flex()
+        .items_center()
+        .rounded(p.corners.normal)
+        .border_1()
+        .border_color(p.line_strong)
+        .bg(if checked { p.accent } else { p.line_strong })
+        .when(disabled, |toggle| toggle.opacity(0.45).cursor_not_allowed())
+        .when(!disabled, |toggle| toggle.cursor_pointer().focus_visible(|toggle| toggle.border_color(p.lime)))
+        .child(thumb)
+        .when(!disabled, |toggle| {
+            toggle.on_click(move |_, window, cx| on_click(!checked, window, cx)).on_key_down(
+                move |event, window, cx| {
+                    if event.keystroke.key == "enter" || event.keystroke.key == " " {
+                        key_click(!checked, window, cx);
+                    }
+                },
+            )
+        })
 }
 
 /// A built-in colour scheme: ten colours each for dark and light, the rest derived.
@@ -137,10 +209,17 @@ impl Scheme {
     }
 
     pub fn palette(&self, dark: bool) -> Palette {
-        let [bg, text, accent, leaf, lime, sky, violet, amber, coral, bark] =
-            if dark { self.dark } else { self.light }.map(|hex| Hsla::from(rgb(hex)));
-        Palette {
+        Palette::from_seeds(if dark { self.dark } else { self.light }, dark)
+    }
+}
+
+impl Palette {
+    /// Mixes every other colour from the ten of a [`Scheme`], in the same order.
+    pub fn from_seeds(seeds: [u32; 10], dark: bool) -> Self {
+        let [bg, text, accent, leaf, lime, sky, violet, amber, coral, bark] = seeds.map(|hex| Hsla::from(rgb(hex)));
+        Self {
             dark,
+            corners: Corners::default(),
             bg,
             raised: mix(bg, text, 0.035),
             lifted: mix(bg, text, 0.075),
@@ -167,9 +246,7 @@ impl Scheme {
             removed: mix(bg, coral, 0.18),
         }
     }
-}
 
-impl Palette {
     pub fn of(cx: &App) -> Self {
         cx.try_global::<Active>().map_or_else(|| SCHEMES[0].palette(true), |active| active.0)
     }
@@ -199,6 +276,134 @@ impl Palette {
             RunState::Failed => self.coral,
             RunState::Interrupted => self.faint,
             RunState::Idle => self.moss,
+        }
+    }
+}
+
+/// Colours for the tree and its islands: seventeen roles, each in three tones
+/// (`pick`), each tone shaded for the top, 0.8 side and 0.62 side faces.
+/// Separate from the interface palette so the tree keeps its own look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneColours {
+    pub tones: [[[Hsla; 3]; 3]; 17],
+}
+
+const FACE_LIGHT: [f32; 3] = [1.0, 0.8, 0.62];
+
+fn scene_tones(bases: [[u32; 3]; 17]) -> [[[Hsla; 3]; 3]; 17] {
+    let mut tones = [[[Hsla::default(); 3]; 3]; 17];
+    for (ix, base) in bases.iter().enumerate() {
+        for (pick, hex) in base.iter().enumerate() {
+            let c = rgb(*hex);
+            for (face, light) in FACE_LIGHT.iter().enumerate() {
+                tones[ix][pick][face] = Rgba { r: c.r * light, g: c.g * light, b: c.b * light, a: c.a }.into();
+            }
+        }
+    }
+    tones
+}
+
+/// Three tones around a middle colour, for the simpler colour choices.
+fn mid_tones(mids: [u32; 17]) -> [[[Hsla; 3]; 3]; 17] {
+    let mut tones = [[[Hsla::default(); 3]; 3]; 17];
+    for (ix, mid) in mids.iter().enumerate() {
+        let c = rgb(*mid);
+        for (pick, f) in [1.3f32, 1.0, 0.75].iter().enumerate() {
+            for (face, light) in FACE_LIGHT.iter().enumerate() {
+                let k = (f * light).min(1.6);
+                tones[ix][pick][face] =
+                    Rgba { r: (c.r * k).min(1.0), g: (c.g * k).min(1.0), b: (c.b * k).min(1.0), a: c.a }.into();
+            }
+        }
+    }
+    tones
+}
+
+fn tone3(base: Hsla) -> [[Hsla; 3]; 3] {
+    let c = base.to_rgb();
+    [1.3f32, 1.0, 0.75].map(|f| {
+        FACE_LIGHT.map(|light| {
+            let k = (f * light).min(1.6);
+            Rgba { r: (c.r * k).min(1.0), g: (c.g * k).min(1.0), b: (c.b * k).min(1.0), a: c.a }.into()
+        })
+    })
+}
+
+impl SceneColours {
+    /// Deep forest: the default tree colours, dark readable on white or black.
+    pub fn deep_forest() -> Self {
+        Self {
+            tones: scene_tones([
+                [0x247d66, 0x1c6858, 0x155a4e],
+                [0x6d4733, 0x55382a, 0x412a21],
+                [0x6a7684, 0x525e6c, 0x3f4a57],
+                [0xd8c79a, 0xbfae82, 0xa08f68],
+                [0xa56c40, 0x7e5131, 0x5b3a25],
+                [0x7fdc74, 0x46bb6c, 0x2a965e],
+                [0x4a9ade, 0x3a80c6, 0x2c68a8],
+                [0xff6f7d, 0xe8566b, 0xcc4259],
+                [0x6faaff, 0x4f8ceb, 0x3a70cf],
+                [0xc28fff, 0xa56ff0, 0x8956d6],
+                [0x8d7d42, 0x75673a, 0x5f5333],
+                [0x7fd4ff, 0x46adf0, 0x2b8ad4],
+                [0xffd24d, 0xf6ab2c, 0xd98a1f],
+                [0x7ee26b, 0x4cc65c, 0x33a84d],
+                [0xff7268, 0xee504a, 0xcf3a39],
+                [0xeeeade, 0xd6d1c1, 0xb8b19f],
+                [0xc4e8fa, 0x9dd3ef, 0x7bb9dc],
+            ]),
+        }
+    }
+
+    pub fn for_choice(choice: crate::settings::TreeColours, palette: &Palette) -> Self {
+        use crate::settings::TreeColours;
+        match choice {
+            TreeColours::DeepForest => Self::deep_forest(),
+            TreeColours::DarkGrass => Self {
+                tones: mid_tones([
+                    0x356b43, 0x6b4a2f, 0x7a8288, 0xd8c79a, 0x8a5a33, 0x6fbb47, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
+                    0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
+                ]),
+            },
+            TreeColours::LightGrass => Self {
+                tones: mid_tones([
+                    0xcfe08f, 0x8a6f4d, 0x9aa0a3, 0xe6d7ae, 0x9c7748, 0x3d6630, 0x4a90c2, 0xe8566b, 0x4f8ceb, 0xa56ff0,
+                    0xa08c4f, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xe8e2d4, 0x9dd3ef,
+                ]),
+            },
+            TreeColours::Golden => Self {
+                tones: mid_tones([
+                    0x356b43, 0x6b4a2f, 0x7a8288, 0xd8c79a, 0x8a5a33, 0xd9a03c, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
+                    0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
+                ]),
+            },
+            TreeColours::Moss => Self {
+                tones: mid_tones([
+                    0x556b2f, 0x5d4630, 0x7a8288, 0xd8c79a, 0x6e4f30, 0x265638, 0x3a80c6, 0xe8566b, 0x4f8ceb, 0xa56ff0,
+                    0x75673a, 0x46adf0, 0xf6ab2c, 0x4cc65c, 0xee504a, 0xd6d1c1, 0x9dd3ef,
+                ]),
+            },
+            TreeColours::Scheme => Self {
+                tones: [
+                    tone3(palette.grass),
+                    tone3(palette.soil),
+                    tone3(palette.muted),
+                    tone3(mix(palette.bg, palette.text, 0.4)),
+                    tone3(palette.wood),
+                    tone3(mix(palette.leaf, palette.bg, 0.1)),
+                    tone3(palette.sky),
+                    tone3(palette.coral),
+                    tone3(palette.sky),
+                    tone3(palette.violet),
+                    tone3(mix(palette.amber, palette.bg, 0.3)),
+                    tone3(palette.sky_light),
+                    tone3(palette.amber),
+                    tone3(palette.lime),
+                    tone3(palette.coral),
+                    tone3(mix(palette.text, palette.bg, 0.15)),
+                    tone3(palette.sky_light),
+                ],
+            },
         }
     }
 }
@@ -291,7 +496,7 @@ impl Global for KitFonts {}
 
 /// Applies the user's colours and window effect to the window and every kit component.
 pub fn install(window: &mut Window, cx: &mut App) {
-    let settings = Settings::get(cx).clone();
+    let settings = crate::own::trial::over(cx);
     window.set_background_appearance(settings.window.backdrop.into());
     let mode = match settings.appearance {
         Appearance::System => ThemeMode::from(window.appearance()),
@@ -299,7 +504,8 @@ pub fn install(window: &mut Window, cx: &mut App) {
         Appearance::Dark => ThemeMode::Dark,
     };
     let scheme = cx.try_global::<Preview>().and_then(|preview| preview.0.clone()).unwrap_or(settings.scheme.clone());
-    let p = effective(&settings, &scheme, mode.is_dark());
+    let mut p = effective(&settings, &scheme, mode.is_dark());
+    p.corners = Corners::from_setting(settings.radius);
     if !cx.has_global::<KitFonts>() {
         let theme = Theme::global(cx);
         cx.set_global(KitFonts(theme.font_family.clone(), theme.mono_font_family.clone()));
@@ -432,5 +638,21 @@ mod tests {
         settings.dark_colors.clear();
         assert_eq!(to_hex(effective(&settings, "own:Mine", true).accent), "#112233");
         assert_eq!(effective(&settings, "own:Gone", true), SCHEMES[0].palette(true));
+    }
+
+    #[test]
+    fn corners_follow_the_setting_and_zero_is_square() {
+        let square = Corners::from_setting(0.0);
+        assert_eq!((square.small, square.normal, square.large), (px(0.0), px(0.0), px(0.0)));
+        let default = Corners::from_setting(4.0);
+        assert_eq!((default.small, default.normal, default.large), (px(2.0), px(4.0), px(6.0)));
+        for radius in [1.0, 4.0, 8.0, 16.0, 40.0] {
+            let corners = Corners::from_setting(radius);
+            let base = radius.min(16.0);
+            assert!(corners.large <= px(base * 1.5), "{radius}");
+            assert!(corners.small <= corners.normal && corners.normal <= corners.large, "{radius}");
+        }
+        assert_eq!(Corners::from_setting(-3.0), square);
+        assert_eq!(Corners::default(), default);
     }
 }

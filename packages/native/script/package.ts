@@ -3,6 +3,7 @@
 //
 //   bun packages/native/script/package.ts [--target=<triple>] [--skip-build]
 //                                         [--outdir=<dir>] [--jobs=<n>]
+//                                         [--version=<version>]
 //
 // Targets are Rust triples (`x86_64-pc-windows-msvc`) or the short names
 // used elsewhere in this repository (`windows-x64`, `linux-x64`,
@@ -114,6 +115,7 @@ if (args.includes("--help") || args.includes("-h")) {
       "  --skip-build         pack the binary already in the cargo target dir",
       "  --outdir <dir>       output directory (default: packages/native/dist)",
       "  --jobs <n>           cargo parallel jobs (default: $CARGO_BUILD_JOBS, then 4)",
+      "  --version <version>  BanyanCode version for the build (default: dev)",
       "  -h, --help           show this help",
     ].join("\n"),
   )
@@ -121,6 +123,11 @@ if (args.includes("--help") || args.includes("-h")) {
 }
 
 const skipBuild = args.includes("--skip-build")
+const appVersion = flag("version")?.trim().replace(/^v/, "")
+if (appVersion !== undefined && !appVersion) {
+  console.error(`--version must not be empty`)
+  process.exit(2)
+}
 const jobs = flag("jobs") ?? process.env.CARGO_BUILD_JOBS ?? "4"
 if (!/^\d+$/.test(jobs)) {
   console.error(`--jobs must be a number, got ${jobs}`)
@@ -148,7 +155,9 @@ const archiveName = `banyancode-native-${target.os === "win32" ? "windows" : tar
 const output = path.join(outdir, archiveName)
 const stage = path.join(outdir, "staging")
 
-console.log(`banyancode-native package: target=${target.triple} jobs=${jobs} skipBuild=${skipBuild}`)
+console.log(
+  `banyancode-native package: target=${target.triple} jobs=${jobs} skipBuild=${skipBuild} version=${appVersion ?? "(dev)"}`,
+)
 
 if (!skipBuild) {
   const build = Bun.spawn(
@@ -156,7 +165,7 @@ if (!skipBuild) {
     {
       cwd: native,
       stdio: ["inherit", "inherit", "inherit"],
-      env: { ...process.env, ...staticRuntime(target) },
+      env: { ...process.env, ...staticRuntime(target), ...(appVersion ? { BANYANCODE_VERSION: appVersion } : {}) },
     },
   )
   const code = await build.exited
@@ -285,8 +294,8 @@ function staticRuntime(target: Target): Record<string, string> {
 async function stageLinux(stagedExe: string) {
   await chmod(stagedExe, 0o755)
   await Bun.write(path.join(stage, "banyancode-native.desktop"), DESKTOP)
-  const icon = path.join(repo, "packages", "desktop", "icons", "prod", "icon.png")
-  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; a full checkout carries packages/desktop/icons/prod`)
+  const icon = path.join(native, "crates", "app", "assets", "icon.png")
+  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; run python script/icon.py from packages/native`)
   await copyFile(icon, path.join(stage, "banyancode-native.png"))
 }
 
@@ -299,8 +308,8 @@ async function stageMacOS() {
   const exe = path.join(macos, target.exe)
   await copyFile(built, exe)
   await chmod(exe, 0o755)
-  const icon = path.join(repo, "packages", "desktop", "icons", "prod", "icon.icns")
-  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; a full checkout carries packages/desktop/icons/prod`)
+  const icon = path.join(native, "crates", "app", "assets", "icon.icns")
+  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; run python script/icon.py from packages/native`)
   await copyFile(icon, path.join(resources, "icon.icns"))
 
   const cargoToml = await Bun.file(path.join(native, "Cargo.toml")).text()

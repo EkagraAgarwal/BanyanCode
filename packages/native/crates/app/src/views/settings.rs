@@ -8,7 +8,6 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, IndexPath, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -16,9 +15,12 @@ use gpui_kit::{
     px, rems,
 };
 
-use crate::settings::{Appearance, Backdrop, CustomScheme, Density, Settings};
+use crate::settings::{
+    Appearance, ArchiveAfter, Backdrop, CustomScheme, Density, Settings, TreeColours, TreeNames, TreeShape,
+};
 use crate::state::{AppState, Connection};
 use crate::theme::{self, Palette, ROLES, SCHEMES};
+use crate::views::find::SHORTCUTS;
 use crate::views::palette::ACTIONS;
 
 const SYSTEM_FONT: &str = "System font";
@@ -31,17 +33,19 @@ enum Section {
     Motion,
     Behaviour,
     Shortcuts,
+    Own,
     About,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str); 7] = [
+    const ALL: [(Self, &'static str); 8] = [
         (Self::Appearance, "Appearance"),
         (Self::Window, "Window"),
         (Self::Text, "Text and shape"),
         (Self::Motion, "Tree and motion"),
         (Self::Behaviour, "Behaviour"),
         (Self::Shortcuts, "Shortcuts"),
+        (Self::Own, "Make it yours"),
         (Self::About, "About"),
     ];
 }
@@ -395,7 +399,7 @@ impl SettingsView {
                         .h(px(34.))
                         .child(
                             div()
-                                .rounded_full()
+                                .rounded(p.corners.normal)
                                 .border_1()
                                 .border_color(p.line_strong)
                                 .child(ColorPicker::new(&role.picker).small()),
@@ -480,9 +484,13 @@ impl SettingsView {
             Backdrop::MicaAlt => "A stronger Mica tint. Needs Windows 11.",
         };
         let area = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Settings, bool)| {
-            Switch::new(id).label(label).checked(on).disabled(off).on_click(move |&on, _, cx| {
-                Settings::change(cx, |s| set(s, on));
-            })
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(theme::toggle(id, label, on, off, p, move |on, _, cx| {
+                    Settings::change(cx, |s| set(s, on));
+                }))
+                .child(div().when(off, |line| line.opacity(0.45)).child(label))
         };
         page()
             .child(heading("Backdrop", p))
@@ -531,7 +539,7 @@ impl SettingsView {
             .child(toggle(
                 "motion",
                 "Motion",
-                "Growing cubes, travelling sap and a slowly turning tree.",
+                "Growing cubes, water that changes colour and smooth camera moves.",
                 effects.motion,
                 p,
                 |s, on| s.effects.motion = on,
@@ -545,12 +553,89 @@ impl SettingsView {
                 |s, on| s.effects.three_d = on,
             ))
             .child(toggle(
-                "scenery",
-                "Other sessions as small trees",
-                "They stand around the tree. Click one to open it.",
-                effects.scenery,
+                "turning",
+                "Turn the tree slowly",
+                "It turns while agents work. The names turn with it.",
+                effects.turning,
                 p,
-                |s, on| s.effects.scenery = on,
+                |s, on| s.effects.turning = on,
+            ))
+            .child(toggle(
+                "water-follows",
+                "Water follows the work",
+                "The water changes faster the more subagents are working.",
+                effects.water_follows,
+                p,
+                |s, on| s.effects.water_follows = on,
+            ))
+            .child(choice_row(
+                "tree-shapes",
+                "Tree shape",
+                "Banyan is wide with hanging roots. Layered stacks its leaves in tiers.",
+                &["Banyan", "Layered"],
+                &["banyan", "layered"],
+                match effects.tree_shape {
+                    TreeShape::Banyan => 0,
+                    TreeShape::Layered => 1,
+                },
+                p,
+                cx,
+                |s, ix| s.effects.tree_shape = if ix == 0 { TreeShape::Banyan } else { TreeShape::Layered },
+            ))
+            .child(choice_row(
+                "tree-colours-row",
+                "Tree colours",
+                "How the tree, its islands and the water are coloured.",
+                &[
+                    "Deep forest",
+                    "Dark grass, light leaves",
+                    "Light grass, dark leaves",
+                    "Dark grass, warm leaves",
+                    "Moss grass, deep leaves",
+                    "Follow the colour scheme",
+                ],
+                &["deep-forest", "dark-grass", "light-grass", "golden", "moss", "scheme"],
+                match effects.tree_colours {
+                    TreeColours::DeepForest => 0,
+                    TreeColours::DarkGrass => 1,
+                    TreeColours::LightGrass => 2,
+                    TreeColours::Golden => 3,
+                    TreeColours::Moss => 4,
+                    TreeColours::Scheme => 5,
+                },
+                p,
+                cx,
+                |s, ix| {
+                    s.effects.tree_colours = match ix {
+                        1 => TreeColours::DarkGrass,
+                        2 => TreeColours::LightGrass,
+                        3 => TreeColours::Golden,
+                        4 => TreeColours::Moss,
+                        5 => TreeColours::Scheme,
+                        _ => TreeColours::DeepForest,
+                    }
+                },
+            ))
+            .child(choice_row(
+                "tree-names-row",
+                "Island names",
+                "Where the names of the islands show.",
+                &["Under the island", "When you click", "Never"],
+                &["under", "click", "never"],
+                match effects.tree_names {
+                    TreeNames::Under => 0,
+                    TreeNames::Click => 1,
+                    TreeNames::Never => 2,
+                },
+                p,
+                cx,
+                |s, ix| {
+                    s.effects.tree_names = match ix {
+                        1 => TreeNames::Click,
+                        2 => TreeNames::Never,
+                        _ => TreeNames::Under,
+                    }
+                },
             ))
     }
 
@@ -589,19 +674,31 @@ impl SettingsView {
                 p,
                 |s, on| s.show_sessions = on,
             ))
+            .child(heading("Archive sessions after", p))
+            .child(h_flex().gap_1().children(ArchiveAfter::ALL.iter().map(|(value, label)| {
+                choice(label, label, settings.archive_after == *value)
+                    .on_click(move |_, _, cx| Settings::change(cx, |s| s.archive_after = *value))
+            })))
+            .child(hint(
+                "Sessions unused for longer than this show in the Archive group. Nothing is archived on the service.",
+                p,
+            ))
     }
 
     fn shortcuts_page(&self, p: Palette, window: &Window) -> Div {
-        page().children(ACTIONS.iter().map(|entry| {
-            let action = (entry.action)();
+        let line = |label: &'static str, make: fn() -> Box<dyn gpui_kit::Action>| {
+            let action = make();
             h_flex()
                 .justify_between()
                 .h(px(32.))
                 .border_b_1()
                 .border_color(p.line)
-                .child(div().text_sm().child(entry.label))
+                .child(div().text_sm().child(label))
                 .children(Kbd::global_binding_for_action(action.as_ref(), window))
-        }))
+        };
+        page()
+            .children(ACTIONS.iter().map(|entry| line(entry.label, entry.action)))
+            .children(SHORTCUTS.iter().map(|shortcut| line(shortcut.label, shortcut.action)))
     }
 
     fn about_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -648,6 +745,7 @@ impl Render for SettingsView {
             Section::Motion => self.motion_page(p, cx).into_any_element(),
             Section::Behaviour => self.behaviour_page(p, cx).into_any_element(),
             Section::Shortcuts => self.shortcuts_page(p, window).into_any_element(),
+            Section::Own => crate::own::hub::page(&self.state, p, cx).into_any_element(),
             Section::About => self.about_page(p, cx).into_any_element(),
         };
         h_flex()
@@ -763,15 +861,38 @@ fn toggle(
     h_flex()
         .gap_3()
         .py_1()
-        .child(Switch::new(id).checked(on).accessibility_label(label).on_click(move |&on, _, cx| {
+        .child(theme::toggle(id, label, on, false, p, move |on, _, cx| {
             Settings::change(cx, |s| set(s, on));
         }))
         .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(label)).child(hint(line, p)))
 }
 
+/// A row of choice buttons under a label, for the tree settings.
+#[allow(clippy::too_many_arguments)]
+fn choice_row(
+    id: &'static str,
+    label: &'static str,
+    line: &'static str,
+    labels: &'static [&'static str],
+    ids: &'static [&'static str],
+    selected: usize,
+    p: Palette,
+    cx: &mut Context<SettingsView>,
+    set: fn(&mut Settings, usize),
+) -> impl IntoElement + use<> {
+    let mut row = h_flex().gap_2().flex_wrap();
+    for (ix, name) in labels.iter().enumerate() {
+        let button = choice(ids[ix], name, ix == selected).on_click(cx.listener(move |_, _, _, cx| {
+            Settings::change(cx, |s| set(s, ix));
+        }));
+        row = row.child(button);
+    }
+    v_flex().id(id).gap_1().py_1().child(div().text_sm().child(label)).child(hint(line, p)).child(row)
+}
+
 /// A scheme drawn in its own colours: a tiny window with text and a few marks.
 fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: Palette) -> gpui_kit::Stateful<Div> {
-    let bar = |color: Hsla, width: f32| div().h(px(4.)).w(px(width)).rounded_full().bg(color);
+    let bar = |color: Hsla, width: f32| div().h(px(4.)).w(px(width)).rounded(p.corners.small).bg(color);
     v_flex()
         .id(id)
         .role(gpui_kit::Role::Button)
@@ -779,7 +900,7 @@ fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: 
         .w(px(118.))
         .p_1()
         .gap_1()
-        .rounded(px(9.))
+        .rounded(p.corners.large)
         .border_1()
         .border_color(if active { p.lime } else { p.line })
         .cursor_pointer()
@@ -790,7 +911,7 @@ fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: 
                 .h(px(58.))
                 .p_2()
                 .gap(px(5.))
-                .rounded(px(6.))
+                .rounded(p.corners.normal)
                 .bg(colors.bg)
                 .border_1()
                 .border_color(colors.line_strong)

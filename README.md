@@ -252,6 +252,9 @@ Type `/` in the TUI to browse every command. The core workflow:
 | `/lsp` | Toggle built-in language servers. |
 | `/yolo` | Toggle automatic permission approval. |
 
+From a terminal, `banyancode desktop [folder]` opens the desktop app for a folder.
+Use `--path` to print where the desktop app is.
+
 ---
 
 ## Configuration

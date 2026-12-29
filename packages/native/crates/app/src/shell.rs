@@ -7,15 +7,18 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement, Subscription,
-    SystemNotification, TestSupportExt, Window, actions, div, px,
+    App, Context, Div, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement,
+    Subscription, SystemNotification, TestSupportExt, Window, actions, div, px,
 };
 
 use crate::alerts::Alerts;
+use crate::own;
 use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{
+    chat, context_panel, find, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline,
+};
 
 actions!(
     banyan,
@@ -31,6 +34,7 @@ actions!(
         ShowFleet,
         ShowReview,
         ShowTerminal,
+        ShowInsight,
         StopAgent,
         GoLive
     ]
@@ -57,9 +61,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("3"), ShowFleet, None),
         KeyBinding::new(main_key!("4"), ShowReview, None),
         KeyBinding::new(main_key!("5"), ShowTerminal, None),
+        KeyBinding::new(main_key!("6"), ShowInsight, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
     ]);
+    find::bind_keys(cx);
 }
 
 pub struct Shell {
@@ -72,9 +78,12 @@ pub struct Shell {
     fleet: Entity<fleet::Fleet>,
     review: Entity<review::Review>,
     terminal: Entity<terminal::Terminal>,
+    insight: Entity<insight::Desk>,
     chat: Entity<chat::Chat>,
+    context: Entity<context_panel::ContextPanel>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
+    find: find::Layers,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,16 +121,22 @@ impl Shell {
             handle.update(cx, |_, window, _| window.activate_window()).ok();
         });
         let focus = cx.focus_handle();
+        own::attach(&state, window, cx);
+        let map = cx.new(|cx| map::CodeMap::new(state.clone(), window, cx));
+        let chat = cx.new(|cx| chat::Chat::new(state.clone(), window, cx));
         let shell = Self {
+            find: find::Layers::new(state.clone(), chat.clone(), map.clone()),
             focus,
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
-            map: cx.new(|cx| map::CodeMap::new(state.clone(), window, cx)),
+            map,
             fleet: cx.new(|cx| fleet::Fleet::new(state.clone(), window, cx)),
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
-            chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
+            insight: cx.new(|cx| insight::Desk::new(state.clone(), window, cx)),
+            chat,
+            context: cx.new(|cx| context_panel::ContextPanel::new(state.clone(), cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
             alerts: Alerts::default(),
@@ -155,7 +170,7 @@ impl Shell {
         self.state.update(cx, |state, cx| state.show(stage, cx));
     }
 
-    fn title_bar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = Settings::get(cx).clone();
         let state = self.state.read(cx);
         let session = state.active.as_ref().and_then(|id| state.store.session(id));
@@ -176,13 +191,12 @@ impl Shell {
             Connection::Lost(_) => ("Reconnecting".to_owned(), p.amber),
             Connection::Failed(_) => ("Not connected".to_owned(), p.coral),
         };
-        let context = state.shown().and_then(|id| state.store.context_used(id));
         TitleBar::new().h(px(44.)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
             h_flex()
                 .w_full()
                 .pr_2()
                 .gap_3()
-                .child(
+                .child(clickable(
                     Button::new("toggle-sessions")
                         .ghost()
                         .small()
@@ -190,31 +204,30 @@ impl Shell {
                         .selected(settings.show_sessions)
                         .tooltip("Sessions")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
-                )
+                ))
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
-                .when_some(context, |bar, used| {
-                    bar.child(div().text_sm().text_color(p.muted).child(format!("{:.0}% of context", used * 100.0)))
-                })
-                .child(
+                .child(clickable(self.context.clone()))
+                .children(own::titlebars(&self.state, window, cx).into_iter().map(clickable))
+                .child(clickable(
                     Button::new("open-palette")
                         .ghost()
                         .small()
                         .icon(IconName::Search)
                         .tooltip("Search commands, sessions and files")
                         .on_click(cx.listener(|this, _, window, cx| palette::open(this.state.clone(), window, cx))),
-                )
-                .child(
+                ))
+                .child(clickable(
                     Button::new("open-settings")
                         .ghost()
                         .small()
                         .icon(IconName::Settings)
                         .tooltip("Settings")
                         .on_click(cx.listener(|this, _, window, cx| settings::open(this.state.clone(), window, cx))),
-                )
-                .child(
+                ))
+                .child(clickable(
                     Button::new("toggle-chat")
                         .ghost()
                         .small()
@@ -222,7 +235,7 @@ impl Shell {
                         .selected(settings.show_chat)
                         .tooltip("Chat")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat)),
-                ),
+                )),
         )
     }
 
@@ -259,16 +272,26 @@ impl Shell {
         )
     }
 
-    fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.state.read(cx).stage;
+    fn stage(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = own::split::main_stage(self.state.read(cx).stage, cx);
+        let insight_on = insight::any_on(cx);
+        let visible: Vec<usize> = Stage::ALL
+            .iter()
+            .enumerate()
+            .filter(|(_, (stage, _))| *stage != Stage::Insight || insight_on)
+            .map(|(ix, _)| ix)
+            .collect();
+        let current_visible = visible.iter().any(|&ix| Stage::ALL[ix].0 == current);
         let handles: Vec<FocusHandle> = self.tab_focus.to_vec();
-        let tabs = Stage::ALL.iter().enumerate().map(|(ix, (stage, label))| {
-            let (stage, label) = (*stage, *label);
+        let tabs = visible.iter().enumerate().map(|(pos, &ix)| {
+            let (stage, label) = Stage::ALL[ix];
             let active = stage == current;
             // One tab stop for the whole list, on the selected tab. Arrows move
             // focus between tabs; Enter or Space chooses the focused one.
-            self.tab_focus[ix].clone().tab_stop(active);
+            // When the selected stage has no tab, the first tab keeps the stop.
+            self.tab_focus[ix].clone().tab_stop(active || (pos == 0 && !current_visible));
             let handles = handles.clone();
+            let visible = visible.clone();
             div()
                 .id(label)
                 .test_support()
@@ -276,13 +299,14 @@ impl Shell {
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
-                .aria_position_in_set(ix + 1)
-                .aria_size_of_set(Stage::ALL.len())
+                .aria_position_in_set(pos + 1)
+                .aria_size_of_set(visible.len())
                 .px_3()
                 .h(px(30.))
                 .flex()
+                .flex_none()
                 .items_center()
-                .rounded(px(7.))
+                .rounded(p.corners.large)
                 .text_sm()
                 .cursor_pointer()
                 .text_color(if active { p.text } else { p.muted })
@@ -291,12 +315,11 @@ impl Shell {
                 .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
                 .child(label)
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    let len = handles.len();
                     let focus = match event.keystroke.key.as_str() {
-                        "left" | "up" => Some((ix + len - 1) % len),
-                        "right" | "down" => Some((ix + 1) % len),
-                        "home" => Some(0),
-                        "end" => Some(len - 1),
+                        "left" | "up" => Some(visible[(pos + visible.len() - 1) % visible.len()]),
+                        "right" | "down" => Some(visible[(pos + 1) % visible.len()]),
+                        "home" => visible.first().copied(),
+                        "end" => visible.last().copied(),
                         _ => None,
                     };
                     if let Some(next) = focus {
@@ -310,34 +333,34 @@ impl Shell {
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
-        let view = match current {
+        let view = |stage| match stage {
             Stage::Grove => panel(&self.grove).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
             Stage::Review => panel(&self.review).into_any_element(),
             Stage::Terminal => panel(&self.terminal).into_any_element(),
+            Stage::Insight => panel(&self.insight).into_any_element(),
         };
+        let row = h_flex().min_h(px(48.)).py(px(5.)).px_3().flex_none().child(
+            h_flex()
+                .id("stage-tabs")
+                .role(Role::TabList)
+                .min_w_0()
+                .flex_wrap()
+                .p(px(3.))
+                .gap(px(2.))
+                .rounded(p.corners.large)
+                .bg(Palette::sheer(p.lifted, cx))
+                .border_1()
+                .border_color(p.line_strong)
+                .children(tabs),
+        );
+        let body = own::split::around(&self.state, current, row.into_any_element(), view, window, cx);
         v_flex()
             .size_full()
             .min_w_0()
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
-            .child(
-                h_flex().min_h(px(48.)).py(px(5.)).px_3().flex_none().child(
-                    h_flex()
-                        .id("stage-tabs")
-                        .role(Role::TabList)
-                        .min_w_0()
-                        .flex_wrap()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .rounded(px(10.))
-                        .bg(Palette::sheer(p.lifted, cx))
-                        .border_1()
-                        .border_color(p.line_strong)
-                        .children(tabs),
-                ),
-            )
-            .child(div().flex_1().min_h_0().child(view))
+            .child(div().flex_1().min_h_0().child(body))
             .when(Settings::get(cx).show_timeline, |stage| {
                 stage.child(
                     div()
@@ -359,12 +382,14 @@ fn panel<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let settings = Settings::get(cx).clone();
-        let stage = self.stage(p, cx).into_any_element();
-        v_flex()
+        let stage = self.stage(p, window, cx).into_any_element();
+        let (footers, overlays) = (own::footers(&self.state, window, cx), own::overlays(&self.state, window, cx));
+        let root = v_flex()
             .id("shell")
+            .relative()
             .track_focus(&self.focus)
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
@@ -380,6 +405,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
+            .on_action(cx.listener(|this, _: &ShowInsight, _, cx| this.show(Stage::Insight, cx)))
             .on_action(cx.listener(|this, _: &GoLive, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))))
             .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
                 this.state.update(cx, |state, cx| {
@@ -388,7 +414,7 @@ impl Render for Shell {
                     }
                 })
             }))
-            .child(self.title_bar(p, cx))
+            .child(self.title_bar(p, window, cx))
             .children(self.connection(p, cx))
             .child(
                 h_flex()
@@ -429,5 +455,14 @@ impl Render for Shell {
                         stage
                     })),
             )
+            .children(footers)
+            .children(overlays);
+        self.find.attach(root, window, cx)
     }
+}
+
+/// Keeps a control on the title bar out of the drag area behind it. Windows takes every press there as a
+/// window move, so without this a click never reaches the control.
+fn clickable(control: impl IntoElement) -> Div {
+    div().flex_none().occlude().child(control)
 }
