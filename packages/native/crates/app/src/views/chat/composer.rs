@@ -131,9 +131,19 @@ impl Composer {
                     this.focus(window, cx);
                     cx.notify();
                 }
-                Signal::Store(Change::Inbox(_) | Change::Session(_) | Change::Sessions | Change::Catalog) => {
+                Signal::Store(Change::Catalog) => {
+                    // A menu opened before the lists arrived fills now, keeping the row already picked.
+                    if this.menu.is_some() {
+                        let picked = this.selected;
+                        this.fill(cx);
+                        if picked < this.entries.len() && !matches!(this.entries[picked].pick, Pick::Heading) {
+                            this.selected = picked;
+                            this.scroll.scroll_to_item(picked, ScrollStrategy::Nearest);
+                        }
+                    }
                     cx.notify()
                 }
+                Signal::Store(Change::Inbox(_) | Change::Session(_) | Change::Sessions) => cx.notify(),
                 Signal::Ask(text) => {
                     this.input.update(cx, |input, cx| input.insert(text.clone(), window, cx));
                     this.focus(window, cx);
