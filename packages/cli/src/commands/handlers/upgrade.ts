@@ -14,6 +14,11 @@ export default Runtime.handler(
     function* (input) {
       intro("Upgrade")
       const updater = yield* Updater.Service
+      if (updater.setupInstalled && Option.isNone(input.method)) {
+        log.error(Updater.setupUpdateMessage)
+        outro("Update stopped")
+        return
+      }
       const method = Option.getOrUndefined(input.method) ?? (yield* updater.method())
       if (!method)
         return yield* Effect.fail(

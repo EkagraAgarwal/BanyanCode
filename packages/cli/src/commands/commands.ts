@@ -99,6 +99,20 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
     prompt: Flag.String("prompt").pipe(Flag.withDescription("Prompt to use"), Flag.optional),
   },
   commands: [
+    Spec.make("desktop", {
+      description: `Open the ${displayName} desktop app for a folder`,
+      params: {
+        directory: Argument.String("directory").pipe(
+          Argument.withDescription("Folder to open in the desktop app"),
+          Argument.optional,
+        ),
+        demo: Flag.Boolean("demo").pipe(Flag.withDescription("Open the scripted demo"), Flag.withDefault(false)),
+        path: Flag.Boolean("path").pipe(
+          Flag.withDescription("Print the desktop app path instead of opening it"),
+          Flag.withDefault(false),
+        ),
+      },
+    }),
     Spec.make("upgrade", {
       description: `Upgrade ${displayName} to the latest or a specific version`,
       aliases: ["update"],
