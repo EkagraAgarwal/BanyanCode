@@ -1,4 +1,5 @@
 use banyan_scene::camera::Camera;
+use banyan_scene::math::Rng;
 use banyan_scene::tree::{Growth, LeafInput, LimbInput, Role, Tree, Voxels};
 use banyan_scene::{v2, v3};
 
@@ -160,6 +161,84 @@ fn a_tree_that_changed_looks_like_one_built_anew() {
     }
 }
 
+#[test]
+fn a_grid_that_followed_every_change_matches_a_fresh_one() {
+    for seed in 0..5 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |limit: usize| (rng.next_u64() % limit as u64) as usize;
+        let (mut known, mut calls) = (limbs(3, Growth::Growing), leaves(40, 3));
+        let mut tree = Tree::new(0.0);
+        let mut voxels = Voxels::default();
+        let mut next = calls.len();
+        for step in 0..40 {
+            match pick(8) {
+                0 if known.len() < 14 => {
+                    let mut fresh = limbs(known.len() + 1, Growth::Growing).pop().expect("a limb");
+                    fresh.parent = Some(pick(known.len()));
+                    fresh.born = step as f32;
+                    known.push(fresh);
+                }
+                1 => {
+                    let limb = pick(known.len());
+                    known[limb].state = [Growth::Done, Growth::Failed, Growth::Waiting, Growth::Growing][pick(4)];
+                    known[limb].ended = (pick(2) == 0).then_some(step as f32);
+                }
+                2 if !calls.is_empty() => {
+                    let call = pick(calls.len());
+                    calls[call].failed ^= true;
+                }
+                3 if !calls.is_empty() => {
+                    let call = pick(calls.len());
+                    calls[call].live ^= true;
+                }
+                4 => calls.truncate(calls.len() - pick(5).min(calls.len())),
+                5 => drop(calls.drain(..pick(3).min(calls.len()))),
+                _ => {
+                    for _ in 0..=pick(6) {
+                        let mut fresh = leaves(1, 1).remove(0);
+                        // One in thirteen names a limb that is not there.
+                        fresh.limb = pick(known.len() * 13 / 12 + 1);
+                        fresh.key = format!("call_{next}");
+                        fresh.born = step as f32;
+                        next += 1;
+                        calls.push(fresh);
+                    }
+                }
+            }
+            tree.sync(&known, &calls);
+            let view = camera(pick(7) as f32, 0.2);
+            let mut fresh = Voxels::default();
+            for (now, motion) in [(step as f32 + 0.3, true), (90.0, false)] {
+                let faces = |voxels: &mut Voxels| -> Vec<_> {
+                    let frame = voxels.facets(&tree, now, &view, motion);
+                    frame.facets.iter().map(|face| (corner_bits(face), face.tone, face.limb, face.leaf)).collect()
+                };
+                assert!(faces(&mut voxels) == faces(&mut fresh), "seed {seed} step {step} motion {motion}");
+            }
+            assert_eq!(voxels.extent(), fresh.extent());
+        }
+    }
+}
+
+#[test]
+fn a_limb_that_finds_its_parent_moves_its_cubes() {
+    let input = |parent: Option<usize>| {
+        let mut known = limbs(3, Growth::Resting);
+        known[2].parent = parent;
+        known
+    };
+    let mut tree = Tree::new(0.0);
+    let mut voxels = Voxels::default();
+    tree.sync(&input(None), &[]);
+    voxels.sync(&tree);
+    tree.sync(&input(Some(1)), &[]);
+    let corners = |voxels: &mut Voxels| -> Vec<[u32; 8]> {
+        voxels.facets(&tree, 20.0, &camera(0.0, 0.0), false).facets.iter().map(corner_bits).collect()
+    };
+    let (updated, fresh) = (corners(&mut voxels), corners(&mut Voxels::default()));
+    assert!(updated == fresh, "the picture still shows the limb where it was before its parent was known");
+}
+
 fn corner_bits(facet: &banyan_scene::tree::Facet) -> [u32; 8] {
     let mut bits = [0u32; 8];
     for (ix, corner) in facet.corners.iter().enumerate() {
@@ -285,4 +364,51 @@ fn facets_and_sync_stay_within_budget() {
     println!("{sync_ms:.3} ms per sync after a change");
     assert!(facets_ms < 2.5, "{facets_ms:.2} ms per facets call");
     assert!(sync_ms < 15.0, "{sync_ms:.2} ms per sync");
+}
+
+#[test]
+fn odd_sessions_still_give_a_sound_tree() {
+    const TIMES: [f32; 7] = [0.0, 3.0, -4.0, 1e9, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+    const STATES: [Growth; 5] = [Growth::Growing, Growth::Waiting, Growth::Resting, Growth::Done, Growth::Failed];
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |limit: usize| (rng.next_u64() % limit as u64) as usize;
+        let known: Vec<LimbInput> = (0..pick(9))
+            .map(|ix| LimbInput {
+                id: ["", "same", "ses_1", "ses_2"][pick(4)].into(),
+                // Itself, a later one or none at all.
+                parent: (pick(4) != 0).then(|| [ix, pick(12), usize::MAX][pick(3)]),
+                born: TIMES[pick(7)],
+                ended: (pick(2) == 0).then(|| TIMES[pick(7)]),
+                state: STATES[pick(5)],
+            })
+            .collect();
+        let mut calls = leaves(pick(60), 10);
+        for call in &mut calls {
+            call.born = TIMES[pick(7)];
+            call.key.truncate(5 + pick(2));
+        }
+        let mut tree = Tree::new(TIMES[pick(7)]);
+        tree.sync(&known, &calls);
+        let mut voxels = Voxels::default();
+        for now in TIMES {
+            for motion in [true, false] {
+                let view = camera(TIMES[pick(7)], TIMES[pick(3)]);
+                for face in voxels.facets(&tree, now, &view, motion).facets {
+                    assert!(face.corners.iter().all(|at| at.x.is_finite() && at.y.is_finite()), "seed {seed}");
+                    assert!(face.tone.light.is_finite() && face.tone.haze.is_finite(), "seed {seed} at {now}");
+                    assert!(face.leaf.is_none_or(|leaf| tree.leaf_key(leaf).is_some()));
+                }
+                voxels.hit(v2(f32::NAN, 3.0));
+                for tag in tree.tags(now, &view) {
+                    assert!(tag.anchor.x.is_finite() && tag.anchor.y.is_finite(), "seed {seed}: a label at {tag:?}");
+                    assert!(tag.alpha.is_finite() && tag.limb < known.len());
+                }
+            }
+        }
+        let (reach, low, high) = voxels.extent();
+        assert!(reach.is_finite() && low.is_finite() && high.is_finite());
+        voxels.rebuild(f32::NAN);
+        voxels.facets(&tree, 1.0, &camera(0.0, 0.0), true);
+    }
 }

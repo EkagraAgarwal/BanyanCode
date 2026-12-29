@@ -28,7 +28,7 @@ impl Tree {
         let view = View::new(camera);
         let tag = |(limb, known): (usize, &Limb)| {
             let grown = progress(now, known.born, GROW_SECONDS);
-            if known.parent.is_none() || grown <= 0.0 {
+            if known.parent.is_none() || grown <= 0.0 || grown.is_nan() {
                 return None;
             }
             let (tip, foot) = (view.at(known.at(1.0)), view.at(known.curve[0]));

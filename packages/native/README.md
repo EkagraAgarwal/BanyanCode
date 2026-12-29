@@ -73,6 +73,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p banyan-app -- --demo
 ```
 
+Timings for the hot paths are in `crates/client/examples/timings.rs` and `crates/scene/examples/timings.rs` (`cargo run --release --example timings -p banyan-client`); the client one prints a digest of the final store, so re-record it only when the store's meaning changes. While a transcript loads, `Store::recent` keeps the events that arrive (90 second window) and `set_messages` replays those at or after the copy's last moment. The tree grid is built incrementally and the code map layout uses a grid; tests in `crates/scene/tests` hold both equal to a fresh build and a plain sweep.
+
 Release builds write the binary to `CARGO_TARGET_DIR` when set.
 On Windows, `crates/app/build.rs` embeds the icon and the version info
 in the exe when a resource compiler is present.

@@ -92,19 +92,42 @@ struct Tip {
     radius: f32,
 }
 
-/// The grid before any tool call: wood and foliage, which a new call leaves as they are.
-#[derive(Default)]
-struct Bare {
-    all: Vec<Cube>,
-    index: Vec<i32>,
-    tips: Vec<Vec<Tip>>,
+/// What a limb's cubes depend on. Its state only colours them, but a finished limb also grows a prop.
+#[derive(PartialEq)]
+struct Origin {
+    id: String,
+    parent: Option<usize>,
+    born: f32,
+    propped: Option<f32>,
 }
 
-/// What the grid was built from: each limb's id, parent, birth and when its aerial root grew, and every tool call.
-#[derive(Default, PartialEq)]
-struct Source {
-    limbs: Vec<(String, Option<usize>, f32, Option<f32>)>,
+impl Origin {
+    fn of(limb: &Limb) -> Self {
+        Self { id: limb.id.clone(), parent: limb.parent, born: limb.born, propped: limb.propped() }
+    }
+
+    fn matches(&self, limb: &Limb) -> bool {
+        self.id == limb.id && self.parent == limb.parent && self.born == limb.born && self.propped == limb.propped()
+    }
+}
+
+/// Whether two tool calls make the same cube. A call that just ended looks no different.
+fn same_call(a: &Leaf, b: &Leaf) -> bool {
+    a.key == b.key
+        && (a.limb, a.twig, a.along, a.offset, a.role, a.born) == (b.limb, b.twig, b.along, b.offset, b.role, b.born)
+}
+
+/// The grid as it was with the last tool call on it and no island yet, and the way back from there. A new
+/// call then only adds its own cube, because where a call goes depends on nothing that came after it.
+#[derive(Default)]
+struct Stage {
+    limbs: Vec<Origin>,
     calls: Vec<Leaf>,
+    /// Every cube. The index follows from their places.
+    cubes: Vec<Cube>,
+    /// For each call the slot it took and the foliage it replaced. None when it found no place.
+    steps: Vec<Option<(u32, Option<Cube>)>>,
+    tips: Vec<Vec<Tip>>,
 }
 
 const fn cell(x: i32, y: i32, z: i32) -> usize {
@@ -116,12 +139,15 @@ const fn inb(x: i32, y: i32, z: i32) -> bool {
 }
 
 /// JS Math.round: halves go toward +infinity.
-fn round_js(v: f32) -> f32 {
-    (v + 0.5).floor()
+fn round_js(v: f32) -> i32 {
+    // Not `floor`: on x86-64 without SSE4.1 that is a library call, and this runs millions of times per build.
+    let moved = v + 0.5;
+    let cut = moved as i32;
+    cut.saturating_sub(i32::from(moved < cut as f32))
 }
 
 fn q(p: V3) -> (i32, i32, i32) {
-    (round_js(p.x / S) as i32 + NX / 2, round_js(p.y / S) as i32 + OY, round_js(p.z / S) as i32 + NZ / 2)
+    (round_js(p.x / S) + NX / 2, round_js(p.y / S) + OY, round_js(p.z / S) + NZ / 2)
 }
 
 pub(super) fn hash3(x: i32, y: i32, z: i32) -> u32 {
@@ -151,11 +177,12 @@ pub struct Voxels {
     occ: Vec<u8>,
     facets_buf: Vec<Facet>,
     sizes: Vec<f32>,
-    built: Source,
-    bare: Bare,
+    built: Stage,
     order: (i8, i8, i8),
     rebuild_at: Option<f32>,
     ripple_span: f32,
+    /// Worked out with the grid, because the view asks for it on every frame.
+    extent: (f32, f32, f32),
 }
 
 impl Default for Voxels {
@@ -167,11 +194,11 @@ impl Default for Voxels {
             occ: Vec::new(),
             facets_buf: Vec::new(),
             sizes: Vec::new(),
-            built: Source::default(),
-            bare: Bare::default(),
+            built: Stage::default(),
             order: (0, 0, 0),
             rebuild_at: None,
             ripple_span: 0.0,
+            extent: extent_of(&[]),
         }
     }
 }
@@ -190,14 +217,14 @@ impl Voxels {
     }
 
     fn matches(&self, tree: &Tree) -> bool {
-        self.built.calls == tree.leaves && self.same_limbs(tree)
+        self.same_limbs(tree)
+            && self.built.calls.len() == tree.leaves.len()
+            && self.built.calls.iter().zip(&tree.leaves).all(|(known, leaf)| same_call(known, leaf))
     }
 
     fn same_limbs(&self, tree: &Tree) -> bool {
         self.built.limbs.len() == tree.limbs.len()
-            && self.built.limbs.iter().zip(&tree.limbs).all(|((id, parent, born, propped), limb)| {
-                *id == limb.id && *parent == limb.parent && *born == limb.born && *propped == limb.propped()
-            })
+            && self.built.limbs.iter().zip(&tree.limbs).all(|(known, limb)| known.matches(limb))
     }
 }
 
@@ -206,10 +233,14 @@ impl Voxels {
         // New cubes come out unsorted; forget the last painter signs so the
         // next facets() call sorts them even at the same angles.
         self.order = (0, 0, 0);
+        let same_limbs = self.same_limbs(tree);
+        let mut built = std::mem::take(&mut self.built);
+        self.load(if same_limbs { &built.cubes } else { &[] });
         self.cubes.clear();
         self.ripple_span = 0.0;
         if tree.limbs.is_empty() {
-            self.built = source(tree);
+            self.extent = extent_of(&[]);
+            self.built = Stage { calls: tree.leaves.clone(), ..Stage::default() };
             return;
         }
         if self.rebuild_at.is_none() {
@@ -217,31 +248,54 @@ impl Voxels {
             // caller restarts it with rebuild() (e.g. toggling the style on).
             self.rebuild_at = Some(clean(tree.opened, 0.0));
         }
-        if !self.same_limbs(tree) {
-            self.grow_bare(tree);
+        if !same_limbs {
+            self.wood(tree);
+            self.roots(tree);
+            built = Stage { limbs: tree.limbs.iter().map(Origin::of).collect(), ..Stage::default() };
+            built.tips = self.clumps(tree);
         }
-        let bare = std::mem::take(&mut self.bare);
-        self.all.clone_from(&bare.all);
-        self.index.clone_from(&bare.index);
-        self.calls(tree, &bare.tips);
+        self.calls(tree, &mut built);
         self.island(tree);
-        self.repair_calls(tree, &bare.tips);
-        self.bare = bare;
-        self.finish(tree);
+        self.repair_calls(tree, &built.tips);
+        self.finish();
+        self.built = built;
     }
 
-    fn grow_bare(&mut self, tree: &Tree) {
+    /// Replaces the whole grid with `cubes`, each in its own cell.
+    fn load(&mut self, cubes: &[Cube]) {
+        if self.index.len() != GRID {
+            self.index.resize(GRID, -1);
+        }
+        for cube in &self.all {
+            self.index[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = -1;
+        }
         self.all.clear();
-        self.index.clear();
-        self.index.resize(GRID, -1);
-        self.wood(tree);
-        self.roots(tree);
-        self.bare.tips = self.clumps(tree);
-        self.bare.all.clone_from(&self.all);
-        self.bare.index.clone_from(&self.index);
+        self.all.extend_from_slice(cubes);
+        for (slot, cube) in cubes.iter().enumerate() {
+            self.index[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = slot as i32;
+        }
     }
 
-    fn finish(&mut self, tree: &Tree) {
+    /// Takes back every call from the first one that changed, then places the rest.
+    fn calls(&mut self, tree: &Tree, built: &mut Stage) {
+        let kept = built.calls.iter().zip(&tree.leaves).take_while(|(known, leaf)| same_call(known, leaf)).count();
+        while built.steps.len() > kept {
+            let Some((slot, before)) = built.steps.pop().flatten() else { continue };
+            if let Some(foliage) = before {
+                self.all[slot as usize] = foliage;
+            } else if let Some(call) = self.all.pop() {
+                self.index[cell(call.x as i32, call.y as i32, call.z as i32)] = -1;
+            }
+        }
+        for (index, leaf) in tree.leaves.iter().enumerate().skip(kept) {
+            built.steps.push(self.try_place(tree, &built.tips, leaf, index));
+        }
+        built.calls.truncate(kept);
+        built.calls.extend_from_slice(&tree.leaves[kept..]);
+        built.cubes.clone_from(&self.all);
+    }
+
+    fn finish(&mut self) {
         self.cubes.clear();
         self.ripple_span = 0.0;
         for cube in &self.all {
@@ -253,7 +307,7 @@ impl Voxels {
                 self.cubes.push(*cube);
             }
         }
-        self.built = source(tree);
+        self.extent = extent_of(&self.cubes);
     }
 
     fn exposed(&self, cube: Cube) -> bool {
@@ -411,16 +465,22 @@ impl Voxels {
         let n = (rad / S).ceil() as i32 + 1;
         let (a, b, c) = q(centre);
         let phase = (hash3(a, b, c) % 97) as f32 / 97.0;
+        // The largest limit any cell can get, with room for rounding.
+        let outside = (rad * 1.05) * (rad * 1.05);
         for gx in a - n..=a + n {
             for gy in b - n..=b + n {
                 for gz in c - n..=c + n {
                     let x = (gx - NX / 2) as f32 * S - centre.x;
                     let y = ((gy - OY) as f32 * S - centre.y) * 1.25;
                     let z = (gz - NZ / 2) as f32 * S - centre.z;
+                    let away = x * x + y * y + z * z;
+                    if away >= outside {
+                        continue;
+                    }
                     let h = hash3(gx, gy, gz);
                     let k = (h % 97) as f32 / 97.0;
                     let limit = rad * (0.84 + 0.2 * k);
-                    if x * x + y * y + z * z >= limit * limit {
+                    if away >= limit * limit {
                         continue;
                     }
                     let shade = 0.62 + 0.42 * ((y + rad) / (2.0 * rad)).clamp(0.0, 1.0) + k * 0.1;
@@ -457,7 +517,7 @@ impl Voxels {
                     continue;
                 }
                 let inner = (1.0 - (dist / e).powi(2)) * 5.0 + rng.unit() * 1.2 - 0.4;
-                let deep = 1 + round_js(inner).max(0.0) as i32;
+                let deep = 1 + round_js(inner).max(0);
                 let born = tree.opened - 9.0;
                 self.set_cube(grass_cube(x, z, 0.93 + rng.unit() * 0.14, born));
                 let last = (deep + 1).min(OY - 1);
@@ -511,12 +571,6 @@ fn random_dir(rng: &mut Rng) -> V3 {
 }
 
 impl Voxels {
-    fn calls(&mut self, tree: &Tree, tips: &[Vec<Tip>]) {
-        for (index, leaf) in tree.leaves.iter().enumerate() {
-            self.try_place(tree, tips, leaf, index);
-        }
-    }
-
     fn tip_for<'a>(tree: &Tree, tips: &'a [Vec<Tip>], leaf: &Leaf) -> Option<&'a Tip> {
         let mine = tips.get(leaf.limb)?;
         let limb = tree.limbs.get(leaf.limb)?;
@@ -529,24 +583,19 @@ impl Voxels {
         })
     }
 
-    fn try_place(&mut self, tree: &Tree, tips: &[Vec<Tip>], leaf: &Leaf, index: usize) -> bool {
-        let Some(tip) = Self::tip_for(tree, tips, leaf).map(|tip| (tip.centre, tip.radius)) else {
-            return false;
-        };
+    /// Puts a call's cube on the grid. Returns the slot it took and the foliage it replaced.
+    fn try_place(&mut self, tree: &Tree, tips: &[Vec<Tip>], leaf: &Leaf, index: usize) -> Option<(u32, Option<Cube>)> {
+        let tip = Self::tip_for(tree, tips, leaf).map(|tip| (tip.centre, tip.radius))?;
         let mut rng = Rng::from_text(&leaf.key);
         for _ in 0..24 {
             let dir = random_dir(&mut rng);
             if let Some((x, y, z)) = self.ray_candidate(tip.0, tip.1, dir) {
-                self.place_call(x, y, z, leaf, index);
-                return true;
+                return Some(self.place_call(x, y, z, leaf, index));
             }
         }
         let dir = random_dir(&mut rng);
-        if let Some((x, y, z)) = self.fallback_cell(tip.0, tip.1, dir) {
-            self.place_call(x, y, z, leaf, index);
-            return true;
-        }
-        false
+        let (x, y, z) = self.fallback_cell(tip.0, tip.1, dir)?;
+        Some(self.place_call(x, y, z, leaf, index))
     }
 
     fn exposed_cube(&self, cube: Cube) -> bool {
@@ -583,7 +632,7 @@ impl Voxels {
                 }
                 let Some(removed) = self.take_cube(x, y, z) else { continue };
                 let placed = match tree.leaves.get(cube.leaf as usize) {
-                    Some(leaf) => self.try_place(tree, tips, leaf, cube.leaf as usize),
+                    Some(leaf) => self.try_place(tree, tips, leaf, cube.leaf as usize).is_some(),
                     None => false,
                 };
                 if !placed {
@@ -611,7 +660,10 @@ impl Voxels {
         Some(cube)
     }
 
-    fn place_call(&mut self, x: i32, y: i32, z: i32, leaf: &Leaf, index: usize) {
+    fn place_call(&mut self, x: i32, y: i32, z: i32, leaf: &Leaf, index: usize) -> (u32, Option<Cube>) {
+        let slot = self.index[cell(x, y, z)];
+        let before = usize::try_from(slot).ok().map(|slot| self.all[slot]);
+        let slot = u32::try_from(slot).unwrap_or(self.all.len() as u32);
         self.set_cube(Cube {
             x: x as u8,
             y: y as u8,
@@ -627,6 +679,7 @@ impl Voxels {
             tip: false,
             prio: 3,
         });
+        (slot, before)
     }
 
     /// First free cell just past the surface on this ray with a free axis
@@ -634,11 +687,13 @@ impl Voxels {
     /// instead can bury the cube in a crevice between clumps.
     fn ray_candidate(&self, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
         let mut last_occ = false;
+        let mut seen = (i32::MIN, 0, 0);
         let mut n = rad * 0.5;
         while n < rad * 2.0 {
             let p = centre + dir * n;
             let (x, y, z) = q(p);
-            if inb(x, y, z) {
+            if (x, y, z) != seen && inb(x, y, z) {
+                seen = (x, y, z);
                 let slot = self.index[cell(x, y, z)];
                 if slot < 0 {
                     if last_occ && self.shows_face(x, y, z, dir) {
@@ -682,6 +737,7 @@ impl Voxels {
             || (dir.z < -0.2 && free[5])
     }
 
+    /// The best free or leafy cell around a clump that shows a face. Of equal ones the first in x, y, z order wins.
     fn fallback_cell(&self, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
         let (a, b, c) = q(centre);
         let n = (rad * 1.7 / S).ceil() as i32 + 1;
@@ -689,9 +745,6 @@ impl Voxels {
         for gx in a - n..=a + n {
             for gy in b - n..=b + n {
                 for gz in c - n..=c + n {
-                    if !inb(gx, gy, gz) {
-                        continue;
-                    }
                     let at = v3((gx - NX / 2) as f32 * S, (gy - OY) as f32 * S, (gz - NZ / 2) as f32 * S);
                     let away = at - centre;
                     let len = away.length();
@@ -699,16 +752,16 @@ impl Voxels {
                         continue;
                     }
                     let score = away.dot(dir) / len - ((len - rad) / rad).abs();
-                    if best.is_some_and(|(known, _)| score <= known) {
+                    // The grid is asked last: most cells already lose on their score, which needs no memory.
+                    let better = best.is_none_or(|(known, _)| score > known);
+                    if !better || !inb(gx, gy, gz) {
                         continue;
                     }
                     let slot = self.index[cell(gx, gy, gz)];
-                    if slot >= 0 && self.all[slot as usize].prio != 1 {
+                    if (slot >= 0 && self.all[slot as usize].prio != 1) || !self.shows_somewhere(gx, gy, gz) {
                         continue;
                     }
-                    if self.shows_somewhere(gx, gy, gz) {
-                        best = Some((score, (gx, gy, gz)));
-                    }
+                    best = Some((score, (gx, gy, gz)));
                 }
             }
         }
@@ -739,11 +792,6 @@ pub fn zoom_at(camera: &mut Camera, at: V2, factor: f32, (least, most): (f32, f3
     pan(camera, (at - camera.viewport * 0.5) * (1.0 - grown));
 }
 
-fn source(tree: &Tree) -> Source {
-    let limb = |limb: &Limb| (limb.id.clone(), limb.parent, limb.born, limb.propped());
-    Source { limbs: tree.limbs.iter().map(limb).collect(), calls: tree.leaves.clone() }
-}
-
 impl Voxels {
     /// Visible faces, back to front, for this moment and camera. Without `motion` nothing pulses or pops in.
     pub fn facets(&mut self, tree: &Tree, now: f32, camera: &Camera, motion: bool) -> VoxelFrame<'_> {
@@ -772,12 +820,16 @@ impl Voxels {
 
     /// How far the cubes reach from the trunk, whichever way the tree is turned, and their lowest and highest point.
     pub fn extent(&self) -> (f32, f32, f32) {
-        let ends = self.cubes.iter().fold((0.0f32, NY, 0), |(reach, low, high), cube| {
-            let (x, z) = ((cube.x as i32 - NX / 2) as f32, (cube.z as i32 - NZ / 2) as f32);
-            (reach.max(x.hypot(z)), low.min(cube.y as i32), high.max(cube.y as i32))
-        });
-        ((ends.0 + 0.5) * S, (ends.1 - OY) as f32 * S, (ends.2 + 1 - OY) as f32 * S)
+        self.extent
     }
+}
+
+fn extent_of(cubes: &[Cube]) -> (f32, f32, f32) {
+    let ends = cubes.iter().fold((0.0f32, NY, 0), |(reach, low, high), cube| {
+        let (x, z) = ((cube.x as i32 - NX / 2) as f32, (cube.z as i32 - NZ / 2) as f32);
+        (reach.max(x.hypot(z)), low.min(cube.y as i32), high.max(cube.y as i32))
+    });
+    ((ends.0 + 0.5) * S, (ends.1 - OY) as f32 * S, (ends.2 + 1 - OY) as f32 * S)
 }
 
 /// The grid as the camera sees it: without perspective, turned a little so three faces of every cube show.
@@ -1050,6 +1102,90 @@ pub(super) fn quad(centre: V2, a: V2, b: V2) -> [V2; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_extent_follows_the_grid() {
+        let mut voxels = Voxels::default();
+        assert_eq!(voxels.extent(), extent_of(&voxels.cubes));
+        for count in [1usize, 4, 9, 0, 2] {
+            let limb = |ix: usize| crate::tree::LimbInput {
+                id: format!("limb {ix}"),
+                parent: ix.checked_sub(1).map(|ix| ix / 2),
+                born: 0.0,
+                ended: Some(2.0),
+                state: Growth::Done,
+            };
+            let mut tree = Tree::new(0.0);
+            tree.sync(&(0..count).map(limb).collect::<Vec<_>>(), &[]);
+            voxels.sync(&tree);
+            assert_eq!(voxels.extent(), extent_of(&voxels.cubes), "{count} limbs");
+        }
+    }
+
+    #[test]
+    fn rounding_without_floor_gives_the_same_cells() {
+        let mut rng = Rng::new(1);
+        let edges = [0.0, -0.0, 0.5, -0.5, 1.5, -1.5, 0.499_999_97, -1e-9, 1e12, -1e12, f32::NAN, f32::INFINITY];
+        let spread = (0..200_000).map(|_| rng.range(-60.0, 60.0)).collect::<Vec<_>>();
+        for v in spread.into_iter().chain(edges).chain((-200..200).map(|ix| ix as f32 * 0.25)) {
+            assert_eq!(round_js(v), (v + 0.5).floor() as i32, "{v}");
+        }
+    }
+
+    /// The search with its tests in reading order.
+    fn slow_fallback(voxels: &Voxels, centre: V3, rad: f32, dir: V3) -> Option<(i32, i32, i32)> {
+        let (a, b, c) = q(centre);
+        let n = (rad * 1.7 / S).ceil() as i32 + 1;
+        let mut best: Option<(f32, (i32, i32, i32))> = None;
+        for gx in a - n..=a + n {
+            for gy in b - n..=b + n {
+                for gz in c - n..=c + n {
+                    if !inb(gx, gy, gz) || !voxels.shows_somewhere(gx, gy, gz) {
+                        continue;
+                    }
+                    let slot = voxels.index[cell(gx, gy, gz)];
+                    if slot >= 0 && voxels.all[slot as usize].prio != 1 {
+                        continue;
+                    }
+                    let at = v3((gx - NX / 2) as f32 * S, (gy - OY) as f32 * S, (gz - NZ / 2) as f32 * S);
+                    let away = at - centre;
+                    let len = away.length();
+                    if len < rad * 0.5 || len > rad * 1.6 || len <= f32::EPSILON {
+                        continue;
+                    }
+                    let score = away.dot(dir) / len - ((len - rad) / rad).abs();
+                    if best.is_none_or(|(known, _)| score > known) {
+                        best = Some((score, (gx, gy, gz)));
+                    }
+                }
+            }
+        }
+        best.map(|(_, found)| found)
+    }
+
+    #[test]
+    fn the_reordered_search_finds_the_same_cell() {
+        let mut found = 0;
+        for seed in 0..4 {
+            let mut rng = Rng::new(seed);
+            let mut voxels = Voxels { index: vec![-1; GRID], ..Voxels::default() };
+            for at in 0..60 {
+                let centre = v3(rng.range(-2.0, 2.0), rng.range(0.5, 4.0), rng.range(-2.0, 2.0));
+                voxels.clump(at % 7, centre, rng.range(0.3, 0.6), 0.0, 0.5, true);
+            }
+            for cube in voxels.all.iter_mut().step_by(3) {
+                cube.prio = 3;
+            }
+            for _ in 0..150 {
+                let centre = v3(rng.range(-6.5, 6.5), rng.range(-0.5, 6.5), rng.range(-6.5, 6.5));
+                let (rad, dir) = (rng.range(0.2, 0.6), random_dir(&mut rng));
+                let cell = voxels.fallback_cell(centre, rad, dir);
+                assert_eq!(cell, slow_fallback(&voxels, centre, rad, dir), "seed {seed} at {centre:?}");
+                found += usize::from(cell.is_some());
+            }
+        }
+        assert!(found > 300, "only {found} searches found a cell");
+    }
 
     #[test]
     fn moving_and_zooming_follow_the_pointer() {
