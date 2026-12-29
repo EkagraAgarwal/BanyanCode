@@ -38,9 +38,9 @@ fn embed_windows() {
     resource.set_version_info(winresource::VersionInfo::FILEVERSION, encoded);
     resource.set_version_info(winresource::VersionInfo::PRODUCTVERSION, encoded);
 
-    // The Electron app icon file is the canonical icon in this repository.
-    // A sparse checkout may not carry it, so a missing file only loses the icon.
-    let icon = manifest_dir.join("../../../desktop/icons/prod/icon.ico");
+    // The banyan icon drawn by script/icon.py into assets. A sparse checkout
+    // may not carry it, so a missing file only loses the icon.
+    let icon = manifest_dir.join("assets/icon.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     if icon.is_file() {
         resource.set_icon(&icon.to_string_lossy());

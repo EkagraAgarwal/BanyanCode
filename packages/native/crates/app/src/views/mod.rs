@@ -6,6 +6,7 @@ pub mod grove;
 pub mod insight;
 pub mod map;
 pub mod palette;
+pub mod progress;
 pub mod review;
 pub mod sessions;
 pub mod settings;

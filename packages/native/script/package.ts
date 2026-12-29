@@ -285,8 +285,8 @@ function staticRuntime(target: Target): Record<string, string> {
 async function stageLinux(stagedExe: string) {
   await chmod(stagedExe, 0o755)
   await Bun.write(path.join(stage, "banyancode-native.desktop"), DESKTOP)
-  const icon = path.join(repo, "packages", "desktop", "icons", "prod", "icon.png")
-  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; a full checkout carries packages/desktop/icons/prod`)
+  const icon = path.join(native, "crates", "app", "assets", "icon.png")
+  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; run python script/icon.py from packages/native`)
   await copyFile(icon, path.join(stage, "banyancode-native.png"))
 }
 
@@ -299,8 +299,8 @@ async function stageMacOS() {
   const exe = path.join(macos, target.exe)
   await copyFile(built, exe)
   await chmod(exe, 0o755)
-  const icon = path.join(repo, "packages", "desktop", "icons", "prod", "icon.icns")
-  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; a full checkout carries packages/desktop/icons/prod`)
+  const icon = path.join(native, "crates", "app", "assets", "icon.icns")
+  if (!existsSync(icon)) throw new Error(`icon not found at ${icon}; run python script/icon.py from packages/native`)
   await copyFile(icon, path.join(resources, "icon.icns"))
 
   const cargoToml = await Bun.file(path.join(native, "Cargo.toml")).text()

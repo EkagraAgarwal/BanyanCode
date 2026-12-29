@@ -15,7 +15,7 @@ use gpui_kit::{
     px, rems,
 };
 
-use crate::settings::{Appearance, Backdrop, CustomScheme, Density, Settings};
+use crate::settings::{Appearance, ArchiveAfter, Backdrop, CustomScheme, Density, Settings};
 use crate::state::{AppState, Connection};
 use crate::theme::{self, Palette, ROLES, SCHEMES};
 use crate::views::find::SHORTCUTS;
@@ -594,6 +594,15 @@ impl SettingsView {
                 settings.show_sessions,
                 p,
                 |s, on| s.show_sessions = on,
+            ))
+            .child(heading("Archive sessions after", p))
+            .child(h_flex().gap_1().children(ArchiveAfter::ALL.iter().map(|(value, label)| {
+                choice(label, label, settings.archive_after == *value)
+                    .on_click(move |_, _, cx| Settings::change(cx, |s| s.archive_after = *value))
+            })))
+            .child(hint(
+                "Sessions unused for longer than this show in the Archive group. Nothing is archived on the service.",
+                p,
             ))
     }
 

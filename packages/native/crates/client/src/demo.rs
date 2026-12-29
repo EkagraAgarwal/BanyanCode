@@ -73,6 +73,9 @@ pub fn seed(now: Millis) -> Seed {
     let (other_sessions, other_messages) = other_seed(now);
     sessions.extend(other_sessions);
     messages.extend(other_messages);
+    let (tool_sessions, tool_messages) = tool_seed(now);
+    sessions.extend(tool_sessions);
+    messages.extend(tool_messages);
     let (files, nodes, edges) = graph();
     Seed {
         sessions,
@@ -1016,6 +1019,97 @@ fn other_seed(now: Millis) -> (Vec<SessionInfo>, Vec<(Id, Vec<Message>)>) {
         sessions.push(session);
         messages.push((id(child_id), transcript));
     }
+    (sessions, messages)
+}
+
+/// Sessions other tools started through the MCP bridge, carrying the
+/// metadata the sessions list groups by.
+#[allow(clippy::too_many_arguments)]
+fn tool_session(
+    session_id: &str,
+    title: &str,
+    updated_age: f64,
+    cost: f64,
+    metadata: &[(&str, Value)],
+    prompt: &str,
+    answer: &str,
+    now: Millis,
+) -> (SessionInfo, Vec<Message>) {
+    let updated = now - updated_age;
+    let created = updated - 1_800_000.0;
+    let mut session = with_meta(
+        sess(session_id, None, "prj_harborlight_marina", r"C:\work\harborlight-marina", title, created, updated),
+        "coder",
+        model_for_agent("coder"),
+        cost,
+        tokens(12_000.0, 3_000.0, 900.0, 0.0, 0.0),
+        Some(Outcome::Succeeded),
+    );
+    session.metadata = metadata.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect();
+    session.time.idle = Some(updated);
+    let message_id = format!("msg_{}_u1", session_id.strip_prefix("ses_").unwrap_or(session_id));
+    let short = session_id.strip_prefix("ses_").unwrap_or(session_id);
+    let transcript = simple_finished(
+        user_msg(&message_id, created, prompt),
+        short,
+        created,
+        updated - MINUTE,
+        "coder",
+        answer,
+        (cost, tokens(12_000.0, 3_000.0, 900.0, 0.0, 0.0), Outcome::Succeeded),
+    );
+    (session, transcript)
+}
+
+fn tool_seed(now: Millis) -> (Vec<SessionInfo>, Vec<(Id, Vec<Message>)>) {
+    let hour = 3_600_000.0;
+    let claude_code: &[(&str, Value)] = &[("origin", json!("banyan-mcp")), ("mcp_client", json!("claude-code"))];
+    let cursor: &[(&str, Value)] = &[("origin", json!("banyan-mcp")), ("mcp_client", json!("cursor"))];
+    let unnamed: &[(&str, Value)] = &[("banyan_task", json!("task_demo_notes"))];
+    let specs = [
+        tool_session(
+            "ses_tool_claude_pricing",
+            "Claude Code: weekend pricing summary for the report",
+            2.0 * hour,
+            0.44,
+            claude_code,
+            "Summarise the weekend pricing changes for the marina report.",
+            "Weekend pricing is summarised here, with the new peak and off-peak rates side by side.",
+            now,
+        ),
+        tool_session(
+            "ses_tool_claude_docs",
+            "Claude Code: draft the marina newsletter section",
+            26.0 * hour,
+            0.31,
+            claude_code,
+            "Draft the newsletter section about the new berths.",
+            "The draft covers the new berths, the fuel dock hours and the guest slip changes.",
+            now,
+        ),
+        tool_session(
+            "ses_tool_cursor_map",
+            "Cursor: berth map pins overlap at low zoom",
+            5.0 * hour,
+            0.27,
+            cursor,
+            "The berth map pins overlap each other at low zoom. Fix the clustering.",
+            "Pins now cluster into a counted marker when they would overlap, spreading out as you zoom in.",
+            now,
+        ),
+        tool_session(
+            "ses_tool_cli_notes",
+            "Command line: check-in notes for the release",
+            3.0 * DAY,
+            0.19,
+            unnamed,
+            "Write the check-in notes for this release.",
+            "The notes list the berth map fix, the pricing summary and the newsletter draft.",
+            now,
+        ),
+    ];
+    let (sessions, transcripts): (Vec<SessionInfo>, Vec<Vec<Message>>) = specs.into_iter().unzip();
+    let messages = sessions.iter().map(|s| s.id.clone()).zip(transcripts).collect();
     (sessions, messages)
 }
 
