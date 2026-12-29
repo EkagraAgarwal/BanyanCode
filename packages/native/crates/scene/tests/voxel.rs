@@ -92,6 +92,15 @@ fn nothing_non_finite_across_angles_and_ages() {
 }
 
 #[test]
+fn a_growing_limb_that_has_grown_is_still() {
+    let tree = tree(5, 80, Growth::Growing);
+    let mut voxels = Voxels::default();
+    voxels.sync(&tree);
+    let frame = voxels.facets(&tree, 60.0, &camera(0.3, 0.2), true);
+    assert!(!frame.moving);
+}
+
+#[test]
 fn settled_tree_with_wind_zero_is_still() {
     let tree = tree(5, 80, Growth::Done);
     let mut voxels = Voxels::default();

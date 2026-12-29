@@ -755,7 +755,7 @@ impl Voxels {
         }
         let view = View::new(camera);
         self.sort_cubes(&view);
-        let moving = self.pass_sizes(tree, now, motion);
+        let moving = self.pass_sizes(now, motion);
         self.emit(tree, now, motion, &view);
         VoxelFrame { facets: &self.facets_buf, moving }
     }
@@ -900,7 +900,7 @@ impl Voxels {
         born_term.min(ripple)
     }
 
-    fn pass_sizes(&mut self, tree: &Tree, now: f32, motion: bool) -> bool {
+    fn pass_sizes(&mut self, now: f32, motion: bool) -> bool {
         if self.occ.len() != GRID {
             self.occ.resize(GRID, 0);
         } else {
@@ -914,10 +914,8 @@ impl Voxels {
         if motion {
             let ripple_done = self.rebuild_at.is_none() || show * 34.0 >= 7.0 + self.ripple_span;
             moving |= !ripple_done;
-            moving |= tree
-                .limbs
-                .iter()
-                .any(|limb| limb.born <= now && matches!(limb.state, Growth::Growing | Growth::Waiting));
+            // A growing limb whose cubes have all reached full size is still:
+            // the size terms below report the growth that is actually animating.
         }
         for ix in 0..self.cubes.len() {
             let cube = self.cubes[ix];

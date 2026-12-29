@@ -51,7 +51,7 @@ pub enum Role {
 }
 
 /// One agent. `parent` is an index into the same slice; the first entry is the lead.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LimbInput {
     pub id: String,
     pub parent: Option<usize>,
@@ -62,7 +62,7 @@ pub struct LimbInput {
 }
 
 /// One tool call.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LeafInput {
     pub key: String,
     pub limb: usize,

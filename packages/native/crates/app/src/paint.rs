@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 use banyan_scene::Camera;
 use banyan_scene::math::V2;
 use banyan_scene::tree::{Facet, Role, Tone};
-use gpui_kit::{FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Rgba, Window, point, px};
+use gpui_kit::{Bounds, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Rgba, Window, point, px};
 
 use crate::theme::Palette;
 
@@ -27,14 +27,25 @@ impl Palette {
             Role::Soil => self.soil,
         }
     }
+}
 
-    pub fn tone(&self, tone: &Tone) -> Hsla {
-        let (color, fog) = (self.role(tone.role).to_rgb(), self.bg.to_rgb());
-        let part = |own: f32, fog: f32| {
-            let lit = (own * tone.light).min(1.0);
-            lit + (fog - lit) * tone.haze.clamp(0.0, 1.0)
-        };
-        Rgba { r: part(color.r, fog.r), g: part(color.g, fog.g), b: part(color.b, fog.b), a: 1.0 }.into()
+/// Where a role sits in a [`Shapes`] colour cache.
+fn role_ix(role: Role) -> usize {
+    match role {
+        Role::Wood => 0,
+        Role::Foliage => 1,
+        Role::Read => 2,
+        Role::Search => 3,
+        Role::Edit => 4,
+        Role::Shell => 5,
+        Role::Verify => 6,
+        Role::Sap => 7,
+        Role::Web => 8,
+        Role::Agent => 9,
+        Role::Attention => 10,
+        Role::Error => 11,
+        Role::Grass => 12,
+        Role::Soil => 13,
     }
 }
 
@@ -63,13 +74,46 @@ pub fn lit(color: Hsla, light: f32) -> Hsla {
 /// Collects shapes and paints every run of one colour as a single path.
 pub struct Shapes {
     origin: Point<Pixels>,
-    palette: Palette,
+    /// Tones are mixed from these per facet, so the palette's colours are
+    /// converted once per frame instead of once per facet.
+    tones: [Rgba; 14],
+    fog: Rgba,
+    clip: Bounds<Pixels>,
     runs: Vec<(u32, Hsla, PathBuilder)>,
 }
 
 impl Shapes {
-    pub fn new(origin: Point<Pixels>, palette: Palette) -> Self {
-        Self { origin, palette, runs: Vec::new() }
+    pub fn new(bounds: Bounds<Pixels>, palette: Palette) -> Self {
+        const ROLES: [Role; 14] = [
+            Role::Wood,
+            Role::Foliage,
+            Role::Read,
+            Role::Search,
+            Role::Edit,
+            Role::Shell,
+            Role::Verify,
+            Role::Sap,
+            Role::Web,
+            Role::Agent,
+            Role::Attention,
+            Role::Error,
+            Role::Grass,
+            Role::Soil,
+        ];
+        let mut tones = [Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }; 14];
+        for role in ROLES {
+            tones[role_ix(role)] = palette.role(role).to_rgb();
+        }
+        Self { origin: bounds.origin, tones, fog: palette.bg.to_rgb(), clip: bounds, runs: Vec::new() }
+    }
+
+    fn tone(&self, tone: &Tone) -> Hsla {
+        let (color, fog) = (self.tones[role_ix(tone.role)], self.fog);
+        let part = |own: f32, fog: f32| {
+            let lit = (own * tone.light).min(1.0);
+            lit + (fog - lit) * tone.haze.clamp(0.0, 1.0)
+        };
+        Rgba { r: part(color.r, fog.r), g: part(color.g, fog.g), b: part(color.b, fog.b), a: 1.0 }.into()
     }
 
     fn at(&self, x: f32, y: f32) -> Point<Pixels> {
@@ -90,7 +134,7 @@ impl Shapes {
 
     /// A cube face. Faces arrive back to front, so their order must hold.
     pub fn facet(&mut self, facet: &Facet) {
-        self.face(facet.corners, self.palette.tone(&facet.tone));
+        self.face(facet.corners, self.tone(&facet.tone));
     }
 
     /// Four corners in either direction; all faces are painted turning the same way.
@@ -105,6 +149,21 @@ impl Shapes {
             corners.reverse();
         }
         let points = corners.map(|corner| self.at(corner.x, corner.y));
+        // The canvas clips to its bounds, so a face wholly outside paints nothing.
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (points[0].x, points[0].x, points[0].y, points[0].y);
+        for point in &points[1..] {
+            min_x = min_x.min(point.x);
+            max_x = max_x.max(point.x);
+            min_y = min_y.min(point.y);
+            max_y = max_y.max(point.y);
+        }
+        if max_x < self.clip.left()
+            || min_x > self.clip.right()
+            || max_y < self.clip.top()
+            || min_y > self.clip.bottom()
+        {
+            return;
+        }
         let path = self.run(color);
         path.move_to(points[0]);
         points[1..].iter().for_each(|point| path.line_to(*point));

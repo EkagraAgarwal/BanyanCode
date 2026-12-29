@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use banyan_client::{Change, Id, MessageBody, Millis, Outcome, Part, RunState, ToolKind, ToolPart, ToolState};
-use banyan_scene::anim::Follow;
+use banyan_scene::anim::{Follow, frame_dt};
 use banyan_scene::camera::Camera;
 use banyan_scene::math::{V2, v2, v3};
 use banyan_scene::tree::{
@@ -29,10 +29,11 @@ use crate::words;
 const NEIGHBOURS: usize = 6;
 const TAG_WIDTH: f32 = 176.0;
 const TAG_HEIGHT: f32 = 44.0;
-/// Animation frames are capped here: the slow sway and falling voxel leaves read
-/// fine at this rate, and a visible window never burns a core redrawing the whole
-/// tree at display rate. Camera drags still render on every mouse move.
-const FRAME_STEP: Duration = Duration::from_millis(100);
+/// Quiet motion (sway, slow rotation, falling leaves) runs at this step: fast
+/// enough that the motion reads smooth, slow enough that a settled camera does
+/// not repaint the whole tree at display rate. Camera moves, growth and the
+/// wind easing run at display rate instead; see `step`.
+const QUIET_STEP: Duration = Duration::from_millis(33);
 
 pub struct Grove {
     state: Entity<AppState>,
@@ -58,10 +59,20 @@ pub struct Grove {
     /// The camera has not been placed yet, so it must not fly in from nowhere.
     fresh: bool,
     frame_task: Option<Task<()>>,
+    /// A display frame is already asked for, so step must not ask twice.
+    next_frame: bool,
+    /// Step wants quiet frames: the sleeping timer keeps waking while this holds.
+    quiet: bool,
+    /// The inputs the tree was last synced from, so a sync that changes nothing
+    /// does not redraw either.
+    limb_inputs: Vec<LimbInput>,
+    leaf_inputs: Vec<LeafInput>,
+    synced_moment: Option<Millis>,
     _subscriptions: Vec<Subscription>,
 }
 
 /// What a limb's label says.
+#[derive(PartialEq)]
 struct LimbNote {
     id: Id,
     name: SharedString,
@@ -92,6 +103,13 @@ impl Grove {
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, _, cx| cx.notify()),
+            // Coming back to the front restarts motion that stopped while away.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.last = Instant::now();
+                    cx.notify();
+                }
+            }),
         ];
         let mut grove = Self {
             state,
@@ -112,6 +130,11 @@ impl Grove {
             saplings: Vec::new(),
             fresh: true,
             frame_task: None,
+            next_frame: false,
+            quiet: false,
+            limb_inputs: Vec::new(),
+            leaf_inputs: Vec::new(),
+            synced_moment: None,
             _subscriptions: subscriptions,
         };
         grove.replant(cx);
@@ -125,6 +148,8 @@ impl Grove {
         self.free = false;
         self.hover = None;
         self.sync(cx);
+        // The clock restarted, so even the same session is a new picture.
+        cx.notify();
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
@@ -193,7 +218,7 @@ impl Grove {
         if limbs.is_empty() {
             limbs.push(LimbInput { id: "seed".into(), parent: None, born: -10.0, ended: None, state: Growth::Resting });
         }
-        self.neighbours = state
+        let neighbours = state
             .store
             .roots()
             .into_iter()
@@ -205,24 +230,69 @@ impl Grove {
                 state: if root.run.is_live() { Growth::Growing } else { Growth::Resting },
             })
             .collect();
+        let changed = self.limb_inputs != limbs
+            || self.leaf_inputs != leaves
+            || self.limbs != notes
+            || self.neighbours != neighbours
+            || self.synced_moment != moment;
         self.tree.sync(&limbs, &leaves);
+        self.limb_inputs = limbs;
+        self.leaf_inputs = leaves;
         self.limbs = notes;
-        cx.notify();
+        self.neighbours = neighbours;
+        self.synced_moment = moment;
+        // A paced frame is already coming and will draw this tree. Notifying
+        // here as well would let every streaming beat redraw, timer or not.
+        if changed && self.frame_task.is_none() && !self.next_frame {
+            cx.notify();
+        }
     }
 
-    /// Asks for the next animation frame, at most one every FRAME_STEP.
-    fn schedule_frame(&mut self, cx: &mut Context<Self>) {
+    /// Wakes every QUIET_STEP while step wants quiet frames. Deadlines are
+    /// anchored, so a late wake shortens the next sleep instead of drifting:
+    /// sleeping a flat step per frame would compound timer and present delays
+    /// and run the quiet motion at half its intended rate.
+    fn schedule_quiet(&mut self, cx: &mut Context<Self>) {
         if self.frame_task.is_some() {
             return;
         }
         self.frame_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(FRAME_STEP).await;
-            this.update(cx, |this, cx| {
-                this.frame_task = None;
-                cx.notify();
-            })
-            .ok();
+            let mut next = Instant::now() + QUIET_STEP;
+            loop {
+                cx.background_executor().timer(next.saturating_duration_since(Instant::now())).await;
+                next += QUIET_STEP;
+                if next <= Instant::now() {
+                    next = Instant::now() + QUIET_STEP;
+                }
+                let keep = this.update(cx, |this, cx| {
+                    cx.notify();
+                    // Drawing asks again; a tree on a hidden tab is not drawn, so its timer ends.
+                    let keep = std::mem::take(&mut this.quiet);
+                    if !keep {
+                        this.frame_task = None;
+                    }
+                    keep
+                });
+                if !keep.unwrap_or(false) {
+                    return;
+                }
+            }
         }));
+    }
+
+    /// Asks for the next display frame, for camera moves and growth.
+    fn schedule_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.next_frame {
+            return;
+        }
+        self.next_frame = true;
+        let this = cx.entity();
+        window.on_next_frame(move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.next_frame = false;
+                cx.notify();
+            });
+        });
     }
 
     /// Advances the camera and the wind, and works out this frame's picture.
@@ -230,7 +300,7 @@ impl Grove {
         let effects = Settings::get(cx).effects;
         let state = self.state.read(cx);
         let time = ((state.moment() - self.zero) / 1000.0) as f32;
-        let dt = self.last.elapsed().as_secs_f32().min(0.05);
+        let dt = frame_dt(self.last.elapsed().as_secs_f32());
         self.last = Instant::now();
 
         let working = self.limbs.iter().any(|limb| limb.state == Growth::Growing);
@@ -253,13 +323,15 @@ impl Grove {
             self.camera.zoom.target = (room.x / (reach * 1.8)).min(room.y / (height * 0.9)).min(170.0);
             self.camera.look_at(v3(0.0, (low + high) * 0.5, 0.0));
         }
-        let mut moving = self.camera.step(if self.fresh || !effects.motion { 10.0 } else { dt });
+        let camera_moving = self.camera.step(if self.fresh || !effects.motion { 10.0 } else { dt });
+        let mut moving = camera_moving;
         self.fresh = size.width <= px(1.0);
         let alive = effects.motion && (working || self.wind.value > 0.0);
         if effects.three_d && self.drag.is_none() {
             self.camera.yaw.snap(self.camera.yaw.value + dt * 0.05 * self.wind.value);
         }
-        moving |= self.voxels.facets(&self.tree, time, &self.camera, alive).moving && state.is_live();
+        let growth = self.voxels.facets(&self.tree, time, &self.camera, alive).moving && state.is_live();
+        moving |= growth;
         self.tags = self.tree.tags(time, &self.camera);
         let neighbours = if effects.scenery { self.neighbours.as_slice() } else { &[] };
         let (behind, known) = saplings(neighbours, &self.camera);
@@ -267,7 +339,15 @@ impl Grove {
         moving |= calming || self.wind.value > 0.0;
         // Motion nobody can see costs a core for nothing: only animate a visible window.
         if moving && effects.motion && window.is_window_active() {
-            self.schedule_frame(cx);
+            if camera_moving || growth || calming {
+                self.quiet = false;
+                self.schedule_next_frame(window, cx);
+            } else {
+                self.quiet = true;
+                self.schedule_quiet(cx);
+            }
+        } else {
+            self.quiet = false;
         }
     }
 
@@ -513,7 +593,7 @@ impl Render for Grove {
                 }
             },
             move |bounds, _, window, cx| {
-                let mut shapes = Shapes::new(bounds.origin, p);
+                let mut shapes = Shapes::new(bounds, p);
                 behind.iter().chain(grove.read(cx).voxels.drawn()).for_each(|facet| shapes.facet(facet));
                 shapes.paint(window);
             },

@@ -79,10 +79,13 @@ in a packaged build.
 - A kept or undone piece in Review is remembered for the life of the app
   window only. After a restart the piece shows as undoable again, although
   the files on disk already match the decision.
-- The Grove animates at a capped frame rate while agents work in a visible
-  window, and stops entirely when nobody works, the window is inactive, or
-  motion is off in settings. A long working session still costs some CPU
-  while the tree sways; nothing is drawn when the session is idle.
+- The Grove moves the camera, growth and session changes at display rate,
+  and the quiet sway, slow rotation and falling leaves at 30 frames a second
+  while agents work in a visible window. It stops entirely when nobody
+  works, the window is inactive, or motion is off in settings, and starts
+  again by itself when the window comes back. Repainting the tree at that
+  rate still costs a large share of one core while agents work, because
+  every frame paints about 6,000 facets; an idle session draws nothing.
 
 ## Layout
 

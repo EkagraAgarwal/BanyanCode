@@ -35,6 +35,18 @@ pub fn progress(now: f32, start: f32, length: f32) -> f32 {
     ((now - start) / length).clamp(0.0, 1.0)
 }
 
+/// The longest span one frame of animation may claim. Longer gaps (a hitch, a
+/// window that stopped drawing) are not owed in full: a quarter of a second of
+/// motion is enough to land smoothly when drawing resumes.
+const MAX_FRAME_DT: f32 = 0.25;
+
+/// How much real time a frame runs. Slow frames keep their full span (up to
+/// [`MAX_FRAME_DT`]) so motion runs at the right speed however often the app
+/// draws; negative and broken spans run nothing.
+pub fn frame_dt(elapsed: f32) -> f32 {
+    if elapsed.is_finite() { elapsed.clamp(0.0, MAX_FRAME_DT) } else { 0.0 }
+}
+
 /// A critically damped follower: moves toward its target without overshoot,
 /// frame-rate independent, and says when it has arrived so the app can stop drawing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -55,7 +67,24 @@ impl Follow {
 
     /// Advances by `dt` seconds. `speed` is roughly how many times a second it closes the gap.
     /// Returns true while still moving.
+    /// A long frame is stepped in slices no longer than a sixtieth of a second,
+    /// so a slow frame lands where fast frames would have: the same easing over
+    /// the same time, whatever the frame step.
     pub fn step(&mut self, dt: f32, speed: f32) -> bool {
+        const SLICE: f32 = 1.0 / 60.0;
+        let slices = if dt > SLICE { (dt / SLICE).ceil() as u32 } else { 1 };
+        let slice = dt / slices as f32;
+        let mut moving = true;
+        for _ in 0..slices {
+            moving = self.slice(slice, speed);
+            if !moving {
+                break;
+            }
+        }
+        moving
+    }
+
+    fn slice(&mut self, dt: f32, speed: f32) -> bool {
         let gap = self.value - self.target;
         let push = (self.velocity + speed * gap) * dt;
         let decay = (-speed * dt).exp();
@@ -108,5 +137,33 @@ mod tests {
             follow.value
         };
         assert!((run(60) - run(240)).abs() < 0.01);
+    }
+
+    #[test]
+    fn follower_matches_at_a_slower_frame_step() {
+        let run = |step: f32, time: f32, speed: f32| {
+            let mut follow = Follow::at(0.0);
+            follow.target = 1.0;
+            let mut left = time;
+            while left > 0.0 {
+                follow.step(frame_dt(step.min(left)), speed);
+                left -= step;
+            }
+            follow.value
+        };
+        for (time, speed) in [(0.5, 9.0), (1.0, 12.0), (2.0, 4.0)] {
+            let fast = run(1.0 / 60.0, time, speed);
+            let slow = run(0.1, time, speed);
+            assert!((fast - slow).abs() < 0.01, "after {time}s at speed {speed}: 60 fps {fast}, slow {slow}");
+        }
+    }
+
+    #[test]
+    fn frame_dt_keeps_slow_frames_honest() {
+        assert_eq!(frame_dt(1.0 / 60.0), 1.0 / 60.0);
+        assert_eq!(frame_dt(0.1), 0.1);
+        assert_eq!(frame_dt(5.0), 0.25);
+        assert_eq!(frame_dt(-1.0), 0.0);
+        assert_eq!(frame_dt(f32::NAN), 0.0);
     }
 }

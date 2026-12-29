@@ -76,7 +76,7 @@ fn spread(tags: &mut [Tag]) {
 }
 
 /// Another session, shown small behind this one.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Neighbour {
     pub id: String,
     /// 0 to 1, how large it grew.

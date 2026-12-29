@@ -16,6 +16,7 @@ use banyan_client::{
     Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
 };
 use banyan_scene::Camera;
+use banyan_scene::anim::frame_dt;
 use banyan_scene::graph::{Cluster, Detail, Edge, EdgeInput, FileInput, Graph};
 use banyan_scene::math::{Rng, V2, V3, v2, v3};
 use gpui_kit::Focusable;
@@ -41,8 +42,8 @@ const TOUCH_MS: Millis = 8_000.0;
 const MAX_HITS: usize = 8;
 /// How often to ask whether the service is done building.
 const BUILD_POLL: Duration = Duration::from_millis(700);
-/// Animation frames are capped here: camera easing and touch fades stay smooth at this rate,
-/// and a settled map asks for no frames at all.
+/// A lit file fades over TOUCH_MS: while it fades the map redraws at this step.
+/// Camera and agent moves run at display rate instead; see `step`.
 const FRAME_STEP: Duration = Duration::from_millis(50);
 /// The camera at rest: over a corner, high enough to read the plan.
 const YAW: f32 = 0.62;
@@ -104,6 +105,8 @@ pub struct CodeMap {
     /// Wakes the map when the oldest lit file goes dark, at the moment beside it.
     fade: Option<(Millis, Task<()>)>,
     frame_task: Option<Task<()>>,
+    /// A display frame is already asked for, so step must not ask twice.
+    next_frame: bool,
     edited: HashSet<u32>,
     notes: HashMap<u32, Note>,
     agents: Vec<Agent>,
@@ -210,6 +213,13 @@ impl CodeMap {
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, _, cx| cx.notify()),
+            // Coming back to the front restarts motion that stopped while away.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.last = Instant::now();
+                    cx.notify();
+                }
+            }),
         ];
         let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 80.0);
         camera.yaw.snap(YAW);
@@ -255,6 +265,7 @@ impl CodeMap {
             touches: Vec::new(),
             fade: None,
             frame_task: None,
+            next_frame: false,
             edited: HashSet::new(),
             notes: HashMap::new(),
             agents: Vec::new(),
@@ -358,7 +369,7 @@ impl CodeMap {
         cx.notify();
     }
 
-    /// Asks for the next animation frame, at most one every FRAME_STEP.
+    /// Asks for the next touch-fade frame, at most one every FRAME_STEP.
     fn schedule_frame(&mut self, cx: &mut Context<Self>) {
         if self.frame_task.is_some() {
             return;
@@ -371,6 +382,21 @@ impl CodeMap {
             })
             .ok();
         }));
+    }
+
+    /// Asks for the next display frame, for camera and agent moves.
+    fn schedule_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.next_frame {
+            return;
+        }
+        self.next_frame = true;
+        let this = cx.entity();
+        window.on_next_frame(move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.next_frame = false;
+                cx.notify();
+            });
+        });
     }
 
     /// Advances the camera and the agents, and works out this frame's picture.
@@ -390,7 +416,7 @@ impl CodeMap {
         if std::mem::take(&mut self.stale) {
             self.sync(cx);
         }
-        let dt = self.last.elapsed().as_secs_f32().min(0.05);
+        let dt = frame_dt(self.last.elapsed().as_secs_f32());
         self.last = Instant::now();
 
         let size = self.bounds.get().size;
@@ -419,8 +445,12 @@ impl CodeMap {
         if let Some(at) = self.hover.as_ref().map(|hover| hover.at) {
             self.hover = pick(&self.blocks, at).map(|ix| Hover { at, ix });
         }
-        if (moving || end.is_some()) && effects.motion && window.is_window_active() {
-            self.schedule_frame(cx);
+        if effects.motion && window.is_window_active() {
+            if moving {
+                self.schedule_next_frame(window, cx);
+            } else if end.is_some() {
+                self.schedule_frame(cx);
+            }
         }
     }
 
@@ -1201,7 +1231,7 @@ impl Render for CodeMap {
                 }
             },
             move |bounds, _, window, _| {
-                let mut shapes = Shapes::new(bounds.origin, p);
+                let mut shapes = Shapes::new(bounds, p);
                 city::paint(&picture, &mut shapes);
                 shapes.paint(window);
             },
