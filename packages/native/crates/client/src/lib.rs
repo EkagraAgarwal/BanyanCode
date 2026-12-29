@@ -30,6 +30,7 @@ pub mod place;
 pub mod pty;
 pub mod runtime;
 pub mod seen;
+pub mod session_tools;
 pub mod store;
 pub mod stress;
 pub mod watch;
