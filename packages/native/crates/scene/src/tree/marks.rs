@@ -129,6 +129,9 @@ impl Tree {
 fn bucket(drawn: &[Facet]) -> HashMap<(i32, i32), Vec<usize>> {
     let mut map: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     for (ix, facet) in drawn.iter().enumerate() {
+        if facet.tone.role.is_animal() {
+            continue;
+        }
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for c in &facet.corners {
             x0 = x0.min(c.x);

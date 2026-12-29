@@ -302,6 +302,66 @@ fn centroid(corners: [banyan_scene::V2; 4]) -> banyan_scene::V2 {
     sum * 0.25
 }
 
+fn facet_bits(facets: &[banyan_scene::tree::Facet]) -> Vec<String> {
+    facets
+        .iter()
+        .map(|facet| {
+            let corners: Vec<u32> =
+                facet.corners.iter().flat_map(|corner| [corner.x.to_bits(), corner.y.to_bits()]).collect();
+            format!(
+                "{:?}/{:?}/{}/{:?}/{:?}/{}",
+                facet.tone.role, facet.tone.pick, facet.tone.face, facet.limb, facet.leaf, facet.island
+            ) + &format!("{corners:?}")
+        })
+        .collect()
+}
+
+#[test]
+fn animals_off_keeps_the_exact_tree() {
+    for shape in [Shape::Banyan, Shape::Layered] {
+        let tree = tree(6, 24, Growth::Growing);
+        let cam = camera(0.4, 0.25);
+        let mut plain = Voxels::default();
+        plain.sync(&tree, shape);
+        let mut off = Voxels::default();
+        off.sync_with(&tree, shape, false);
+        plain.facets(&tree, shape, 60.0, &cam, false, 1.0);
+        off.facets(&tree, shape, 60.0, &cam, false, 1.0);
+        assert_eq!(plain.extent(), off.extent());
+        assert_eq!(facet_bits(plain.drawn()), facet_bits(off.drawn()));
+        assert_eq!(
+            tree.tags(60.0, plain.drawn(), |ix| plain.shown(ix), |_| 120.0),
+            tree.tags(60.0, off.drawn(), |ix| off.shown(ix), |_| 120.0)
+        );
+    }
+}
+
+#[test]
+fn animals_keep_the_extent_and_names_and_are_not_island() {
+    for shape in [Shape::Banyan, Shape::Layered] {
+        for subs in 1..=12 {
+            let tree = tree(subs + 1, 20, Growth::Growing);
+            let cam = camera(0.4, 0.25);
+            let mut plain = Voxels::default();
+            plain.sync_with(&tree, shape, false);
+            plain.facets(&tree, shape, 60.0, &cam, false, 1.0);
+            let mut with = Voxels::default();
+            with.sync_with(&tree, shape, true);
+            with.facets(&tree, shape, 60.0, &cam, false, 1.0);
+            assert_eq!(plain.extent(), with.extent(), "{shape:?} {subs}");
+            assert_eq!(
+                tree.tags(60.0, plain.drawn(), |ix| plain.shown(ix), |_| 120.0),
+                tree.tags(60.0, with.drawn(), |ix| with.shown(ix), |_| 120.0),
+                "{shape:?} {subs}"
+            );
+            assert!(with.drawn().iter().any(|facet| facet.tone.role.is_animal()), "{shape:?} {subs}");
+            for facet in with.drawn().iter().filter(|facet| facet.tone.role.is_animal()) {
+                assert!(!facet.island, "{shape:?} {subs} animal marked as island");
+            }
+        }
+    }
+}
+
 #[test]
 fn what_an_agent_does_shows_beside_its_tree() {
     let roles = |state: Growth| {

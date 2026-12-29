@@ -73,6 +73,23 @@ pub enum Role {
     Signal,
     /// The little figure standing on a subagent island.
     Worker,
+    /// Small perch bird on a branch.
+    Bird,
+    /// Fox standing on the lead island.
+    Fox,
+    /// Rabbit on a subagent's island.
+    Rabbit,
+    /// Turtle by the pond.
+    Turtle,
+    /// One cube in the pond.
+    Fish,
+}
+
+impl Role {
+    /// Decorative animals; they never count as island, state or extent.
+    pub fn is_animal(self) -> bool {
+        matches!(self, Self::Bird | Self::Fox | Self::Rabbit | Self::Turtle | Self::Fish)
+    }
 }
 
 /// One agent. `parent` is an index into the same slice; the first entry is the lead.

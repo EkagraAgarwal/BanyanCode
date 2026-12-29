@@ -74,11 +74,15 @@ pub struct Grove {
     raw_tags: Vec<Tag>,
     /// The painted shapes of the last picture, kept while the same picture shows.
     picture: Rc<RefCell<Option<Picture>>>,
+    /// Local clock read at most once a minute, when a frame is drawn anyway.
+    clock_hour: u32,
+    clock_month: u32,
+    clock_at: Instant,
     _subscriptions: Vec<Subscription>,
 }
 
-/// The camera (focus, yaw, pitch, zoom, viewport), shape, motion and how fast the water changes.
-type Drawn = ([f32; 8], Shape, bool, f32);
+/// The camera (focus, yaw, pitch, zoom, viewport), shape, motion, animals and water speed.
+type Drawn = ([f32; 8], Shape, bool, bool, f32);
 
 struct Picture {
     bounds: Bounds<Pixels>,
@@ -136,6 +140,7 @@ impl Grove {
                 }
             }),
         ];
+        let (clock_hour, clock_month) = local_clock();
         let mut grove = Self {
             state,
             tree: Tree::new(0.0),
@@ -164,6 +169,9 @@ impl Grove {
             alive: false,
             raw_tags: Vec::new(),
             picture: Rc::default(),
+            clock_hour,
+            clock_month,
+            clock_at: Instant::now(),
             _subscriptions: subscriptions,
         };
         grove.camera.yaw.snap(tree::RESTING.0);
@@ -324,6 +332,12 @@ impl Grove {
         let time = ((state.moment() - self.zero) / 1000.0) as f32;
         let dt = frame_dt(self.last.elapsed().as_secs_f32());
         self.last = Instant::now();
+        if self.clock_at.elapsed() >= Duration::from_secs(60) {
+            let (hour, month) = local_clock();
+            self.clock_hour = hour;
+            self.clock_month = month;
+            self.clock_at = Instant::now();
+        }
 
         let working = self.limbs.iter().any(|limb| limb.state == Growth::Growing);
         self.wind.target = if effects.motion && state.is_live() && working { 1.0 } else { 0.0 };
@@ -338,7 +352,7 @@ impl Grove {
             TreeShape::Banyan => Shape::Banyan,
             TreeShape::Layered => Shape::Layered,
         };
-        self.voxels.sync(&self.tree, shape);
+        self.voxels.sync_with(&self.tree, shape, effects.animals);
         if !self.free {
             // Fits however the tree is turned. Labels may cover the tips of the limbs; a larger tree is worth more.
             let (reach, low, high) = self.voxels.extent();
@@ -370,7 +384,7 @@ impl Grove {
         let [x, y, z] = [0, 1, 2].map(|axis: usize| camera.focus[axis].value);
         let view =
             [x, y, z, camera.yaw.value, camera.pitch.value, camera.zoom.value, size.width.into(), size.height.into()];
-        let wanted = (view, shape, alive, flow);
+        let wanted = (view, shape, alive, effects.animals, flow);
         let due = self.growing || (self.alive && self.drawn_at.elapsed() + QUIET_STEP / 8 >= QUIET_STEP);
         let due_names = self.growing || self.drawn_for != Some(wanted);
         if due || due_names {
@@ -708,13 +722,45 @@ fn role_of(kind: ToolKind) -> Role {
     }
 }
 
+/// Local hour (0..23) and month (1..12) of the computer's clock.
+fn local_clock() -> (u32, u32) {
+    let at = now();
+    let local = at + words::local_offset(at);
+    let secs = (local / 1000.0).floor() as i64;
+    let day = secs.div_euclid(86_400);
+    #[cfg(feature = "driver")]
+    let hour = std::env::var("BANYANCODE_DEMO_HOUR")
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .map_or(secs.rem_euclid(86_400) as u32 / 3600, |hour| hour % 24);
+    #[cfg(not(feature = "driver"))]
+    let hour = secs.rem_euclid(86_400) as u32 / 3600;
+    (hour, month_of_day(day))
+}
+
+/// Month 1..12 for days since 1970-01-01.
+fn month_of_day(days: i64) -> u32 {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    (if mp < 10 { mp + 3 } else { mp - 9 }) as u32
+}
+
 impl Render for Grove {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step(window, cx);
         let p = Palette::of(cx);
         let (known, this) = (self.bounds.clone(), cx.entity());
         let grove = this.clone();
-        let colours = SceneColours::for_choice(Settings::get(cx).effects.tree_colours, &p);
+        let effects = Settings::get(cx).effects;
+        let mut colours = SceneColours::for_choice(effects.tree_colours, &p);
+        colours = colours.in_season(effects.tree_season, self.clock_month);
+        if effects.day_night {
+            colours = colours.at_hour(self.clock_hour);
+        }
         let scene = canvas(
             move |bounds, window, _| {
                 if known.replace(bounds) != bounds {

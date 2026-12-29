@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use crate::settings::{
-    Appearance, ArchiveAfter, Backdrop, CustomScheme, Density, Settings, TreeColours, TreeNames, TreeShape,
+    Appearance, ArchiveAfter, Backdrop, CustomScheme, Density, Settings, TreeColours, TreeNames, TreeSeason, TreeShape,
 };
 use crate::state::{AppState, Connection};
 use crate::theme::{self, Palette, ROLES, SCHEMES};
@@ -568,6 +568,22 @@ impl SettingsView {
                 p,
                 |s, on| s.effects.water_follows = on,
             ))
+            .child(toggle(
+                "day-night",
+                "Day and night",
+                "The tree colours follow the time of day. The rest of the window stays the same.",
+                effects.day_night,
+                p,
+                |s, on| s.effects.day_night = on,
+            ))
+            .child(toggle(
+                "animals",
+                "Animals",
+                "Small animals sit on the islands. They stay still when motion is off.",
+                effects.animals,
+                p,
+                |s, on| s.effects.animals = on,
+            ))
             .child(choice_row(
                 "tree-shapes",
                 "Tree shape",
@@ -613,6 +629,33 @@ impl SettingsView {
                         4 => TreeColours::Moss,
                         5 => TreeColours::Scheme,
                         _ => TreeColours::DeepForest,
+                    }
+                },
+            ))
+            .child(choice_row(
+                "tree-season-row",
+                "Season",
+                "A seasonal palette for the leaves and grass. Follow the date uses the northern calendar by month.",
+                &["Off", "Follow the date", "Spring", "Summer", "Autumn", "Winter"],
+                &["off", "date", "spring", "summer", "autumn", "winter"],
+                match effects.tree_season {
+                    TreeSeason::Off => 0,
+                    TreeSeason::Date => 1,
+                    TreeSeason::Spring => 2,
+                    TreeSeason::Summer => 3,
+                    TreeSeason::Autumn => 4,
+                    TreeSeason::Winter => 5,
+                },
+                p,
+                cx,
+                |s, ix| {
+                    s.effects.tree_season = match ix {
+                        1 => TreeSeason::Date,
+                        2 => TreeSeason::Spring,
+                        3 => TreeSeason::Summer,
+                        4 => TreeSeason::Autumn,
+                        5 => TreeSeason::Winter,
+                        _ => TreeSeason::Off,
                     }
                 },
             ))
