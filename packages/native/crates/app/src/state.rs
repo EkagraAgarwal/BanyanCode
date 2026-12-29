@@ -867,6 +867,17 @@ impl AppState {
         );
     }
 
+    /// Re-reads the agent list after a settings change.
+    pub fn refresh_agents(&mut self, cx: &mut Context<Self>) {
+        self.load_part(Part::Agents, cx);
+    }
+
+    /// Re-reads models and providers after asking the service for a fresh list.
+    pub fn refresh_models(&mut self, cx: &mut Context<Self>) {
+        self.load_part(Part::Models, cx);
+        self.load_part(Part::Providers, cx);
+    }
+
     fn load_part(&mut self, part: Part, cx: &mut Context<Self>) {
         let change = Change::Catalog;
         match part {

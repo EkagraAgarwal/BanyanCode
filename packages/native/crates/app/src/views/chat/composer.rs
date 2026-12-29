@@ -1,11 +1,12 @@
 //! Where the user writes: attachments, commands, file search, model and agent.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use banyan_client::api::{Delivery, Prompt, PromptFile};
-use banyan_client::{Change, Id, ModelInfo, ModelRef};
+use banyan_client::{Change, Id, ModelRef};
 use base64::Engine;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -14,13 +15,15 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{IconName, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, MouseDownEvent, Pixels,
-    Point, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, Image, MouseDownEvent,
+    Pixels, Point, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, div, px, size,
+    uniform_list,
 };
 
 use rustc_hash::FxHashMap;
 
 use super::MEASURE;
+use super::picture::{self, Preview};
 use crate::state::{AppState, Signal};
 use crate::theme::Palette;
 
@@ -56,6 +59,7 @@ struct Entry {
 struct Attached {
     label: SharedString,
     file: PromptFile,
+    picture: Option<Arc<Image>>,
 }
 
 #[derive(Clone, Default)]
@@ -400,54 +404,16 @@ impl Composer {
             }
             Some(Menu::Models) => {
                 let query = self.search.read(cx).value().to_lowercase();
-                let mut models: Vec<_> = state
-                    .store
-                    .models
-                    .iter()
-                    .filter(|model| model.enabled)
-                    .filter(|model| {
-                        format!("{} {} {}", model.provider, model.name, model.id).to_lowercase().contains(&query)
+                crate::views::model_list::rows(state, &query)
+                    .into_iter()
+                    .map(|row| {
+                        let pick = match row.model {
+                            Some(model) => Pick::Model(model),
+                            None => Pick::Heading,
+                        };
+                        entry(row.label, row.detail, pick)
                     })
-                    .collect();
-                models.sort_by(|a, b| a.provider.cmp(&b.provider).then_with(|| a.name.cmp(&b.name)));
-                let mut entries = Vec::with_capacity(models.len() + 8);
-                let row = |model: &ModelInfo| {
-                    entry(
-                        model.name.clone(),
-                        match model.variants.len() {
-                            0 => String::new(),
-                            1 => "1 variant".to_owned(),
-                            many => format!("{many} variants"),
-                        },
-                        Pick::Model(ModelRef { id: model.id.clone(), provider: model.provider.clone(), variant: None }),
-                    )
-                };
-                let favourites: Vec<_> = state
-                    .favourites
-                    .iter()
-                    .filter_map(|wanted| {
-                        models.iter().find(|model| model.id == wanted.id && model.provider == wanted.provider)
-                    })
-                    .map(|model| row(model))
-                    .collect();
-                if !favourites.is_empty() {
-                    entries.push(entry("Favourites".to_owned(), String::new(), Pick::Heading));
-                    entries.extend(favourites);
-                }
-                let mut provider = "";
-                for model in models {
-                    if model.provider != provider {
-                        provider = &model.provider;
-                        let name = state.store.providers.iter().find(|known| known.id == provider);
-                        entries.push(entry(
-                            name.map_or_else(|| provider.to_owned(), |known| known.name.clone()),
-                            String::new(),
-                            Pick::Heading,
-                        ));
-                    }
-                    entries.push(row(model));
-                }
-                entries
+                    .collect()
             }
             Some(Menu::Variants) => match self.model(cx) {
                 Some(current) => {
@@ -517,10 +483,13 @@ impl Composer {
                 let start = cursor - file_query(&value[..cursor]).map_or(0, |query| query.len() + 1);
                 let text = format!("{}@{path} {}", &value[..start], &value[cursor..]);
                 let directory = self.state.read(cx).directory.clone();
+                let full = Path::new(&directory).join(&path);
                 self.attached.push(Attached {
                     label: path.clone().into(),
-                    file: PromptFile { uri: file_uri(&Path::new(&directory).join(&path)), name: Some(path) },
+                    file: PromptFile { uri: file_uri(&full), name: Some(path) },
+                    picture: None,
                 });
+                self.look_at(vec![full], cx);
                 self.write(text, window, cx);
             }
             Pick::Model(model) => self.state.update(cx, |state, cx| match state.shown().cloned() {
@@ -557,9 +526,31 @@ impl Composer {
             self.attached.push(Attached {
                 label: name.clone().into(),
                 file: PromptFile { uri: file_uri(path), name: Some(name) },
+                picture: None,
             });
         }
+        self.look_at(paths.to_vec(), cx);
         cx.notify();
+    }
+
+    /// Reads attached image files for their previews. The attachment itself does not wait for it.
+    fn look_at(&self, mut paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        paths.retain(|path| picture::is_picture(path));
+        for path in paths {
+            let uri = file_uri(&path);
+            let read = cx.background_executor().spawn(async move { picture::read(&path) });
+            cx.spawn(async move |this, cx| {
+                let Some(image) = read.await else { return };
+                this.update(cx, |this, cx| {
+                    for attached in this.attached.iter_mut().filter(|attached| attached.file.uri == uri) {
+                        attached.picture = Some(image.clone());
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Takes images and copied files. Plain text is left to the input.
@@ -574,6 +565,7 @@ impl Composer {
                     self.attached.push(Attached {
                         label: name.clone().into(),
                         file: PromptFile { uri: format!("data:{mime};base64,{data}"), name: Some(name) },
+                        picture: Some(Arc::new(image.clone())),
                     });
                 }
                 ClipboardEntry::ExternalPaths(paths) => self.attach_paths(paths.paths(), cx),
@@ -803,20 +795,27 @@ impl Render for Composer {
             );
         let queued = self.queued(p, cx);
         let attached = h_flex().flex_wrap().gap_1().children(self.attached.iter().enumerate().map(|(ix, attached)| {
-            h_flex()
-                .gap_1()
-                .pl_2()
-                .rounded(p.corners.normal)
-                .border_1()
-                .border_color(p.line_strong)
-                .text_xs()
-                .child(div().max_w(px(220.)).truncate().child(attached.label.clone()))
-                .child(Button::new(("detach", ix)).ghost().xsmall().icon(IconName::Close).tooltip("Remove").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.attached.remove(ix);
-                        cx.notify();
-                    }),
-                ))
+            let remove = Button::new(("detach", ix)).ghost().xsmall().icon(IconName::Close).tooltip("Remove").on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.attached.remove(ix);
+                    cx.notify();
+                }),
+            );
+            let Some(image) = attached.picture.clone() else {
+                return h_flex()
+                    .gap_1()
+                    .pl_2()
+                    .rounded(p.corners.normal)
+                    .border_1()
+                    .border_color(p.line_strong)
+                    .text_xs()
+                    .child(div().max_w(px(220.)).truncate().child(attached.label.clone()))
+                    .child(remove);
+            };
+            div()
+                .relative()
+                .child(Preview::new(("preview", ix), image, attached.label.clone(), size(px(96.), px(64.))))
+                .child(div().absolute().top_1().right_1().rounded(p.corners.normal).bg(p.raised).child(remove))
         }));
         let menu = self.menu_list(p, cx);
         div().flex_none().w_full().flex().justify_center().px_3().pb_3().child(

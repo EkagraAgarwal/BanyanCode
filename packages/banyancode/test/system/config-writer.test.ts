@@ -91,6 +91,10 @@ describe("banyancode config writers", () => {
       await updateAgentOverride(target, "coder", { model: null, thinking: null, variant: null })
       parsed = parseJsonc(await read(file)) as any
       expect(parsed.agent.coder).toEqual({ enabled: true, prompt: "You are a focused coder." })
+
+      await updateAgentPrompt(target, "coder", "  \n")
+      parsed = parseJsonc(await read(file)) as any
+      expect(parsed.agent.coder).toEqual({ enabled: true })
     })
   })
 

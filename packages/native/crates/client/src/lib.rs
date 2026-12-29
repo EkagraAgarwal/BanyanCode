@@ -14,8 +14,10 @@
 //! * [`watch`]: pulse (stuck agents) and fuel (usage forecast), pure readings over the store.
 
 pub mod api;
+pub mod connections;
 pub mod demo;
 pub mod discovery;
+pub mod engine;
 pub mod events;
 #[cfg(test)]
 mod fake_server;

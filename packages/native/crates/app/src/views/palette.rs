@@ -24,6 +24,8 @@ use crate::shell::{
 use crate::state::AppState;
 use crate::theme::{self, Palette, SCHEMES};
 use crate::views::sessions::choose_project;
+use crate::views::settings::Page;
+use crate::views::settings_connections;
 
 pub struct Entry {
     pub label: &'static str,
@@ -85,6 +87,7 @@ impl Kind {
 #[derive(Clone)]
 enum Command {
     Action(usize),
+    Settings(Page),
     Session(Id),
     Project(String),
     File(String),
@@ -107,6 +110,11 @@ impl Choice {
     fn key(&self) -> String {
         let name = match &self.command {
             Command::Action(ix) => ACTIONS[*ix].label.to_owned(),
+            Command::Settings(page) => match page {
+                Page::Agents => "Agents and their models".to_owned(),
+                Page::Engine => "Engine settings".to_owned(),
+                Page::Connections(part) => format!("connections-{part:?}"),
+            },
             Command::Session(id) => id.to_string(),
             Command::Model(model) => format!("{}/{}", model.provider, model.id),
             Command::Project(name) | Command::File(name) | Command::Agent(name) | Command::Scheme(name) => name.clone(),
@@ -289,6 +297,7 @@ impl CommandPalette {
 fn perform(state: &Entity<AppState>, command: Command, window: &mut Window, cx: &mut App) {
     match command {
         Command::Action(ix) => window.dispatch_action((ACTIONS[ix].action)(), cx),
+        Command::Settings(page) => crate::views::settings::open_page(state.clone(), page, window, cx),
         Command::Session(id) => state.update(cx, |state, cx| state.open(id, cx)),
         Command::Project(directory) => choose_project(state, directory, cx),
         Command::File(path) => {
@@ -332,6 +341,16 @@ fn gather(state: &Entity<AppState>, cx: &App) -> Vec<Choice> {
     all.extend(
         own::commands(settings).map(|command| choice(Kind::Action, command.label, "", Command::Own(command.run))),
     );
+    all.push(choice(Kind::Action, "Agents and their models", "Settings", Command::Settings(Page::Agents)));
+    all.push(choice(Kind::Action, "Engine settings", "Settings", Command::Settings(Page::Engine)));
+    for (label, part) in [
+        ("Connect a provider", settings_connections::Part::Providers),
+        ("MCP servers", settings_connections::Part::Mcp),
+        ("Skills", settings_connections::Part::Skills),
+        ("Plugins", settings_connections::Part::Plugins),
+    ] {
+        all.push(choice(Kind::Action, label, "Connections", Command::Settings(Page::Connections(part))));
+    }
     all.extend(state.store.roots().into_iter().map(|session| {
         let title = session.info.title.as_deref().unwrap_or("Untitled session");
         let folder = session.info.location.directory.rsplit(['/', '\\']).next().unwrap_or_default();

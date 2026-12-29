@@ -2,12 +2,14 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use banyan_client::{Assistant, Id, Message, MessageBody, Millis, Outcome, Part, ToolKind, ToolPart, ToolState};
-use gpui_kit::SharedString;
+use gpui_kit::{Image, SharedString};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
+use super::picture;
 use crate::words;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +46,7 @@ pub enum Item {
         message: Id,
         text: SharedString,
         files: Vec<SharedString>,
+        pictures: Vec<(SharedString, Arc<Image>)>,
     },
     /// A message the app wrote for the agent, such as a subagent's task.
     Brief {
@@ -363,11 +366,17 @@ fn build(message: &Message, until: Option<Millis>) -> Vec<(SharedString, Rc<Item
         })
     };
     match &message.body {
-        MessageBody::User { text, files } => one(Item::User {
-            message: message.id.clone(),
-            text: text.clone().into(),
-            files: files.iter().map(|file| file.name.clone().unwrap_or_else(|| file.mime.clone()).into()).collect(),
-        }),
+        MessageBody::User { text, files } => {
+            let (mut names, mut pictures) = (Vec::new(), Vec::new());
+            for file in files {
+                let name: SharedString = file.name.clone().unwrap_or_else(|| file.mime.clone()).into();
+                match picture::decoded(&file.mime, &file.data) {
+                    Some(image) => pictures.push((name, image)),
+                    None => names.push(name),
+                }
+            }
+            one(Item::User { message: message.id.clone(), text: text.clone().into(), files: names, pictures })
+        }
         MessageBody::Synthetic { text, description } => match description {
             Some(title) => one(Item::Brief { title: title.clone().into(), text: text.clone().into() }),
             None => note(first_line(text), Some(text), Tone::Quiet),

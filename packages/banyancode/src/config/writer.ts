@@ -182,12 +182,17 @@ export const updateAgentOverride = (
   patch: AgentOverridePatch,
 ): Promise<WriteResult> => lockedEdit(target, (text) => agentOverrideEdit(text, name, patch))
 
-/** Port of v1 `BanyanConfigService.updateAgentPrompt` (atomic + locked). */
+/**
+ * Port of v1 `BanyanConfigService.updateAgentPrompt` (atomic + locked). A blank
+ * prompt removes the override: it would replace the built-in one with nothing.
+ */
 export const updateAgentPrompt = (
   target: WriteTarget,
   name: string,
   prompt: string,
-): Promise<WriteResult> => lockedEdit(target, (text) => set(text, ["agent", name, "prompt"], prompt))
+): Promise<WriteResult> => lockedEdit(target, (text) =>
+    prompt.trim() === "" ? remove(text, ["agent", name, "prompt"]) : set(text, ["agent", name, "prompt"], prompt),
+  )
 
 /** Remove one agent override entirely (used by tests and future TUI "reset"). */
 export const removeAgentOverride = (target: WriteTarget, name: string): Promise<WriteResult> =>
