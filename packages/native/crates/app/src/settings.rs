@@ -1,6 +1,6 @@
 //! What the user chose, kept in one small JSON file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -162,6 +162,9 @@ pub struct Settings {
     pub group_by_project: bool,
     /// Palette entries chosen lately, most recent first.
     pub palette_recent: Vec<String>,
+    /// Insight lenses the user turned on, by id. All are off at first.
+    pub insight: BTreeSet<String>,
+    pub insight_open: String,
 }
 
 impl Default for Settings {
@@ -189,6 +192,8 @@ impl Default for Settings {
             density: Density::Comfortable,
             group_by_project: false,
             palette_recent: Vec::new(),
+            insight: BTreeSet::new(),
+            insight_open: String::new(),
         }
     }
 }

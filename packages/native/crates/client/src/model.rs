@@ -283,7 +283,8 @@ impl ToolKind {
             "grep" | "glob" | "code_find" | "codegraph" | "lsp" | "search" | "smart_search" => Self::Search,
             "edit" | "write" | "patch" | "apply_patch" | "multiedit" => Self::Edit,
             "shell" | "bash" | "terminal" | "execute" => Self::Shell,
-            "verify" | "change_check" | "typecheck" | "test" | "lint" | "debug" => Self::Verify,
+            "verify" | "change_check" | "typecheck" | "test" | "lint" | "debug" | "banyan_test"
+            | "banyan_typecheck" | "banyan_lint" | "banyan_compile" => Self::Verify,
             "webfetch" | "websearch" | "websearch_free" | "browser" => Self::Web,
             "task" | "subagent" | "spawn" | "mesh" => Self::Agent,
             other if other.contains("search") => Self::Search,
@@ -782,4 +783,16 @@ pub struct ServerInfo {
     pub version: String,
     pub pid: u32,
     pub hostname: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ToolKind;
+
+    #[test]
+    fn the_check_tools_are_verify() {
+        for name in ["banyan_test", "banyan_typecheck", "banyan_lint", "banyan_compile"] {
+            assert_eq!(ToolKind::of(name), ToolKind::Verify, "{name}");
+        }
+    }
 }

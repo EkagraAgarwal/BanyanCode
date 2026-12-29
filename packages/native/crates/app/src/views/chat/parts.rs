@@ -592,43 +592,11 @@ pub(super) fn capped(text: &str, lines: usize) -> (String, bool) {
     (text[..end].to_owned(), end < text.trim_end().len())
 }
 
-/// The local time of day, as `14:05`. The standard library only knows UTC.
+/// The local time of day, as `14:05`.
 pub(super) fn clock(at: Millis) -> String {
-    let local = (at / 1000.0) as i64 + offset_seconds(at);
+    let local = (at / 1000.0) as i64 + (words::local_offset(at) / 1000.0) as i64;
     let minutes = local.div_euclid(60).rem_euclid(24 * 60);
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
-}
-
-#[cfg(windows)]
-fn offset_seconds(at: Millis) -> i64 {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
-    }
-    // Windows counts 100 ns ticks from 1601.
-    let utc = (at as i64 + 11_644_473_600_000) as u64 * 10_000;
-    let mut local = utc;
-    // SAFETY: both pointers are to live, aligned values of the size FILETIME has.
-    let converted = unsafe { FileTimeToLocalFileTime(&utc, &mut local) };
-    if converted == 0 { 0 } else { (local as i64 - utc as i64) / 10_000_000 }
-}
-
-#[cfg(unix)]
-fn offset_seconds(at: Millis) -> i64 {
-    #[repr(C)]
-    struct Tm {
-        fields: [i32; 9],
-        offset: core::ffi::c_long,
-        zone: *const core::ffi::c_char,
-    }
-    unsafe extern "C" {
-        fn localtime_r(time: *const core::ffi::c_long, out: *mut Tm) -> *mut Tm;
-    }
-    let time = (at / 1000.0) as i64;
-    let mut out = Tm { fields: [0; 9], offset: 0, zone: std::ptr::null() };
-    // SAFETY: `Tm` matches the layout of `struct tm` on Linux and macOS.
-    let filled = unsafe { localtime_r(&time, &mut out) };
-    if filled.is_null() { 0 } else { out.offset }
 }
 
 #[cfg(test)]

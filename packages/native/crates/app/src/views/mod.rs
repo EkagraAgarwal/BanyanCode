@@ -1,6 +1,7 @@
 pub mod chat;
 pub mod fleet;
 pub mod grove;
+pub mod insight;
 pub mod map;
 pub mod palette;
 pub mod review;

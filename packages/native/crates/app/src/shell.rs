@@ -15,7 +15,7 @@ use crate::alerts::Alerts;
 use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, fleet, grove, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{chat, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline};
 
 actions!(
     banyan,
@@ -31,6 +31,7 @@ actions!(
         ShowFleet,
         ShowReview,
         ShowTerminal,
+        ShowInsight,
         StopAgent,
         GoLive
     ]
@@ -57,6 +58,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("3"), ShowFleet, None),
         KeyBinding::new(main_key!("4"), ShowReview, None),
         KeyBinding::new(main_key!("5"), ShowTerminal, None),
+        KeyBinding::new(main_key!("6"), ShowInsight, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
     ]);
@@ -72,6 +74,7 @@ pub struct Shell {
     fleet: Entity<fleet::Fleet>,
     review: Entity<review::Review>,
     terminal: Entity<terminal::Terminal>,
+    insight: Entity<insight::Desk>,
     chat: Entity<chat::Chat>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
@@ -121,6 +124,7 @@ impl Shell {
             fleet: cx.new(|cx| fleet::Fleet::new(state.clone(), window, cx)),
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
+            insight: cx.new(|cx| insight::Desk::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
@@ -261,14 +265,24 @@ impl Shell {
 
     fn stage(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.state.read(cx).stage;
+        let insight_on = insight::any_on(cx);
+        let visible: Vec<usize> = Stage::ALL
+            .iter()
+            .enumerate()
+            .filter(|(_, (stage, _))| *stage != Stage::Insight || insight_on)
+            .map(|(ix, _)| ix)
+            .collect();
+        let current_visible = visible.iter().any(|&ix| Stage::ALL[ix].0 == current);
         let handles: Vec<FocusHandle> = self.tab_focus.to_vec();
-        let tabs = Stage::ALL.iter().enumerate().map(|(ix, (stage, label))| {
-            let (stage, label) = (*stage, *label);
+        let tabs = visible.iter().enumerate().map(|(pos, &ix)| {
+            let (stage, label) = Stage::ALL[ix];
             let active = stage == current;
             // One tab stop for the whole list, on the selected tab. Arrows move
             // focus between tabs; Enter or Space chooses the focused one.
-            self.tab_focus[ix].clone().tab_stop(active);
+            // When the selected stage has no tab, the first tab keeps the stop.
+            self.tab_focus[ix].clone().tab_stop(active || (pos == 0 && !current_visible));
             let handles = handles.clone();
+            let visible = visible.clone();
             div()
                 .id(label)
                 .test_support()
@@ -276,11 +290,12 @@ impl Shell {
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
-                .aria_position_in_set(ix + 1)
-                .aria_size_of_set(Stage::ALL.len())
+                .aria_position_in_set(pos + 1)
+                .aria_size_of_set(visible.len())
                 .px_3()
                 .h(px(30.))
                 .flex()
+                .flex_none()
                 .items_center()
                 .rounded(px(7.))
                 .text_sm()
@@ -291,12 +306,11 @@ impl Shell {
                 .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
                 .child(label)
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    let len = handles.len();
                     let focus = match event.keystroke.key.as_str() {
-                        "left" | "up" => Some((ix + len - 1) % len),
-                        "right" | "down" => Some((ix + 1) % len),
-                        "home" => Some(0),
-                        "end" => Some(len - 1),
+                        "left" | "up" => Some(visible[(pos + visible.len() - 1) % visible.len()]),
+                        "right" | "down" => Some(visible[(pos + 1) % visible.len()]),
+                        "home" => visible.first().copied(),
+                        "end" => visible.last().copied(),
                         _ => None,
                     };
                     if let Some(next) = focus {
@@ -316,6 +330,7 @@ impl Shell {
             Stage::Fleet => panel(&self.fleet).into_any_element(),
             Stage::Review => panel(&self.review).into_any_element(),
             Stage::Terminal => panel(&self.terminal).into_any_element(),
+            Stage::Insight => panel(&self.insight).into_any_element(),
         };
         v_flex()
             .size_full()
@@ -380,6 +395,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
+            .on_action(cx.listener(|this, _: &ShowInsight, _, cx| this.show(Stage::Insight, cx)))
             .on_action(cx.listener(|this, _: &GoLive, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))))
             .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
                 this.state.update(cx, |state, cx| {

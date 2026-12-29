@@ -1,6 +1,6 @@
 //! Tool calls and times in plain words.
 
-use banyan_client::{ToolKind, ToolPart};
+use banyan_client::{Millis, ToolKind, ToolPart};
 use serde_json::Value;
 
 /// "Edited login.tsx", or "Editing login.tsx" while it runs.
@@ -73,6 +73,45 @@ pub fn duration(ms: f64) -> String {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
         _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+/// Local time minus UTC, in milliseconds, at a moment. The standard library only knows UTC.
+pub fn local_offset(at: Millis) -> Millis {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
+        }
+        // Windows counts 100 ns ticks from 1601.
+        let utc = (at as i64 + 11_644_473_600_000) as u64 * 10_000;
+        let mut local = utc;
+        // SAFETY: both pointers are to live, aligned values of the size FILETIME has.
+        let converted = unsafe { FileTimeToLocalFileTime(&utc, &mut local) };
+        if converted == 0 { 0.0 } else { ((local as i64 - utc as i64) / 10_000) as Millis }
+    }
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Tm {
+            fields: [i32; 9],
+            offset: core::ffi::c_long,
+            zone: *const core::ffi::c_char,
+        }
+        unsafe extern "C" {
+            fn localtime_r(time: *const core::ffi::c_long, out: *mut Tm) -> *mut Tm;
+        }
+        let time = (at / 1000.0) as i64;
+        let mut out = Tm { fields: [0; 9], offset: 0, zone: std::ptr::null() };
+        // SAFETY: `Tm` matches the layout of `struct tm` on Linux and macOS.
+        let filled = unsafe { localtime_r(&time, &mut out) };
+        if filled.is_null() { 0.0 } else { out.offset as Millis * 1000.0 }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = at;
+        0.0
     }
 }
 

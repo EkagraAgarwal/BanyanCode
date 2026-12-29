@@ -14,10 +14,35 @@ It never edits session data itself.
 - **Agents:** every agent of the session, with stop and steer. A race gives one task to several models, each in its own worktree, and merges the one you pick.
 - **Review:** the changes piece by piece, with keep, undo and comments, checks, commit, push and pull request.
 - **Terminal:** shells in the project folder. In demo mode it is a scripted terminal, not a real shell.
+- **Insight:** optional lenses that read a session back in different ways. They are off by default. See below.
 - **Time bar:** drag it to look at any earlier moment. Files on disk only change when you restore one.
 - **Chat:** messages with attached files, slash commands and questions from the agent. A form field that depends on an earlier answer is asked only when that answer calls for it, and a question from an MCP server shows in its folder's chat. Text that did not arrive goes back in the box, in the session it was written for.
 
 Colour schemes, single colours, fonts, corner radius, window blur and translucency, motion and the 3D camera are all in the settings.
+
+## Insight lenses
+
+Insight is an extra stage with lenses that read finished and running sessions back.
+All lenses are off by default.
+Turn them on in Settings, under Behaviour, in the Insight lenses list.
+Then open the Insight tab, or press ctrl-6.
+Turn every lens off and the tab goes away again.
+
+- **Said and did:** holds each claim an agent makes against the log. It marks claims as backed, out of date, contradicted or without evidence. It also lists parts of your request that left no trace.
+- **Why this line:** follows a changed line back to the edit, the thinking behind it, the lead's brief and your request. It shows older versions of the line too.
+- **While you were away:** what finished, failed or waits for you in all sessions, with a digest to copy.
+- **Critical path:** agents plotted over time, the chain of work that set the finish, and work that could have started together.
+- **Story:** the session told in chapters. It can be saved as one HTML file with secrets masked.
+- **Money:** cost by agent, model and use, with the burn rate and when a budget runs out.
+- **Side by side:** two sessions compared, with the point where they went different ways and both diffs of a file.
+- **Decisions:** what agents chose, turned down and assumed. It can be copied as a decision record.
+- **Lost time:** repeated runs, rewritten edits and unused work, with a line for AGENTS.md for each kind.
+- **Context X-ray:** what fills an agent's context window at each step, and what is carried for nothing.
+- **Hot files:** files that keep changing, change together, or do not last.
+
+Most lenses take you to the moment they describe when you open one of their rows.
+While you look back in time, nothing newer than that moment shows.
+The one item you opened stays marked as the current moment.
 
 ## Run
 
