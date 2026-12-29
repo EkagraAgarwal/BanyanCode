@@ -331,38 +331,40 @@ impl Waste {
         let (past, clicked) = self.past_clicked(cx);
         v_flex()
             .gap_1()
-            .child(div().relative().h(px(22.)).w_full().rounded(px(4.)).overflow_hidden().bg(p.lifted).children(
-                report.strip.iter().enumerate().filter_map(|(nth, &(from, to, ix))| {
-                    let finding = report.findings.get(ix)?;
-                    let led = clicked.as_ref().is_some_and(|(session, at)| {
-                        finding.evidence.iter().any(|step| &step.session == session && step.at == *at)
-                    });
-                    if !led && past.is_some_and(|past| finding.evidence.iter().all(|step| step.at > past)) {
-                        return None;
-                    }
-                    let color = tone(finding.kind, p);
-                    let step = finding.evidence.last()?;
-                    let (session, at) = (step.session.clone(), step.at);
-                    let tip = SharedString::from(format!("{}: {}", finding.kind.label(), finding.text));
-                    Some(
-                        div()
-                            .id(("waste-strip", nth))
-                            .role(gpui_kit::Role::Button)
-                            .aria_label(tip.clone())
-                            .absolute()
-                            .top_0()
-                            .h_full()
-                            .left(relative(from))
-                            .w(relative(to - from))
-                            .min_w(px(2.))
-                            .bg(color)
-                            .cursor_pointer()
-                            .hover(|part| part.bg(p.text))
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| this.follow(&session, at, cx))),
-                    )
-                }),
-            ))
+            .child(
+                div().relative().h(px(22.)).w_full().rounded(p.corners.normal).overflow_hidden().bg(p.lifted).children(
+                    report.strip.iter().enumerate().filter_map(|(nth, &(from, to, ix))| {
+                        let finding = report.findings.get(ix)?;
+                        let led = clicked.as_ref().is_some_and(|(session, at)| {
+                            finding.evidence.iter().any(|step| &step.session == session && step.at == *at)
+                        });
+                        if !led && past.is_some_and(|past| finding.evidence.iter().all(|step| step.at > past)) {
+                            return None;
+                        }
+                        let color = tone(finding.kind, p);
+                        let step = finding.evidence.last()?;
+                        let (session, at) = (step.session.clone(), step.at);
+                        let tip = SharedString::from(format!("{}: {}", finding.kind.label(), finding.text));
+                        Some(
+                            div()
+                                .id(("waste-strip", nth))
+                                .role(gpui_kit::Role::Button)
+                                .aria_label(tip.clone())
+                                .absolute()
+                                .top_0()
+                                .h_full()
+                                .left(relative(from))
+                                .w(relative(to - from))
+                                .min_w(px(2.))
+                                .bg(color)
+                                .cursor_pointer()
+                                .hover(|part| part.bg(p.text))
+                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| this.follow(&session, at, cx))),
+                        )
+                    }),
+                ),
+            )
             .child(
                 h_flex()
                     .justify_between()
@@ -483,7 +485,7 @@ impl Waste {
             .py_1()
             .gap_x_3()
             .gap_y_1()
-            .rounded(px(6.))
+            .rounded(p.corners.normal)
             .border_1()
             .border_color(p.line)
             .text_sm()

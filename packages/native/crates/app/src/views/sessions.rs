@@ -273,7 +273,7 @@ impl Sessions {
             .size_full()
             .px_2()
             .gap_2()
-            .rounded(px(7.))
+            .rounded(p.corners.large)
             .cursor_pointer()
             .border_1()
             .border_color(if selected { p.line_strong } else { gpui_kit::transparent_black() })

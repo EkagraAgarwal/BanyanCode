@@ -227,7 +227,7 @@ impl Chat {
                 .py_1()
                 .gap_2()
                 .flex_none()
-                .rounded(px(8.))
+                .rounded(p.corners.large)
                 .border_1()
                 .border_color(p.line_strong)
                 .bg(p.raised)

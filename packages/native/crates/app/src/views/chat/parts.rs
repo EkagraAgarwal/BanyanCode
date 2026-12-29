@@ -102,7 +102,7 @@ impl Chat {
                                 .max_w(relative(0.88))
                                 .px_3()
                                 .py_2()
-                                .rounded(px(12.))
+                                .rounded(p.corners.large)
                                 .bg(p.lifted)
                                 .line_height(relative(1.55))
                                 .child(text.clone()),
@@ -144,7 +144,7 @@ impl Chat {
                     .px_3()
                     .py_2()
                     .gap_1()
-                    .rounded(px(10.))
+                    .rounded(p.corners.large)
                     .border_1()
                     .border_color(p.line)
                     .child(
@@ -235,7 +235,7 @@ impl Chat {
             .bottom(px(2.))
             .when(user, |bar| bar.right_0())
             .when(!user, |bar| bar.left_0())
-            .rounded(px(6.))
+            .rounded(p.corners.normal)
             .bg(p.bg)
             .border_1()
             .border_color(p.line)
@@ -359,7 +359,7 @@ impl Chat {
                 .min_w_0()
                 .px_2()
                 .py_1()
-                .rounded(px(6.))
+                .rounded(p.corners.normal)
                 .bg(p.raised)
                 .border_1()
                 .border_color(p.line)
@@ -487,7 +487,7 @@ impl Chat {
             .px_3()
             .py_2()
             .gap(px(2.))
-            .rounded(px(10.))
+            .rounded(p.corners.large)
             .border_1()
             .border_color(p.line_strong)
             .bg(p.raised)
@@ -543,7 +543,7 @@ fn fold(key: SharedString, p: Palette) -> Stateful<gpui_kit::Div> {
         .gap_2()
         .min_h(px(24.))
         .px_1()
-        .rounded(px(6.))
+        .rounded(p.corners.normal)
         .tab_index(0)
         .cursor_pointer()
         .hover(|row| row.bg(p.raised))
@@ -555,7 +555,7 @@ pub(super) fn mono<E: Styled>(element: E, cx: &App) -> E {
 }
 
 pub(super) fn chip(text: SharedString, p: Palette) -> gpui_kit::Div {
-    div().px_2().rounded(px(6.)).border_1().border_color(p.line).text_xs().text_color(p.muted).child(text)
+    div().px_2().rounded(p.corners.normal).border_1().border_color(p.line).text_xs().text_color(p.muted).child(text)
 }
 
 fn working(color: Hsla, _cx: &App) -> AnyElement {
@@ -565,12 +565,17 @@ fn working(color: Hsla, _cx: &App) -> AnyElement {
 }
 
 fn marker(live: bool, color: Hsla, cx: &App) -> AnyElement {
+    let p = Palette::of(cx);
     div()
         .w(px(12.))
         .flex_none()
         .flex()
         .justify_center()
-        .child(if live { working(color, cx) } else { div().size(px(7.)).rounded(px(2.)).bg(color).into_any_element() })
+        .child(if live {
+            working(color, cx)
+        } else {
+            div().size(px(7.)).rounded(p.corners.small).bg(color).into_any_element()
+        })
         .into_any_element()
 }
 

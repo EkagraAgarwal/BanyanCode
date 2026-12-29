@@ -15,7 +15,9 @@ use crate::alerts::Alerts;
 use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
-use crate::views::{chat, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline};
+use crate::views::{
+    chat, context_panel, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline,
+};
 
 actions!(
     banyan,
@@ -76,6 +78,7 @@ pub struct Shell {
     terminal: Entity<terminal::Terminal>,
     insight: Entity<insight::Desk>,
     chat: Entity<chat::Chat>,
+    context: Entity<context_panel::ContextPanel>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
     _subscriptions: Vec<Subscription>,
@@ -126,6 +129,7 @@ impl Shell {
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             insight: cx.new(|cx| insight::Desk::new(state.clone(), window, cx)),
             chat: cx.new(|cx| chat::Chat::new(state.clone(), window, cx)),
+            context: cx.new(|cx| context_panel::ContextPanel::new(state.clone(), cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
             alerts: Alerts::default(),
@@ -180,7 +184,6 @@ impl Shell {
             Connection::Lost(_) => ("Reconnecting".to_owned(), p.amber),
             Connection::Failed(_) => ("Not connected".to_owned(), p.coral),
         };
-        let context = state.shown().and_then(|id| state.store.context_used(id));
         TitleBar::new().h(px(44.)).bg(Palette::sheer(p.raised, cx)).border_color(p.line).child(
             h_flex()
                 .w_full()
@@ -199,9 +202,7 @@ impl Shell {
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
-                .when_some(context, |bar, used| {
-                    bar.child(div().text_sm().text_color(p.muted).child(format!("{:.0}% of context", used * 100.0)))
-                })
+                .child(clickable(self.context.clone()))
                 .child(clickable(
                     Button::new("open-palette")
                         .ghost()
@@ -297,7 +298,7 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
-                .rounded(px(7.))
+                .rounded(p.corners.large)
                 .text_sm()
                 .cursor_pointer()
                 .text_color(if active { p.text } else { p.muted })
@@ -345,7 +346,7 @@ impl Shell {
                         .flex_wrap()
                         .p(px(3.))
                         .gap(px(2.))
-                        .rounded(px(10.))
+                        .rounded(p.corners.large)
                         .bg(Palette::sheer(p.lifted, cx))
                         .border_1()
                         .border_color(p.line_strong)

@@ -1,7 +1,7 @@
 //! Lenses that help someone understand what their agents did. Every lens has a switch and is off
 //! until chosen. Merging keeps both sides of this file: one `mod` line and one list line per lens.
 
-mod bands;
+pub(crate) mod bands;
 mod catchup;
 mod context;
 mod decisions;
@@ -9,7 +9,7 @@ mod desk;
 mod gantt;
 mod hotspots;
 pub mod kit;
-mod ledger;
+pub(crate) mod ledger;
 mod receipts;
 mod story;
 pub mod study;

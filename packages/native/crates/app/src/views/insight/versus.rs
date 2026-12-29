@@ -137,7 +137,7 @@ fn letter(second: bool, p: Palette) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(5.))
+        .rounded(p.corners.normal)
         .bg(p.line_strong)
         .text_xs()
         .font_medium()
@@ -525,7 +525,7 @@ impl Pairing {
                             let label = SharedString::from(step.label.clone());
                             move |window, cx| Tooltip::new(label.clone()).build(window, cx)
                         })
-                        .child(square(p.tool(step.kind)))
+                        .child(square(p.tool(step.kind), p))
                         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(step.label.clone())))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_step(second, ix, cx)))
                         .into_any_element(),
@@ -597,7 +597,7 @@ impl Pairing {
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(div().size(px(12.)).rounded(px(3.)).border_1().border_color(p.muted))
+                                .child(div().size(px(12.)).rounded(p.corners.small).border_1().border_color(p.muted))
                                 .child("where they went different ways"),
                         ),
                 )
@@ -670,7 +670,7 @@ impl Pairing {
             .border_color(if parted { p.muted } else { gpui_kit::transparent_black() })
             .when(self.spot == Some((second, ix)), |cell| cell.bg(p.lifted))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .child(square(p.tool(step.kind)))
+            .child(square(p.tool(step.kind), p))
             .child(div().flex_1().min_w_0().truncate().text_color(p.text).child(SharedString::from(label.clone())))
             .children(failed.is_some().then(|| match wide {
                 true => div().flex_none().text_xs().text_color(p.coral).child("failed"),
@@ -833,6 +833,7 @@ impl Pairing {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let shown = shown.clone();
+        let p = Palette::of(cx);
         let second = only == Some(true);
         uniform_list(
             if second { "versus-code-b" } else { "versus-code-a" },
@@ -857,7 +858,7 @@ impl Pairing {
         )
         .track_scroll(&self.diffs[usize::from(second)])
         .h(px(CODE * count.min(CODE_SHOWN) as f32))
-        .rounded(px(6.))
+        .rounded(p.corners.normal)
         .border_1()
         .border_color(cx.theme().border)
     }
@@ -950,8 +951,8 @@ impl Pairing {
     }
 }
 
-fn square(color: Hsla) -> Div {
-    div().size(px(8.)).flex_none().rounded(px(2.)).bg(color)
+fn square(color: Hsla, p: Palette) -> Div {
+    div().size(px(8.)).flex_none().rounded(p.corners.small).bg(color)
 }
 
 fn joined(tone: Hsla, high: Pixels, text: &'static str) -> Div {

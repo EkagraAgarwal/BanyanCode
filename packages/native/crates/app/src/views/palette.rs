@@ -469,7 +469,7 @@ impl CommandPalette {
             .w_full()
             .px_2()
             .gap_3()
-            .rounded(px(7.))
+            .rounded(p.corners.large)
             .cursor_pointer()
             .when(ix == self.selected, |row| row.bg(p.lifted))
             .hover(|row| row.bg(p.lifted))

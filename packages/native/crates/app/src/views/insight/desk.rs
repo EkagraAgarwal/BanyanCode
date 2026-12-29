@@ -4,7 +4,6 @@ use std::collections::HashSet;
 
 use banyan_client::{Change, Id};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Context, Div, Entity, Role, Subscription, TestSupportExt, Window, div, px};
@@ -45,12 +44,9 @@ pub fn switches(p: Palette, cx: &App) -> Div {
             h_flex()
                 .gap_3()
                 .py_1()
-                .child(
-                    Switch::new(lens.id)
-                        .checked(on.contains(lens.id))
-                        .accessibility_label(lens.name)
-                        .on_click(move |&on, _, cx| Settings::change(cx, |s| set(s, lens.id, on))),
-                )
+                .child(crate::theme::toggle(lens.id, lens.name, on.contains(lens.id), false, p, move |on, _, cx| {
+                    Settings::change(cx, |s| set(s, lens.id, on))
+                }))
                 .child(v_flex().min_w_0().child(div().text_sm().child(lens.name)).child(kit::note(lens.about, p)))
         }))
 }
@@ -157,7 +153,7 @@ impl Render for Desk {
                 .flex()
                 .flex_none()
                 .items_center()
-                .rounded(px(6.))
+                .rounded(p.corners.normal)
                 .text_sm()
                 .cursor_pointer()
                 .text_color(if active { p.text } else { p.muted })

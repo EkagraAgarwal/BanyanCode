@@ -566,7 +566,7 @@ impl Hotspots {
                         .id(("cell", ix))
                         .w(px(look.step))
                         .flex_none()
-                        .child(div().h(px(14.)).w(px(look.step - 2.0)).rounded(px(2.)).bg(fill))
+                        .child(div().h(px(14.)).w(px(look.step - 2.0)).rounded(p.corners.small).bg(fill))
                         .when(*cell != Cell::default(), |square| square.tooltip(tip(told(cell, view, ix))))
                 })))
             })
@@ -797,9 +797,9 @@ impl Hotspots {
                             .role(gpui_kit::Role::Button)
                             .aria_label(happened(one))
                             .p(px(3.))
-                            .rounded(px(4.))
+                            .rounded(p.corners.small)
                             .hover(|mark| mark.bg(p.line_strong))
-                            .child(div().size(px(8.)).rounded(px(2.)).bg(color))
+                            .child(div().size(px(8.)).rounded(p.corners.small).bg(color))
                             .tooltip(tip(happened(one)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();

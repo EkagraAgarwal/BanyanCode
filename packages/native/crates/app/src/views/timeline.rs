@@ -1275,18 +1275,18 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
             ));
         }
     };
-    // Lane tracks, with a rounded end where a subagent finished.
+    // Lane tracks, with a small square where a subagent finished.
     for (i, lane) in tl.lanes.iter().enumerate() {
         let y = lanes_top + i as f32 * pitch + pitch / 2.0 - 1.0;
         let x0 = x_of(tl.scale.to_x(lane.started)).max(ox);
         let end_t = lane.ended.unwrap_or(tl.end);
         let x1 = x_of(tl.scale.to_x(end_t)).min(ox + w);
-        quad(&mut ops, x0, y, x1 - x0, 2.0, p.line, 1.0);
+        quad(&mut ops, x0, y, x1 - x0, 2.0, p.line, 0.0);
         if let Some(ended) = lane.ended {
             let ex = x_of(tl.scale.to_x(ended));
             if ex >= ox && ex <= ox + w {
                 let r = (pitch * 0.45).min(7.0);
-                quad(&mut ops, ex - r / 2.0, lanes_top + i as f32 * pitch + (pitch - r) / 2.0, r, r, p.muted, r / 2.0);
+                quad(&mut ops, ex - r / 2.0, lanes_top + i as f32 * pitch + (pitch - r) / 2.0, r, r, p.muted, 0.0);
             }
         }
     }
@@ -1309,8 +1309,7 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
         if moment.is_some_and(|m| mark.start > m) {
             color = color.opacity(0.35);
         }
-        let radius = if mark.end.is_some() { bar_h / 2.0 } else { 1.0 };
-        quad(&mut ops, bx0, y, bx1 - bx0, bar_h, color, radius);
+        quad(&mut ops, bx0, y, bx1 - bx0, bar_h, color, 0.0);
         if snap.hover_key.as_deref() == Some(mark.key.as_str()) {
             let t = 1.0;
             quad(&mut ops, bx0 - t, y - t, bx1 - bx0 + 2.0 * t, t, p.text, 0.0);
@@ -1326,7 +1325,7 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
             continue;
         }
         let cxp = x_of(gx);
-        quad(&mut ops, cxp - 1.0, lanes_top, 2.0, lanes_h, p.faint, 1.0);
+        quad(&mut ops, cxp - 1.0, lanes_top, 2.0, lanes_h, p.faint, 0.0);
         let label = duration_label(gap.to - gap.from);
         let text_w = label.chars().count() as f32 * 6.0;
         if (gap.x1 - gap.x0) / span * w > text_w + 8.0 {
@@ -1344,7 +1343,7 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
         if moment.is_some_and(|m| *start > m) {
             color = color.opacity(0.4);
         }
-        quad(&mut ops, x_of(gx) - 1.0, oy + 1.0, 2.0, NOTCH_H - 2.0, color, 1.0);
+        quad(&mut ops, x_of(gx) - 1.0, oy + 1.0, 2.0, NOTCH_H - 2.0, color, 0.0);
     }
     // Baseline and time ticks.
     let base_y = oy + h - TICKS_H;
@@ -1363,12 +1362,12 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
     };
     if head_gx >= vx0 - 0.001 && head_gx <= vx1 + 0.001 {
         let hx = x_of(head_gx).clamp(ox, ox + w - 2.0);
-        quad(&mut ops, hx, oy, 2.0, h - TICKS_H, p.lime, 1.0);
+        quad(&mut ops, hx, oy, 2.0, h - TICKS_H, p.lime, 0.0);
         let label = elapsed(head_t - tl.start);
         let text_w = label.chars().count() as f32 * 6.2;
         let box_w = text_w + 10.0;
         let bx = (hx + 2.0 - box_w / 2.0).clamp(ox, (ox + w - box_w).max(ox));
-        quad(&mut ops, bx, oy + 1.0, box_w, 15.0, p.lifted, 4.0);
+        quad(&mut ops, bx, oy + 1.0, box_w, 15.0, p.lifted, (p.corners.normal / px(1.0)).min(7.0));
         ops.push(Op::Text(label, point(px(bx + 5.0), px(oy + 3.5)), p.text, 10.0));
     }
     ops
@@ -1741,7 +1740,7 @@ impl TimelineBar {
                 .bg(p.raised)
                 .border_1()
                 .border_color(p.line_strong)
-                .rounded_md()
+                .rounded(p.corners.normal)
                 .px_2()
                 .py_1()
                 .flex()

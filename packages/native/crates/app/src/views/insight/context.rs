@@ -101,7 +101,7 @@ impl XRay {
                 .h(px(24.))
                 .px_2()
                 .gap_1p5()
-                .rounded_full()
+                .rounded(p.corners.normal)
                 .border_1()
                 .border_color(if active { p.line_strong } else { p.line })
                 .when(active, |chip| chip.bg(p.lifted))

@@ -523,7 +523,7 @@ impl Gantt {
                     .pl(px(info.depth.min(4) as f32 * 10.0 + 4.0))
                     .pr_2()
                     .gap_1p5()
-                    .rounded(px(6.))
+                    .rounded(p.corners.normal)
                     .cursor_pointer()
                     .hover(|cell| cell.bg(p.lifted))
                     .text_xs()
@@ -657,7 +657,7 @@ impl Gantt {
                 .px_2()
                 .py_1p5()
                 .gap_0p5()
-                .rounded(px(6.))
+                .rounded(p.corners.normal)
                 .border_1()
                 .border_color(p.line_strong)
                 .bg(p.lifted)
@@ -677,7 +677,7 @@ impl Gantt {
             shown.legend.iter().filter(|(_, time)| *time >= 50.0).map(|(work, time)| {
                 h_flex()
                     .gap_1p5()
-                    .child(div().size(px(8.)).flex_none().rounded(px(2.)).bg(color(*work, p)))
+                    .child(div().size(px(8.)).flex_none().rounded(p.corners.small).bg(color(*work, p)))
                     .child(format!("{} {}", name(*work), took(*time)))
             }),
         )
@@ -729,7 +729,7 @@ impl Gantt {
                             .children(fresh.then(|| agent.clone())),
                     )
                 })
-                .child(div().size(px(8.)).flex_none().rounded(px(2.)).bg(color(link.work, p)))
+                .child(div().size(px(8.)).flex_none().rounded(p.corners.small).bg(color(link.work, p)))
                 .child(
                     div().flex_1().min_w_0().truncate().text_color(if idle { p.faint } else { p.muted }).child(label),
                 )

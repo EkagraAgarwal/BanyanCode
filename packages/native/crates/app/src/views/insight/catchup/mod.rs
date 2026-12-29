@@ -206,7 +206,7 @@ impl Catchup {
                 .h(px(24.))
                 .flex()
                 .items_center()
-                .rounded_full()
+                .rounded(p.corners.normal)
                 .border_1()
                 .border_color(if on { p.line_strong } else { p.line })
                 .when(on, |chip| chip.bg(p.lifted))

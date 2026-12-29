@@ -188,7 +188,7 @@ impl Default for Settings {
             code_font_size: 12.5,
             font: String::new(),
             code_font: String::new(),
-            radius: 8.0,
+            radius: 4.0,
             density: Density::Comfortable,
             group_by_project: false,
             palette_recent: Vec::new(),
@@ -400,7 +400,8 @@ mod tests {
         assert!(settings.window.see_chat);
         assert!(!settings.effects.motion);
         assert!(settings.notifications);
-        assert_eq!((settings.font_size, settings.radius), (14.0, 8.0));
+        assert_eq!((settings.font_size, settings.radius), (14.0, 4.0));
+        assert_eq!(Settings::parse(r#"{"radius":9.0}"#, false).radius, 9.0);
         assert!(settings.custom_schemes.is_empty());
     }
 

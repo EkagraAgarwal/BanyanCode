@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use banyan_client::insight::story::{Story, page};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{ClipboardItem, Context, Div, Task, div, point, px};
@@ -94,16 +93,23 @@ impl StoryView {
                     card.child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                Switch::new("story-code")
-                                    .small()
-                                    .checked(code)
-                                    .accessibility_label("Include code changes")
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.saving.bare = !on;
-                                        cx.notify();
-                                    })),
-                            )
+                            .child({
+                                let view = cx.entity().downgrade();
+                                crate::theme::toggle(
+                                    "story-code",
+                                    "Include code changes",
+                                    code,
+                                    false,
+                                    p,
+                                    move |on, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.saving.bare = !on;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    },
+                                )
+                            })
                             .child("Include code changes"),
                     )
                 })
