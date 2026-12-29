@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
+use banyan_client::goal::{self, GoalState};
 use banyan_client::{
     Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, session_tools, store::Store,
 };
@@ -90,6 +91,8 @@ pub enum Signal {
     Done(SharedString),
     /// Something failed that the user should read.
     Notice(SharedString),
+    /// A session's goal changed or finished loading.
+    Goal(Id),
 }
 
 pub struct AppState {
@@ -135,6 +138,11 @@ pub struct AppState {
     _search: Option<Task<()>>,
     /// The connection to the service; dropping it disconnects.
     _link: Option<Task<()>>,
+    /// Each session's goal from the goal plugin, absent when there is none.
+    goals: HashMap<Id, GoalState>,
+    /// Counts goal loads and changes, so a slow fetch never overwrites a newer change.
+    goal_turns: HashMap<Id, u64>,
+    goal_clock: u64,
 }
 
 impl EventEmitter<Signal> for AppState {}
@@ -172,6 +180,9 @@ impl AppState {
             starting: None,
             _search: None,
             _link: None,
+            goals: HashMap::new(),
+            goal_turns: HashMap::new(),
+            goal_clock: 0,
         };
         match source {
             Source::Demo => {
@@ -236,6 +247,69 @@ impl AppState {
         self.focus.as_ref().or(self.active.as_ref())
     }
 
+    pub fn goal(&self, id: &Id) -> Option<&GoalState> {
+        self.goals.get(id)
+    }
+
+    /// Asks the goal plugin for a session's goal. A service without the plugin shows no goal.
+    pub fn load_goal(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let directory = self
+            .store
+            .session(&id)
+            .map(|session| session.info.location.directory.clone())
+            .filter(|directory| !directory.is_empty())
+            .or_else(|| (!self.directory.is_empty()).then(|| self.directory.clone()));
+        self.goal_clock += 1;
+        let turn = self.goal_clock;
+        self.goal_turns.insert(id.clone(), turn);
+        cx.spawn(async move |this, cx| {
+            let answer = api
+                .rpc::<serde_json::Value>(
+                    directory,
+                    "opencode.goal",
+                    "get",
+                    serde_json::json!({ "sessionID": id.as_ref() }),
+                )
+                .await;
+            this.update(cx, |state, cx| {
+                if state.goal_turns.get(&id) != Some(&turn) {
+                    return;
+                }
+                let goal = answer.ok().and_then(|value| goal::parse_goal(&value));
+                match goal {
+                    Some(goal) => {
+                        state.goals.insert(id.clone(), goal);
+                    }
+                    None => {
+                        state.goals.remove(&id);
+                    }
+                }
+                cx.emit(Signal::Goal(id));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn hear_goal(&mut self, data: &serde_json::Value, cx: &mut Context<Self>) {
+        let Some(id) = data.get("sessionID").and_then(serde_json::Value::as_str).map(Id::from) else { return };
+        self.goal_clock += 1;
+        let turn = self.goal_clock;
+        self.goal_turns.insert(id.clone(), turn);
+        let goal = data.get("goal").and_then(goal::parse_goal);
+        match goal {
+            Some(goal) => {
+                self.goals.insert(id.clone(), goal);
+            }
+            None => {
+                self.goals.remove(&id);
+            }
+        }
+        cx.emit(Signal::Goal(id));
+    }
+
     /// The open session and all its subagents, parents before children.
     pub fn family(&self) -> Vec<Id> {
         self.active.as_ref().map_or_else(Vec::new, |id| self.store.family(id))
@@ -256,6 +330,9 @@ impl AppState {
         }
         if let Some(focus) = self.focus.clone() {
             self.load(focus, cx);
+        }
+        if let Some(shown) = self.shown().cloned() {
+            self.load_goal(shown, cx);
         }
         cx.emit(Signal::Active);
         cx.notify();
@@ -290,6 +367,9 @@ impl AppState {
             self.load(id.clone(), cx);
         }
         self.focus = next;
+        if let Some(shown) = self.shown().cloned() {
+            self.load_goal(shown, cx);
+        }
         cx.emit(Signal::Focus);
         cx.notify();
     }
@@ -802,6 +882,11 @@ impl AppState {
             self.forget(event.str("sessionID").unwrap_or_default(), cx);
         }
         for change in changes {
+            if let Change::Rpc { name, data } = &change
+                && name == "opencode.goal.changed"
+            {
+                self.hear_goal(data, cx);
+            }
             // A subagent that starts while its lead is open belongs on the tree at once.
             if change == Change::Sessions {
                 for id in self.family() {
@@ -837,6 +922,8 @@ impl AppState {
     }
 
     fn forget(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.goals.remove(id);
+        self.goal_turns.remove(id);
         if self.active.as_deref() == Some(id) {
             return self.close(cx);
         }
@@ -908,6 +995,9 @@ impl AppState {
         }
         if let Some(root) = self.active.clone() {
             self.load_family(root, cx);
+        }
+        if let Some(shown) = self.shown().cloned() {
+            self.load_goal(shown, cx);
         }
     }
 

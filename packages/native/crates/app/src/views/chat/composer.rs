@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use banyan_client::api::{Delivery, Prompt, PromptFile};
+use banyan_client::todo;
 use banyan_client::{Change, Id, ModelRef};
 use base64::Engine;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -15,9 +16,9 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{IconName, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, Image, MouseDownEvent,
-    Pixels, Point, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, div, px, size,
-    uniform_list,
+    AnyElement, App, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FontWeight, Image,
+    MouseDownEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
+    Window, div, px, size, uniform_list,
 };
 
 use rustc_hash::FxHashMap;
@@ -26,6 +27,7 @@ use super::MEASURE;
 use super::picture::{self, Preview};
 use crate::state::{AppState, Signal};
 use crate::theme::Palette;
+use crate::views::{btw, goal};
 
 const ROW: f32 = 30.;
 
@@ -109,6 +111,8 @@ pub struct Composer {
     found: Vec<String>,
     finding: Option<Task<()>>,
     hint: &'static str,
+    /// The shown session's to-do list.
+    todos: Vec<todo::Todo>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,6 +136,7 @@ impl Composer {
                     this.menu = None;
                     this.queue = false;
                     this.switch(window, cx);
+                    this.read_todos(cx);
                     this.focus(window, cx);
                     cx.notify();
                 }
@@ -147,7 +152,17 @@ impl Composer {
                     }
                     cx.notify()
                 }
-                Signal::Store(Change::Inbox(_) | Change::Session(_) | Change::Sessions) => cx.notify(),
+                Signal::Store(Change::Transcript(id) | Change::Message { session: id, .. }) => {
+                    // An answer streams many of these, so only a changed list draws again.
+                    if this.state.read(cx).shown() == Some(id) && this.read_todos(cx) {
+                        cx.notify();
+                    }
+                }
+                Signal::Store(Change::Inbox(_) | Change::Session(_) | Change::Sessions) => {
+                    this.read_todos(cx);
+                    cx.notify()
+                }
+                Signal::Goal(_) => cx.notify(),
                 Signal::Ask(text) => {
                     this.input.update(cx, |input, cx| input.insert(text.clone(), window, cx));
                     this.focus(window, cx);
@@ -175,6 +190,7 @@ impl Composer {
             found: Vec::new(),
             finding: None,
             hint: "",
+            todos: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -192,6 +208,16 @@ impl Composer {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
         if text.is_empty() && self.attached.is_empty() || self.shown.is_none() && self.starting() {
+            return;
+        }
+        if let Some(question) = btw_question(&text) {
+            // A question that could not be asked stays in the box.
+            if btw::open(&self.state, question, window, cx) {
+                self.menu = None;
+                self.unsent = None;
+                self.input.update(cx, |input, cx| input.set_value("", window, cx));
+                cx.notify();
+            }
             return;
         }
         let running = self.running(cx).is_some();
@@ -385,7 +411,7 @@ impl Composer {
             None => Vec::new(),
             Some(Menu::Commands) => {
                 let query = command_query(before).unwrap_or_default().to_lowercase();
-                state
+                let mut entries: Vec<Entry> = state
                     .store
                     .commands
                     .iter()
@@ -397,7 +423,11 @@ impl Composer {
                             Pick::Command(command.name.clone()),
                         )
                     })
-                    .collect()
+                    .collect();
+                if !state.store.commands.iter().any(|command| command.name == "btw") && "btw".contains(&query) {
+                    entries.insert(0, entry("/btw".into(), "Ask a side question".into(), Pick::Command("btw".into())));
+                }
+                entries
             }
             Some(Menu::Files) => {
                 self.found.iter().map(|path| entry(path.clone(), String::new(), Pick::File(path.clone()))).collect()
@@ -663,6 +693,62 @@ impl Composer {
         )
     }
 
+    /// Works the to-do list out again. True when it changed.
+    fn read_todos(&mut self, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        let todos = state.shown().map(|session| goal::todos_for(state, session)).unwrap_or_default();
+        let changed = todos != self.todos;
+        self.todos = todos;
+        changed
+    }
+
+    fn status_strip(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.state.read(cx);
+        let goal = state.goal(state.shown()?).cloned();
+        let todos = &self.todos;
+        let summary = todo::progress(todos);
+        let current = summary.current.and_then(|ix| todos.get(ix)).map(|todo| todo.content.clone());
+        if goal.is_none() && todos.is_empty() {
+            return None;
+        }
+        let mut row = h_flex()
+            .id("status-strip")
+            .role(Role::Button)
+            .aria_label("Goal and to-do")
+            .cursor_pointer()
+            .w_full()
+            .h(px(22.))
+            .items_center()
+            .gap_3()
+            .px_1()
+            .rounded(p.corners.normal)
+            .hover(|row| row.bg(p.lifted))
+            .on_click(cx.listener(|this, _, window, cx| goal::open(&this.state, window, cx)));
+        if let Some(goal) = goal {
+            let colour = match goal.status {
+                banyan_client::goal::GoalStatus::Active => p.accent,
+                banyan_client::goal::GoalStatus::Paused => p.amber,
+                banyan_client::goal::GoalStatus::Complete => p.leaf,
+            };
+            row = row.child(
+                div().flex_none().text_xs().font_weight(FontWeight::MEDIUM).text_color(colour).child(goal.label()),
+            );
+        }
+        if !todos.is_empty() {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(format!("To-do {} of {}", summary.done, summary.total)),
+            );
+            if let Some(current) = current {
+                row = row.child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.text).child(current));
+            }
+        }
+        Some(row.into_any_element())
+    }
+
     fn queued(&self, p: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let state = self.state.read(cx);
         let Some(session) = state.shown().cloned() else { return Vec::new() };
@@ -793,6 +879,7 @@ impl Render for Composer {
                             .into_any_element()
                     }),
             );
+        let strip = self.status_strip(p, cx);
         let queued = self.queued(p, cx);
         let attached = h_flex().flex_wrap().gap_1().children(self.attached.iter().enumerate().map(|(ix, attached)| {
             let remove = Button::new(("detach", ix)).ghost().xsmall().icon(IconName::Close).tooltip("Remove").on_click(
@@ -823,6 +910,7 @@ impl Render for Composer {
                 .w_full()
                 .max_w(px(MEASURE))
                 .gap_1()
+                .children(strip)
                 .children(queued)
                 .when_some(self.unsent.clone(), |column, reason| {
                     column.child(div().px_2().text_sm().text_color(p.coral).child(reason))
@@ -876,6 +964,19 @@ fn command_query(before: &str) -> Option<&str> {
     before.strip_prefix('/').filter(|query| !query.contains(char::is_whitespace))
 }
 
+/// `/btw` alone gives an empty dialog, `/btw text` asks at once, and `/btwx` is not this.
+fn btw_question(text: &str) -> Option<Option<String>> {
+    let rest = text.trim_start().strip_prefix("/btw")?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    if !rest.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let question = rest.trim();
+    Some((!question.is_empty()).then(|| question.to_owned()))
+}
+
 fn with_command(name: &str, value: &str, cursor: usize) -> String {
     format!("/{name} {}", value.get(cursor..).unwrap_or_default().trim_start())
 }
@@ -918,6 +1019,16 @@ mod tests {
         assert_eq!(file_query("look at @src/au"), Some("src/au"));
         assert_eq!(file_query("mail a@b.com"), None);
         assert_eq!(file_query("@a done"), None);
+    }
+
+    #[test]
+    fn btw_takes_the_rest_of_the_line_as_the_question() {
+        assert_eq!(btw_question("/btw"), Some(None));
+        assert_eq!(btw_question("/btw   "), Some(None));
+        assert_eq!(btw_question("/btw what is this"), Some(Some("what is this".into())));
+        assert_eq!(btw_question("/btw   why  "), Some(Some("why".into())));
+        assert_eq!(btw_question("/btwx hi"), None);
+        assert_eq!(btw_question("ask /btw hi"), None);
     }
 
     #[test]

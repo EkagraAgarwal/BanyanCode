@@ -22,6 +22,7 @@ pub mod events;
 #[cfg(test)]
 mod fake_server;
 pub mod find;
+pub mod goal;
 pub mod index;
 pub mod insight;
 pub mod link;
@@ -33,6 +34,7 @@ pub mod seen;
 pub mod session_tools;
 pub mod store;
 pub mod stress;
+pub mod todo;
 pub mod watch;
 
 pub use api::{Api, ApiError};

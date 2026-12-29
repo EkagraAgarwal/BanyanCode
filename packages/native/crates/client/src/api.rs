@@ -36,6 +36,13 @@ struct Inner {
     http: reqwest::Client,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct WorktreeEntry {
+    pub directory: String,
+    #[serde(default)]
+    pub strategy: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApiError {
     pub status: Option<u16>,
@@ -316,6 +323,14 @@ impl Api {
         unit(self.patch(&["api", "session", id]).json(&json!({ "title": title })))
     }
 
+    pub fn move_session(
+        &self,
+        id: &str,
+        directory: &str,
+    ) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
+        unit(self.post(&["api", "session", id, "move"]).json(&json!({ "directory": directory })))
+    }
+
     pub fn archive_session(
         &self,
         id: &str,
@@ -383,6 +398,22 @@ impl Api {
 
     pub fn compact(&self, id: &str) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
         unit(self.post(&["api", "session", id, "compact"]).json(&json!({})))
+    }
+
+    /// A one-off answer from the session's model, with nothing added to the conversation.
+    pub fn generate(
+        &self,
+        id: &str,
+        prompt: String,
+    ) -> impl Future<Output = Result<String, ApiError>> + Send + 'static + use<> {
+        #[derive(Deserialize)]
+        struct Generated {
+            text: String,
+        }
+        let request =
+            self.post(&["api", "session", id, "generate"]).timeout(LONG_TIMEOUT).json(&json!({ "prompt": prompt }));
+        let response = data::<Generated>(request);
+        async move { Ok(response.await?.text) }
     }
 
     pub fn interrupt(&self, id: &str) -> impl Future<Output = Result<(), ApiError>> + Send + 'static + use<> {
@@ -632,11 +663,19 @@ impl Api {
         &self,
         project: &str,
     ) -> impl Future<Output = Result<Vec<String>, ApiError>> + Send + 'static + use<> {
+        let entries = self.worktree_entries(project);
+        async move { Ok(entries.await?.into_iter().map(|entry| entry.directory).collect()) }
+    }
+
+    /// Worktrees of a project, including the main folder, which has no strategy.
+    pub fn worktree_entries(
+        &self,
+        project: &str,
+    ) -> impl Future<Output = Result<Vec<WorktreeEntry>, ApiError>> + Send + 'static + use<> {
         let request = self.get(&["api", "worktree"]).query(&[("projectID", project)]);
+        // This answer is a bare list, without the usual `data` around it.
         let response = decoded::<Vec<Value>>(request);
-        async move {
-            Ok(response.await?.iter().filter_map(|entry| entry.get("directory")?.as_str().map(str::to_owned)).collect())
-        }
+        async move { Ok(response.await?.iter().filter_map(|entry| WorktreeEntry::deserialize(entry).ok()).collect()) }
     }
 
     /// Returns the new worktree's directory.
@@ -1081,6 +1120,28 @@ mod tests {
         let error = ApiError::response(400, body);
         assert_eq!(error.to_string(), "Worktree destination already exists: /w");
         assert_eq!(error.kind, "WorktreeError");
+    }
+
+    #[test]
+    fn worktrees_come_as_a_bare_list() {
+        let entries = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = FakeServer::start(|_, peer| {
+                peer.reply(
+                    "200 OK",
+                    "application/json",
+                    r#"[{"directory":"/w/a","strategy":"git"},{"directory":"/p"},{}]"#,
+                )
+            })
+            .await;
+            server.api.worktree_entries("p1").await.unwrap()
+        });
+        assert_eq!(
+            entries,
+            [
+                WorktreeEntry { directory: "/w/a".into(), strategy: Some("git".into()) },
+                WorktreeEntry { directory: "/p".into(), strategy: None },
+            ]
+        );
     }
 
     #[test]

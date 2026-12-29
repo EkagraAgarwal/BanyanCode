@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::state::{AppState, Signal};
 use crate::theme::Palette;
 use crate::views::settings::{self, Page};
-use crate::views::stats;
+use crate::views::{btw, debug_info, stats, worktrees};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -33,6 +33,9 @@ pub enum Tool {
     Pair,
     Stats,
     Swarm,
+    SideQuestion,
+    Worktrees,
+    DebugInfo,
 }
 
 pub struct Choice {
@@ -82,8 +85,15 @@ pub fn choices(state: &AppState) -> Vec<Choice> {
     if connected {
         push("Pair a device", "Service", Tool::Pair);
     }
+    if shown.is_some() {
+        push("Ask a side question", "Session", Tool::SideQuestion);
+    }
+    if state.api.is_some() {
+        push("Worktrees", "Project", Tool::Worktrees);
+    }
     push("Usage stats", "Service", Tool::Stats);
     push("Swarm mode", "Engine settings", Tool::Swarm);
+    push("Debug info", "App", Tool::DebugInfo);
     all
 }
 
@@ -97,6 +107,11 @@ pub fn run(state: &Entity<AppState>, tool: Tool, window: &mut Window, cx: &mut A
         Tool::Restart => confirm_restart(state.clone(), window, cx),
         Tool::Stats => stats::open(state, window, cx),
         Tool::Swarm => settings::open_page(state.clone(), Page::Engine, window, cx),
+        Tool::SideQuestion => {
+            btw::open(state, None, window, cx);
+        }
+        Tool::Worktrees => worktrees::open(state, window, cx),
+        Tool::DebugInfo => debug_info::open(state, window, cx),
         Tool::Pair => open_pair(state.clone(), window, cx),
         Tool::Export => confirm_export(state.clone(), window, cx),
         Tool::Import => start_import(state.clone(), cx),
