@@ -573,7 +573,7 @@ impl Fuel {
                             move |bounds, _window, _cx| (bounds, forecast, samples.clone()),
                             move |_bounds, prepared, window, _cx| {
                                 let (bounds, forecast, samples) = prepared;
-                                let mut shapes = Shapes::new(bounds, p);
+                                let mut shapes = Shapes::new(bounds);
                                 let width = f32::from(bounds.size.width);
                                 let raw_height = f32::from(bounds.size.height);
                                 let left = 26.0_f32;

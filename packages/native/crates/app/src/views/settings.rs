@@ -15,7 +15,9 @@ use gpui_kit::{
     px, rems,
 };
 
-use crate::settings::{Appearance, ArchiveAfter, Backdrop, CustomScheme, Density, Settings};
+use crate::settings::{
+    Appearance, ArchiveAfter, Backdrop, CustomScheme, Density, Settings, TreeColours, TreeNames, TreeShape,
+};
 use crate::state::{AppState, Connection};
 use crate::theme::{self, Palette, ROLES, SCHEMES};
 use crate::views::find::SHORTCUTS;
@@ -537,7 +539,7 @@ impl SettingsView {
             .child(toggle(
                 "motion",
                 "Motion",
-                "Growing cubes, travelling sap and a slowly turning tree.",
+                "Growing cubes, water that changes colour and smooth camera moves.",
                 effects.motion,
                 p,
                 |s, on| s.effects.motion = on,
@@ -551,12 +553,89 @@ impl SettingsView {
                 |s, on| s.effects.three_d = on,
             ))
             .child(toggle(
-                "scenery",
-                "Other sessions as small trees",
-                "They stand around the tree. Click one to open it.",
-                effects.scenery,
+                "turning",
+                "Turn the tree slowly",
+                "It turns while agents work. The names turn with it.",
+                effects.turning,
                 p,
-                |s, on| s.effects.scenery = on,
+                |s, on| s.effects.turning = on,
+            ))
+            .child(toggle(
+                "water-follows",
+                "Water follows the work",
+                "The water changes faster the more subagents are working.",
+                effects.water_follows,
+                p,
+                |s, on| s.effects.water_follows = on,
+            ))
+            .child(choice_row(
+                "tree-shapes",
+                "Tree shape",
+                "Banyan is wide with hanging roots. Layered stacks its leaves in tiers.",
+                &["Banyan", "Layered"],
+                &["banyan", "layered"],
+                match effects.tree_shape {
+                    TreeShape::Banyan => 0,
+                    TreeShape::Layered => 1,
+                },
+                p,
+                cx,
+                |s, ix| s.effects.tree_shape = if ix == 0 { TreeShape::Banyan } else { TreeShape::Layered },
+            ))
+            .child(choice_row(
+                "tree-colours-row",
+                "Tree colours",
+                "How the tree, its islands and the water are coloured.",
+                &[
+                    "Deep forest",
+                    "Dark grass, light leaves",
+                    "Light grass, dark leaves",
+                    "Dark grass, warm leaves",
+                    "Moss grass, deep leaves",
+                    "Follow the colour scheme",
+                ],
+                &["deep-forest", "dark-grass", "light-grass", "golden", "moss", "scheme"],
+                match effects.tree_colours {
+                    TreeColours::DeepForest => 0,
+                    TreeColours::DarkGrass => 1,
+                    TreeColours::LightGrass => 2,
+                    TreeColours::Golden => 3,
+                    TreeColours::Moss => 4,
+                    TreeColours::Scheme => 5,
+                },
+                p,
+                cx,
+                |s, ix| {
+                    s.effects.tree_colours = match ix {
+                        1 => TreeColours::DarkGrass,
+                        2 => TreeColours::LightGrass,
+                        3 => TreeColours::Golden,
+                        4 => TreeColours::Moss,
+                        5 => TreeColours::Scheme,
+                        _ => TreeColours::DeepForest,
+                    }
+                },
+            ))
+            .child(choice_row(
+                "tree-names-row",
+                "Island names",
+                "Where the names of the islands show.",
+                &["Under the island", "When you click", "Never"],
+                &["under", "click", "never"],
+                match effects.tree_names {
+                    TreeNames::Under => 0,
+                    TreeNames::Click => 1,
+                    TreeNames::Never => 2,
+                },
+                p,
+                cx,
+                |s, ix| {
+                    s.effects.tree_names = match ix {
+                        1 => TreeNames::Click,
+                        2 => TreeNames::Never,
+                        _ => TreeNames::Under,
+                    }
+                },
             ))
     }
 
@@ -786,6 +865,29 @@ fn toggle(
             Settings::change(cx, |s| set(s, on));
         }))
         .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(label)).child(hint(line, p)))
+}
+
+/// A row of choice buttons under a label, for the tree settings.
+#[allow(clippy::too_many_arguments)]
+fn choice_row(
+    id: &'static str,
+    label: &'static str,
+    line: &'static str,
+    labels: &'static [&'static str],
+    ids: &'static [&'static str],
+    selected: usize,
+    p: Palette,
+    cx: &mut Context<SettingsView>,
+    set: fn(&mut Settings, usize),
+) -> impl IntoElement + use<> {
+    let mut row = h_flex().gap_2().flex_wrap();
+    for (ix, name) in labels.iter().enumerate() {
+        let button = choice(ids[ix], name, ix == selected).on_click(cx.listener(move |_, _, _, cx| {
+            Settings::change(cx, |s| set(s, ix));
+        }));
+        row = row.child(button);
+    }
+    v_flex().id(id).gap_1().py_1().child(div().text_sm().child(label)).child(hint(line, p)).child(row)
 }
 
 /// A scheme drawn in its own colours: a tiny window with text and a few marks.

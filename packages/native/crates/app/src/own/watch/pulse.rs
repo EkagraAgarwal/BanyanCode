@@ -792,7 +792,7 @@ impl Pulse {
                     move |bounds, _window, _cx| (bounds, ticks.clone()),
                     move |_bounds, prepared, window, _cx| {
                         let (bounds, ticks) = prepared;
-                        let mut shapes = Shapes::new(bounds, p);
+                        let mut shapes = Shapes::new(bounds);
                         let width = f32::from(bounds.size.width);
                         let height = f32::from(bounds.size.height);
                         let mid = height / 2.0;

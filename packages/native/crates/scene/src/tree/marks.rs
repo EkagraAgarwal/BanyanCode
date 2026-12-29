@@ -1,209 +1,197 @@
-//! What stands around the tree: its name labels, and other sessions as small trees behind it.
+//! nearer cubes hide is measured on the drawn faces: past about 45% hidden
+//! the label dims, past about 80% it goes. The app fades between those states.
 
-use super::shape::{Limb, Tree};
-use super::voxel::{Facet, GROUND, SIDE, TOP_LIGHT, Tone, View, hash3, quad};
-use super::{Growth, Role};
-use crate::anim::{ease_in_out, progress};
-use crate::camera::Camera;
-use crate::math::{Rng, V2, v2, v3};
+use std::collections::HashMap;
 
-/// Seconds until a new limb has its leaves.
+use super::shape::Tree;
+use super::voxel::{Facet, clean};
+use crate::math::{V2, v2};
+
+/// Seconds until a new island has grown in.
 const GROW_SECONDS: f32 = 2.2;
-/// Size of a neighbour's cubes next to the tree's own.
-const FAR: f32 = 0.62;
+/// Label height used to keep labels apart, in pixels.
+const TAG_H: f32 = 40.0;
 
-/// Where the app should put a limb's name.
-#[derive(Clone, Debug, PartialEq)]
+/// One island label: centred at `anchor`, below its island.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tag {
     pub limb: usize,
     pub anchor: V2,
-    /// -1 when the text belongs left of the anchor, 1 when right.
-    pub side: f32,
+    /// Target opacity before the app smooths it: 1, 0.35 when dimmed, 0 when hidden.
     pub alpha: f32,
+    /// Fraction of sampled island points covered by nearer cubes, 0..1.
+    pub hidden: f32,
+    /// Growth fade for a new island, before occlusion.
+    pub grown: f32,
+}
+
+const fn inside(corners: [V2; 4], at: V2) -> bool {
+    let (mut pos, mut neg) = (false, false);
+    let mut ix = 0;
+    while ix < 4 {
+        let a = corners[ix];
+        let b = corners[(ix + 1) % 4];
+        let cross = (b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x);
+        pos |= cross > 0.0001;
+        neg |= cross < -0.0001;
+        ix += 1;
+    }
+    !pos || !neg
 }
 
 impl Tree {
-    /// One label for every limb that has started to grow, beside its canopy.
-    pub fn tags(&self, now: f32, camera: &Camera) -> Vec<Tag> {
-        let view = View::new(camera);
-        let tag = |(limb, known): (usize, &Limb)| {
-            let grown = progress(now, known.born, GROW_SECONDS);
-            if known.parent.is_none() || grown <= 0.0 || grown.is_nan() {
-                return None;
+    /// Labels under each shown island, from the faces just drawn.
+    /// `shown` says which islands are drawn (the lead always is), `wide` how many pixels a name takes.
+    pub fn tags(
+        &self,
+        now: f32,
+        drawn: &[Facet],
+        shown: impl Fn(usize) -> bool,
+        wide: impl Fn(usize) -> f32,
+    ) -> Vec<Tag> {
+        let mut boxes: HashMap<usize, (f32, f32, f32, f32)> = HashMap::new();
+        for facet in drawn {
+            let ix = facet.limb as usize;
+            if !facet.island || ix >= self.limbs.len() || !shown(ix) {
+                continue;
             }
-            let (tip, foot) = (view.at(known.at(1.0)), view.at(known.curve[0]));
-            let side = if tip.x >= foot.x { 1.0 } else { -1.0 };
-            let anchor = tip + v2(side * 0.5 * view.unit(), 0.0);
-            Some(Tag { limb, anchor, side, alpha: ease_in_out((grown - 0.5) / 0.5) })
-        };
-        let mut tags: Vec<_> = self.limbs.iter().enumerate().filter_map(tag).collect();
-        spread(&mut tags);
-        tags
-    }
-}
-
-/// Pushes names apart so none cover each other. A name's box reaches about
-/// 190 pixels from its anchor, left or right with its side, so boxes that
-/// would overlap are moved down a row whichever side they are on.
-fn spread(tags: &mut [Tag]) {
-    const ROW: f32 = 50.0;
-    const BOX: f32 = 190.0;
-    let span = |tag: &Tag| {
-        if tag.side > 0.0 { (tag.anchor.x, tag.anchor.x + BOX) } else { (tag.anchor.x - BOX, tag.anchor.x) }
-    };
-    tags.sort_by(|a, b| a.anchor.y.total_cmp(&b.anchor.y));
-    for ix in 1..tags.len() {
-        let (placed, rest) = tags.split_at_mut(ix);
-        let tag = &mut rest[0];
-        let mut moved = true;
-        while moved {
-            moved = false;
-            for other in placed.iter() {
-                let (low_a, high_a) = span(other);
-                let (low_b, high_b) = span(tag);
-                if low_a < high_b && low_b < high_a && (tag.anchor.y - other.anchor.y).abs() < ROW {
-                    // Guarded by growth: at some heights (y + ROW) - y rounds to just under ROW,
-                    // which would otherwise push to the same value forever.
-                    let pushed = other.anchor.y + ROW;
-                    if pushed > tag.anchor.y {
-                        tag.anchor.y = pushed;
-                        moved = true;
-                    }
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for c in &facet.corners {
+                x0 = x0.min(c.x);
+                y0 = y0.min(c.y);
+                x1 = x1.max(c.x);
+                y1 = y1.max(c.y);
+            }
+            let e = boxes.entry(ix).or_insert((x0, y0, x1, y1));
+            e.0 = e.0.min(x0);
+            e.1 = e.1.min(y0);
+            e.2 = e.2.max(x1);
+            e.3 = e.3.max(y1);
+        }
+        let buckets = bucket(drawn);
+        let mut placed: Vec<(f32, f32, f32, f32)> = Vec::new();
+        let mut out = Vec::new();
+        // Islands in full view choose their place first, then from the top of the picture down.
+        let mut order: Vec<(usize, f32)> = boxes.keys().map(|&ix| (ix, hidden_fraction(ix, drawn, &buckets))).collect();
+        order.sort_by(|a, b| {
+            (a.1 > 0.44).cmp(&(b.1 > 0.44)).then(boxes[&a.0].3.total_cmp(&boxes[&b.0].3)).then(a.0.cmp(&b.0))
+        });
+        for (ix, hidden) in order {
+            let (x0, _, x1, y1) = boxes[&ix];
+            let grown = if ix == 0 {
+                1.0
+            } else {
+                (clean(now - self.limbs[ix].born, GROW_SECONDS) / GROW_SECONDS + 0.25).clamp(0.0, 1.0)
+            };
+            let target = if hidden > 0.74 {
+                0.0
+            } else if hidden > 0.44 {
+                0.35
+            } else {
+                1.0
+            };
+            let anchor0 = v2((x0 + x1) * 0.5, y1 + 8.0);
+            // Nearest free place a little down or sideways, then further out: an island in full view keeps its name.
+            let mut offsets: Vec<(f32, f32)> = Vec::new();
+            let mut dy = 0.0f32;
+            while dy <= if ix == 0 { 52.0 } else { 28.0 } {
+                offsets.push((0.0, dy));
+                let mut dx = 6.0f32;
+                while dx <= 30.0 {
+                    offsets.push((-dx, dy));
+                    offsets.push((dx, dy));
+                    dx += 6.0;
+                }
+                dy += 4.0;
+            }
+            for dy in [0.0f32, 14.0, 28.0, 42.0] {
+                offsets.extend((6..=16).flat_map(|step| [(step as f32 * -6.0, dy), (step as f32 * 6.0, dy)]));
+            }
+            let mut spot = None;
+            let half = wide(ix) * 0.5 + 3.0;
+            for (dx, dy) in offsets {
+                let a = v2(anchor0.x + dx, anchor0.y + dy);
+                let bx = (a.x - half, a.y, a.x + half, a.y + TAG_H);
+                if free(bx, &boxes, ix, &placed) {
+                    spot = Some(a);
+                    placed.push(bx);
+                    break;
                 }
             }
+            let Some(anchor) = spot else { continue };
+            out.push(Tag { limb: ix, anchor, alpha: target * grown, hidden, grown });
         }
+        out
     }
 }
 
-/// Another session, shown small behind this one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Neighbour {
-    pub id: String,
-    /// 0 to 1, how large it grew.
-    pub size: f32,
-    pub state: Growth,
-}
-
-/// A drawn neighbour: where to click for it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Sapling {
-    pub id: String,
-    pub at: V2,
-    pub reach: f32,
-}
-
-/// Draws the neighbours left and right of the tree. Their faces go behind the tree's own.
-pub fn saplings(neighbours: &[Neighbour], camera: &Camera) -> (Vec<Facet>, Vec<Sapling>) {
-    let view = View::new(camera);
-    let mut facets = Vec::new();
-    let mut known: Vec<_> = neighbours
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(ix, neighbour)| {
-            let side = if ix % 2 == 0 { -1.0 } else { 1.0 };
-            let rank = (ix / 2) as f32;
-            let mut rng = Rng::from_text(&neighbour.id);
-            // Beside the tree, but never outside a narrow view.
-            let edge = (camera.viewport.x * 0.5 / view.unit() - 0.75).max(1.4);
-            let away = (3.7 + rank * 1.3).min(edge - rank * 0.9).max(1.0) + rng.range(-0.15, 0.15);
-            let ground = view.at(v3(0.0, 0.0, 0.0));
-            let foot =
-                v2(camera.viewport.x * 0.5 + side * away * view.unit(), ground.y - (0.35 + rank * 0.4) * view.unit());
-            let tall = plant(neighbour, foot, 0.5 + rank * 0.08, &view, &mut facets);
-            let at = foot + view.ey * (FAR * tall * 0.6);
-            Sapling { id: neighbour.id.clone(), at, reach: (view.unit() * SIDE * FAR * tall * 0.6).max(16.0) }
-        })
-        .collect();
-    known.reverse();
-    (facets, known)
-}
-
-/// Adds one small tree and returns its height in cubes.
-fn plant(neighbour: &Neighbour, foot: V2, haze: f32, view: &View, facets: &mut Vec<Facet>) -> f32 {
-    let size = neighbour.size.clamp(0.0, 1.0);
-    let trunk = 3 + (size * 2.0) as i32;
-    let crown = 2.0 + size * 1.7;
-    let middle = trunk as f32 + crown * 0.55;
-    let top = (middle + crown).ceil() as i32;
-    let reach = crown.ceil() as i32;
-    let seed = (Rng::from_text(&neighbour.id).unit() * 900.0) as i32;
-    let leaves = match neighbour.state {
-        Growth::Growing => Role::Sap,
-        Growth::Waiting => Role::Attention,
-        Growth::Failed => Role::Error,
-        Growth::Resting | Growth::Done => Role::Foliage,
-    };
-    let cube = |x: i32, y: i32, z: i32| {
-        let flat = (x * x + z * z) as f32;
-        let grain = (hash3(x + seed, y + 40, z + seed) % 97) as f32 / 97.0;
-        match y {
-            -2 => (flat <= 5.0).then_some((Role::Soil, 0.95)),
-            -1 => (flat <= 10.0).then_some((Role::Grass, 0.94 + grain * 0.12)),
-            _ => {
-                let up = (y as f32 - middle) * 1.2;
-                if flat + up * up < (crown * (0.86 + 0.18 * grain)).powi(2) {
-                    return Some((leaves, 0.72 + 0.3 * ((up / crown + 1.0) * 0.5).clamp(0.0, 1.0) + grain * 0.08));
-                }
-                (x == 0 && z == 0 && y >= 0 && y < trunk).then_some((Role::Wood, 0.95))
-            }
+/// Screen buckets of facet indices, so occlusion sampling stays cheap.
+fn bucket(drawn: &[Facet]) -> HashMap<(i32, i32), Vec<usize>> {
+    let mut map: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    for (ix, facet) in drawn.iter().enumerate() {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for c in &facet.corners {
+            x0 = x0.min(c.x);
+            y0 = y0.min(c.y);
+            x1 = x1.max(c.x);
+            y1 = y1.max(c.y);
         }
-    };
-    let toward =
-        |sign: i32, low: i32, high: i32| (low..=high).map(move |ix| if sign > 0 { ix } else { low + high - ix });
-    let (ex, ey, ez) = (view.ex * FAR, view.ey * FAR, view.ez * FAR);
-    let half = 0.535;
-    // Back to front, in the order the tree's own cubes are drawn.
-    for y in toward(view.sy, -2, top) {
-        for x in toward(view.sx, -reach.max(3), reach.max(3)) {
-            for z in toward(view.sz, -reach.max(3), reach.max(3)) {
-                let Some((role, shade)) = cube(x, y, z) else { continue };
-                let centre = foot + ex * x as f32 + ey * (y as f32 + 0.5) + ez * z as f32;
-                let mut face = |free: bool, corners: [V2; 4], light: f32| {
-                    if free {
-                        let tone = Tone { role, light: shade * light, haze };
-                        facets.push(Facet { corners, tone, limb: GROUND, leaf: None });
-                    }
-                };
-                let (a, b, c) = (ex * half, ey * half, ez * half);
-                face(cube(x + view.sx, y, z).is_none(), quad(centre + a * view.sx as f32, b, c), view.lx);
-                face(cube(x, y, z + view.sz).is_none(), quad(centre + c * view.sz as f32, a, b), view.lz);
-                face(cube(x, y + view.sy, z).is_none(), quad(centre + b * view.sy as f32, a, c), TOP_LIGHT);
+        for bx in (x0 / 64.0).floor() as i32..=(x1 / 64.0).floor() as i32 {
+            for by in (y0 / 64.0).floor() as i32..=(y1 / 64.0).floor() as i32 {
+                map.entry((bx, by)).or_default().push(ix);
             }
         }
     }
-    top as f32
+    map
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tag(x: f32, y: f32, side: f32) -> Tag {
-        Tag { limb: 0, anchor: v2(x, y), side, alpha: 1.0 }
+/// Fraction of this island sampled points that a nearer face covers.
+fn hidden_fraction(ix: usize, drawn: &[Facet], buckets: &HashMap<(i32, i32), Vec<usize>>) -> f32 {
+    let mine: Vec<&Facet> = drawn.iter().filter(|f| f.island && f.limb as usize == ix).collect();
+    if mine.is_empty() {
+        return 0.0;
     }
-
-    #[test]
-    fn spread_ends_at_the_float_boundary() {
-        // (220.1686 + 50) - 220.1686 rounds to just under 50 in f32. Without a
-        // growth guard this case pushed to the same value forever.
-        let mut tags = vec![
-            tag(188.40791, 126.73648, -1.0),
-            tag(186.19893, 193.23093, -1.0),
-            tag(529.4367, 220.1686, 1.0),
-            tag(627.63794, 266.62698, 1.0),
-        ];
-        spread(&mut tags);
-        let span = |tag: &Tag| {
-            if tag.side > 0.0 { (tag.anchor.x, tag.anchor.x + 190.0) } else { (tag.anchor.x - 190.0, tag.anchor.x) }
-        };
-        for (ix, first) in tags.iter().enumerate() {
-            for second in &tags[ix + 1..] {
-                let (low_a, high_a) = span(first);
-                let (low_b, high_b) = span(second);
-                let overlap = low_a < high_b && low_b < high_a && (first.anchor.y - second.anchor.y).abs() < 44.0;
-                assert!(!overlap, "{first:?} covers {second:?}");
-            }
+    let step = (mine.len() / 48).max(1);
+    let (mut hidden, mut total) = (0usize, 0usize);
+    for facet in mine.iter().step_by(step) {
+        let p = facet.corners.iter().fold(v2(0.0, 0.0), |s, c| s + *c) * 0.25;
+        total += 1;
+        if covered_by_other(p, ix, drawn, buckets) {
+            hidden += 1;
         }
     }
+    if total == 0 { 0.0 } else { hidden as f32 / total as f32 }
+}
+
+fn covered_by_other(p: V2, ix: usize, drawn: &[Facet], buckets: &HashMap<(i32, i32), Vec<usize>>) -> bool {
+    let key = ((p.x / 64.0).floor() as i32, (p.y / 64.0).floor() as i32);
+    let Some(list) = buckets.get(&key) else { return false };
+    for &fi in list.iter().rev() {
+        let facet = &drawn[fi];
+        if inside(facet.corners, p) {
+            return facet.limb as usize != ix;
+        }
+    }
+    false
+}
+
+/// A label box must not cross another island (shrunk a little) or a placed label.
+fn free(
+    bx: (f32, f32, f32, f32),
+    boxes: &HashMap<usize, (f32, f32, f32, f32)>,
+    ix: usize,
+    placed: &[(f32, f32, f32, f32)],
+) -> bool {
+    let hits = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1;
+    for (&other, b) in boxes {
+        if other == ix {
+            continue;
+        }
+        let w = b.2 - b.0;
+        let shrunk = (b.0 + w * 0.18, b.1 + (b.3 - b.1) * 0.25, b.2 - w * 0.18, b.3 - (b.3 - b.1) * 0.1);
+        if hits(bx, shrunk) {
+            return false;
+        }
+    }
+    !placed.iter().any(|b| hits(bx, *b))
 }

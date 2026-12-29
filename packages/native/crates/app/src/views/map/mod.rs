@@ -997,7 +997,7 @@ impl CodeMap {
         let bounds = self.bounds.get();
         // The paths are clipped to the view: margin shapes only ever show in a
         // shifted repaint, which paints the geometry, not these paths.
-        let mut shapes = Shapes::new(bounds, *p);
+        let mut shapes = Shapes::new(bounds);
         city::paint(&city.shapes, &mut shapes);
         let paths = shapes.build_paths();
         self.scene = Rc::new(ScenePicture { paths: Rc::new(paths), shapes: Rc::new(city.shapes), blocks, labels });
@@ -1765,11 +1765,11 @@ impl Render for CodeMap {
             },
             move |bounds, _, window, _| {
                 if shift.x == 0.0 && shift.y == 0.0 {
-                    let shapes = Shapes::from_paths(bounds, p, paths.clone());
+                    let shapes = Shapes::from_paths(bounds, paths.clone());
                     shapes.paint(window);
                 } else {
                     // A pan: repaint the built shapes shifted, no scene rebuild.
-                    let mut shapes = Shapes::new(bounds, p).shifted(shift);
+                    let mut shapes = Shapes::new(bounds).shifted(shift);
                     city::paint(&scene_shapes, &mut shapes);
                     shapes.paint(window);
                 }
@@ -1780,7 +1780,7 @@ impl Render for CodeMap {
         let overlay_canvas = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let mut shapes = Shapes::new(bounds, p).shifted(shift);
+                let mut shapes = Shapes::new(bounds).shifted(shift);
                 city::paint(&overlay_shapes.shapes, &mut shapes);
                 shapes.paint(window);
             },

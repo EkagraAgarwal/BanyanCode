@@ -28,14 +28,64 @@ pub struct Effects {
     pub motion: bool,
     /// Dragging turns the tree and the code map. Off keeps them at a fixed angle.
     pub three_d: bool,
-    /// Other sessions as small trees beside the open one.
-    pub scenery: bool,
+    /// Which tree generator the grove uses.
+    pub tree_shape: TreeShape,
+    /// Colours for the tree and its islands.
+    pub tree_colours: TreeColours,
+    /// Where island names show.
+    pub tree_names: TreeNames,
+    /// The waterfall runs faster the more subagents are working.
+    pub water_follows: bool,
+    /// The tree slowly turns while agents work.
+    pub turning: bool,
 }
 
 impl Default for Effects {
     fn default() -> Self {
-        Self { motion: true, three_d: true, scenery: true }
+        Self {
+            motion: true,
+            three_d: true,
+            tree_shape: TreeShape::Banyan,
+            tree_colours: TreeColours::DeepForest,
+            tree_names: TreeNames::Under,
+            water_follows: false,
+            turning: false,
+        }
     }
+}
+
+/// Which tree the lead and each subagent gets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TreeShape {
+    #[default]
+    Banyan,
+    Layered,
+}
+
+/// Colours for the tree and its islands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TreeColours {
+    #[default]
+    DeepForest,
+    DarkGrass,
+    LightGrass,
+    Golden,
+    Moss,
+    Scheme,
+}
+
+/// Where island names show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TreeNames {
+    /// Plain text under each island, dimmed or hidden when the island is covered.
+    #[default]
+    Under,
+    /// Only the clicked island, and the one being pointed at.
+    Click,
+    Never,
 }
 
 /// What shows through the window. The Windows 11 materials fall back to solid elsewhere.
@@ -711,6 +761,8 @@ mod tests {
         assert_eq!(settings.window.backdrop, Backdrop::Mica);
         assert!(settings.window.see_chat);
         assert!(!settings.effects.motion);
+        assert_eq!(settings.effects.tree_shape, TreeShape::Banyan);
+        assert!(!settings.effects.water_follows);
         assert!(settings.notifications);
         assert_eq!((settings.font_size, settings.radius), (14.0, 4.0));
         assert_eq!(Settings::parse(r#"{"radius":9.0}"#, false).radius, 9.0);

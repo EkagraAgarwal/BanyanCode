@@ -12,7 +12,8 @@ use gpui_kit::{AnyElement, App, Bounds, Div, Hsla, Pixels, Role, SharedString, S
 use crate::own::studio::colour::{self, Vision};
 use crate::own::studio::draft::{Side, label};
 use crate::paint::Shapes;
-use crate::theme::{Palette, ROLES};
+use crate::settings::TreeColours;
+use crate::theme::{Palette, ROLES, SceneColours};
 
 /// The app's own tree of cubes at one moment, cut to its edges. Painting only scales it.
 pub struct Still {
@@ -39,11 +40,11 @@ pub fn still() -> Still {
     let mut tree = Tree::new(-1000.0);
     tree.sync(&limbs, &leaves);
     let mut voxels = Voxels::default();
-    voxels.sync(&tree);
+    voxels.sync(&tree, banyan_scene::tree::Shape::Banyan);
     let (_, low, high) = voxels.extent();
     let mut camera = Camera::new(v3(0.0, (low + high) * 0.5, 0.0), 80.0);
     camera.viewport = v2(400.0, 400.0);
-    let mut facets = voxels.facets(&tree, 0.0, &camera, false).facets.to_vec();
+    let mut facets = voxels.facets(&tree, banyan_scene::tree::Shape::Banyan, 0.0, &camera, false, 1.0).facets.to_vec();
     let corners = facets.iter().flat_map(|facet| facet.corners);
     let (least, most) = corners.fold((v2(f32::MAX, f32::MAX), v2(f32::MIN, f32::MIN)), |(least, most), at| {
         (v2(least.x.min(at.x), least.y.min(at.y)), v2(most.x.max(at.x), most.y.max(at.y)))
@@ -322,7 +323,7 @@ fn paint(tree: Option<&Still>, bounds: Bounds<Pixels>, colors: Palette, window: 
         return;
     }
     let shift = (v2(width, height) - tree.size * scale) * 0.5;
-    let mut shapes = Shapes::new(bounds, colors);
+    let mut shapes = Shapes::tree(bounds, &SceneColours::for_choice(TreeColours::Scheme, &colors));
     for facet in &tree.facets {
         shapes.facet(&Facet { corners: facet.corners.map(|corner| corner * scale + shift), ..*facet });
     }

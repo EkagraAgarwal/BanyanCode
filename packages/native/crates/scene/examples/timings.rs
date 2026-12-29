@@ -8,7 +8,7 @@ use banyan_scene::camera::Camera;
 use banyan_scene::graph::{EdgeInput, FileInput, Graph};
 use banyan_scene::math::Rng;
 use banyan_scene::timeline::{LaneInput, MarkInput, MarkKind, Timeline};
-use banyan_scene::tree::{Growth, LeafInput, LimbInput, Neighbour, Role, Tree, Voxels, saplings};
+use banyan_scene::tree::{Growth, LeafInput, LimbInput, RESTING, Role, Shape, Tree, Voxels};
 use banyan_scene::{V2, v2, v3};
 use std::fmt::{Debug, Write};
 use std::hint::black_box;
@@ -343,19 +343,21 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
     tree.sync(&limbs, &leaves);
     let mut camera = Camera::new(v3(0.0, 2.2, 0.0), 80.0);
     camera.viewport = v2(1440.0, 900.0);
+    camera.yaw.snap(RESTING.0);
+    camera.pitch.snap(RESTING.1);
     let picture = |voxels: &mut Voxels, now: f32, motion: bool| {
-        let frame = voxels.facets(&tree, now, &camera, motion);
+        let frame = voxels.facets(&tree, Shape::Banyan, now, &camera, motion, 1.0);
         (frame.moving, frame.facets.to_vec())
     };
     bench.time(&format!("tree {size} sync same"), 60, 1, || tree.clone(), |tree| tree.sync(&limbs, &leaves));
     let mut voxels = Voxels::default();
-    voxels.sync(&tree);
+    voxels.sync(&tree, Shape::Banyan);
     bench.time(
         &format!("tree {size} voxels build"),
         25,
         1,
         || (Voxels::default(), tree.clone()),
-        |(voxels, tree)| voxels.sync(tree),
+        |(voxels, tree)| voxels.sync(tree, Shape::Banyan),
     );
     let mut later = leaves.clone();
     if let Some(leaf) = later.last_mut() {
@@ -371,11 +373,11 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
         || (),
         |()| {
             flip = !flip;
-            voxels.sync(if flip { &changed } else { &tree });
+            voxels.sync(if flip { &changed } else { &tree }, Shape::Banyan);
         },
     );
-    voxels.sync(&tree);
-    bench.time(&format!("tree {size} voxels sync same"), 60, 4, || (), |()| voxels.sync(&tree));
+    voxels.sync(&tree, Shape::Banyan);
+    bench.time(&format!("tree {size} voxels sync same"), 60, 4, || (), |()| voxels.sync(&tree, Shape::Banyan));
     bench.time(&format!("tree {size} extent"), 60, 4, || (), |()| voxels.extent());
     bench.time(
         &format!("tree {size} facets"),
@@ -383,7 +385,7 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
         2,
         || (),
         |()| {
-            let frame = voxels.facets(&tree, 120.0, &camera, true);
+            let frame = voxels.facets(&tree, Shape::Banyan, 120.0, &camera, true, 1.0);
             (frame.moving, frame.facets.len())
         },
     );
@@ -393,7 +395,7 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
         2,
         || (),
         |()| {
-            let frame = voxels.facets(&tree, 120.0, &camera, false);
+            let frame = voxels.facets(&tree, Shape::Banyan, 120.0, &camera, false, 1.0);
             (frame.moving, frame.facets.len())
         },
     );
@@ -416,12 +418,12 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
         || (),
         |()| {
             turn = !turn;
-            voxels.facets(&tree, 120.0, if turn { &other } else { &camera }, true).facets.len()
+            voxels.facets(&tree, Shape::Banyan, 120.0, if turn { &other } else { &camera }, true, 1.0).facets.len()
         },
     );
     let mut rng = Rng::new(9);
     let points: Vec<V2> = (0..100).map(|_| v2(rng.range(0.0, 1440.0), rng.range(0.0, 900.0))).collect();
-    voxels.facets(&tree, 120.0, &camera, false);
+    voxels.facets(&tree, Shape::Banyan, 120.0, &camera, false, 1.0);
     bench.time(
         &format!("tree {size} hit x100"),
         20,
@@ -429,11 +431,13 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
         || (),
         |()| points.iter().map(|at| voxels.hit(*at).copied()).collect::<Vec<_>>(),
     );
-    bench.time(&format!("tree {size} tags"), 60, 10, || (), |()| tree.tags(120.0, &camera));
-    let neighbours: Vec<Neighbour> = (0..8)
-        .map(|ix| Neighbour { id: format!("root_{ix}"), size: 0.35 + ix as f32 * 0.09, state: Growth::Resting })
-        .collect();
-    bench.time(&format!("tree {size} saplings x8"), 60, 1, || (), |()| saplings(&neighbours, &camera));
+    bench.time(
+        &format!("tree {size} tags"),
+        60,
+        10,
+        || (),
+        |()| tree.tags(120.0, voxels.drawn(), |ix| voxels.shown(ix), |_| 120.0),
+    );
 }
 
 fn main() {
