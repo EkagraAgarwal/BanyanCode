@@ -25,7 +25,8 @@ import type {
  * Responsibilities:
  *   1. resolve the project root and the concrete command
  *      (`banyancode.json` → `commands.{typecheck,test,lint,compile}` wins,
- *      otherwise Bun/pnpm/yarn/npm detection + package.json scripts),
+ *      otherwise Bun/pnpm/yarn/npm detection + package.json scripts; a project
+ *      with neither gets an `errored` result that says how to set a command),
  *   2. spawn a real process with a timeout and a 64 KB output cap,
  *   3. persist the structured result in `verification_runs` and serve a
  *      one-hour cache hit for the same (kind, target, command, config hash) on
@@ -50,6 +51,8 @@ export type PackageManager = "bun" | "pnpm" | "yarn" | "npm"
 
 export interface ProjectInfo {
   readonly root: string
+  /** False in Rust, Python, Go and other projects, where the JS fallbacks make no sense. */
+  readonly hasPackageJson: boolean
   readonly packageManager: PackageManager
   readonly scripts: Readonly<Record<string, string>>
   readonly devDependencies: Readonly<Record<string, string>>
@@ -127,8 +130,8 @@ export const withinProject = (projectRoot: string, candidate?: string): boolean 
 const detectProject = (projectRoot: string): Effect.Effect<ProjectInfo> =>
   Effect.gen(function* () {
     const root = path.resolve(projectRoot)
-    const text = yield* Effect.promise(() => readFile(path.join(root, "package.json"), "utf8")).pipe(
-      Effect.orElseSucceed(() => ""),
+    const text = yield* Effect.tryPromise(() => readFile(path.join(root, "package.json"), "utf8")).pipe(
+      Effect.orElseSucceed(() => undefined),
     )
     let scripts: Record<string, string> = {}
     let devDependencies: Record<string, string> = {}
@@ -156,7 +159,7 @@ const detectProject = (projectRoot: string): Effect.Effect<ProjectInfo> =>
             : existsSync(path.join(root, "package-lock.json"))
               ? "npm"
               : "bun"
-    return { root, packageManager, scripts, devDependencies }
+    return { root, hasPackageJson: text !== undefined, packageManager, scripts, devDependencies }
   })
 
 const packageManagerRun = (info: ProjectInfo, script: string): Command => ({
@@ -183,9 +186,10 @@ const overrideCommand = (override: string | undefined): Command | undefined =>
     ? { command: override, args: [], shell: true, description: override.trim() }
     : undefined
 
-const resolveTypecheckCommand = (info: ProjectInfo, override: string | undefined): Command => {
+const resolveTypecheckCommand = (info: ProjectInfo, override: string | undefined): Command | undefined => {
   const forced = overrideCommand(override)
   if (forced) return forced
+  if (!info.hasPackageJson) return undefined
   if (info.scripts.typecheck) return packageManagerRun(info, "typecheck")
   const usesTsgo =
     info.devDependencies["@typescript/native-preview"] !== undefined ||
@@ -200,9 +204,10 @@ const resolveTestCommand = (
   input: TestInput,
   resolvedPath: string,
   override: string | undefined,
-): Command => {
+): Command | undefined => {
   const forced = overrideCommand(override)
   if (forced) return forced
+  if (!info.hasPackageJson) return undefined
   const framework = input.framework ?? "bun"
   if (framework === "bun") {
     return { command: "bun", args: ["test", resolvedPath], shell: false, description: `bun test ${resolvedPath}` }
@@ -210,9 +215,10 @@ const resolveTestCommand = (
   return execCommand(info, framework, [resolvedPath])
 }
 
-const resolveLintCommand = (info: ProjectInfo, override: string | undefined): Command => {
+const resolveLintCommand = (info: ProjectInfo, override: string | undefined): Command | undefined => {
   const forced = overrideCommand(override)
   if (forced) return forced
+  if (!info.hasPackageJson) return undefined
   if (info.scripts.lint) return packageManagerRun(info, "lint")
   return { command: "bun", args: ["run", "lint"], shell: false, description: "bun run lint" }
 }
@@ -221,9 +227,10 @@ const resolveCompileCommand = (
   info: ProjectInfo,
   resolvedPath: string,
   override: string | undefined,
-): Command => {
+): Command | undefined => {
   const forced = overrideCommand(override)
   if (forced) return forced
+  if (!info.hasPackageJson) return undefined
   return { command: "bun", args: ["build", resolvedPath], shell: false, description: `bun build ${resolvedPath}` }
 }
 
@@ -410,11 +417,15 @@ export const make = (options: Options): Interface => {
     kind: VerificationKind
     target: string
     projectRoot: string
-    command: Command
+    command: Command | undefined
     timeoutMs: number
-  }): Effect.Effect<VerifierResult> =>
-    Effect.gen(function* () {
-      const description = describeCommand(input.command)
+  }): Effect.Effect<VerifierResult> => {
+    const command = input.command
+    if (command === undefined) {
+      return Effect.succeed(erroredResult(input.kind, input.target, "", notConfigured(input.kind, input.projectRoot)))
+    }
+    const description = describeCommand(command)
+    return Effect.gen(function* () {
       const configHash = yield* configSignature()
       const source = yield* sourceFingerprint(input.projectRoot)
       const cacheKey = safeHash(
@@ -445,7 +456,7 @@ export const make = (options: Options): Interface => {
 
       const id = yield* recordStart(input.kind, input.target, cacheKey)
       const result = yield* semaphore.withPermit(
-        runProcess(input.command, input.projectRoot, input.timeoutMs),
+        runProcess(command, input.projectRoot, input.timeoutMs),
       )
       const combined = `${result.stdout}\n${result.stderr}`
       const rawOutput = HeadTail.clip(combined, {
@@ -466,7 +477,8 @@ export const make = (options: Options): Interface => {
         rawOutput,
         command: description,
       }
-    }).pipe(Effect.catchCause(() => Effect.succeed(erroredResult(input.kind, input.target, describeCommand(input.command)))))
+    }).pipe(Effect.catchCause(() => Effect.succeed(erroredResult(input.kind, input.target, description))))
+  }
 
   const typecheck = (input: TypecheckInput): Effect.Effect<VerifierResult> =>
     Effect.gen(function* () {
@@ -546,6 +558,10 @@ export const make = (options: Options): Interface => {
 
   return { detect: detectProject, typecheck, test, lint, compile }
 }
+
+const notConfigured = (kind: VerificationKind, projectRoot: string): string =>
+  `${kind}: no command is configured, and ${projectRoot} has no package.json to pick one from. ` +
+  `Set commands.${kind} in banyancode.json, for example ${JSON.stringify({ commands: { [kind]: `<your ${kind} command>` } })}`
 
 const erroredResult = (
   kind: VerificationKind,
