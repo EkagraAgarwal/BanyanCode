@@ -6,6 +6,7 @@ mod git;
 mod patch;
 mod ready;
 mod ship;
+mod walk;
 mod words;
 
 use std::collections::{HashMap, HashSet};
@@ -146,6 +147,8 @@ pub struct Review {
     break_state: ready::BreakState,
     break_key: Vec<String>,
     break_gen: u64,
+    walk: Option<walk::Walk>,
+    walk_line: walk::WalkLine,
     /// Changed path to the session that last edited it.
     authors: HashMap<String, Id>,
     /// Changed files more than one agent edited, with every editor.
@@ -218,6 +221,8 @@ impl Review {
             break_state: ready::BreakState::Idle,
             break_key: Vec::new(),
             break_gen: 0,
+            walk: None,
+            walk_line: walk::WalkLine::default(),
             authors: HashMap::new(),
             shared: Vec::new(),
             running_edits: HashSet::new(),
@@ -272,6 +277,8 @@ impl Review {
         self.ship.message.update(cx, |input, cx| input.set_value(message, window, cx));
         self.ship.output = None;
         self.errors.clear();
+        self.walk = None;
+        self.walk_line.reset();
         // The other session's files must not show under these marks while its own load.
         self.files = Arc::default();
         self.pieces.clear();
@@ -298,6 +305,8 @@ impl Review {
     fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.source != source {
             self.source = source;
+            self.walk = None;
+            self.walk_line.reset();
             self.files = Arc::default();
             self.reload(cx);
         }
@@ -361,6 +370,8 @@ impl Review {
 
     fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.load = Load::Failed(text.into());
+        self.walk = None;
+        self.walk_line.reset();
         self.files = Arc::default();
         self.pieces.clear();
         cx.notify();
@@ -383,6 +394,7 @@ impl Review {
         self.files = Arc::new(files);
         self.current = 0;
         self.file = 0;
+        self.refresh_walk();
         self.errors.clear();
         self.keep_draft(cx);
         self.diff.update(cx, |diff, cx| diff.set_files(shown, cx));
@@ -404,6 +416,7 @@ impl Review {
         let path = file.path.clone();
         self.current = ix;
         self.file = self.pieces[ix].0;
+        self.sync_walk(self.file);
         self.diff.update(cx, |diff, cx| match position {
             Some(position) => diff.scroll_to_line(position, cx),
             None => diff.scroll_to_file(&path, cx),
@@ -417,6 +430,7 @@ impl Review {
         // Opening a file in the diff pane is seeing it.
         self.marks.seen.insert(path.clone(), stamp(file));
         self.file = ix;
+        self.sync_walk(ix);
         if let Some(piece) = self.pieces.iter().position(|piece| piece.0 == ix) {
             self.current = piece;
         }
@@ -538,6 +552,10 @@ impl Review {
         if self.draft.take().is_some() {
             self.focus.focus(window, cx);
             cx.notify();
+            return;
+        }
+        if self.walk.is_some() {
+            self.end_walk(cx);
         }
     }
 
@@ -637,6 +655,17 @@ impl Review {
                     .tooltip("Load the changes again")
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
+            .when(self.files.len() >= 2, |bar| {
+                bar.child(div().flex_1()).child(
+                    Button::new("walk-through")
+                        .ghost()
+                        .xsmall()
+                        .label("Walk through")
+                        .selected(self.walk.is_some())
+                        .tooltip("Go through the files in an order that is easy to follow")
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_walk(cx))),
+                )
+            })
     }
 
     /// What hangs under the diff's lines: action bars and notes.
@@ -1071,6 +1100,7 @@ impl Render for Review {
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step_file(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step_file(-1, cx)))
             .on_action(cx.listener(|this, _: &Seen, _, cx| this.toggle_seen(this.file, cx)))
+            .on_key_down(cx.listener(Self::walk_key))
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -1095,6 +1125,7 @@ impl Render for Review {
             )
             .child(self.ready_header(p, cx))
             .child(self.toolbar(p, cx))
+            .when(self.walk.is_some(), |desk| desk.child(self.walk_bar(p, cx)))
             .child(div().flex_1().min_h_0().child(body))
             .when(!gone.is_empty(), |desk| desk.child(self.gone_bar(gone, p, cx)))
             .when(!self.marks.notes.is_empty(), |desk| desk.child(self.notes_bar(p, cx)))
