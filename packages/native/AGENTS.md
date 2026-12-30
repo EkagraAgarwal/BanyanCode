@@ -35,6 +35,7 @@ cargo check -p banyan-app
 cargo test -p banyan-client -p banyan-scene
 cargo clippy --workspace -- -D warnings
 cargo run -p banyan-app -- --demo       # scripted session: no server, no model
+cargo run -p banyan-app -- --demo=huge  # small, large or huge: 5,000 made-up sessions, 64 agents, 100,000 files
 ```
 
 ## Speed

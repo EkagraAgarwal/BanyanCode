@@ -10,8 +10,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
 use banyan_client::goal::{self, GoalState};
 use banyan_client::plan::PlanState;
+use banyan_client::queue::{self, Waiter};
+use banyan_client::spend::{LimitSource, Spend};
+use banyan_client::stress::Size;
 use banyan_client::{
-    Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, session_tools, store::Store,
+    Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, session_tools, store::Store, stress,
 };
 use futures::channel::oneshot;
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
@@ -38,8 +41,11 @@ pub struct Receipt(pub oneshot::Receiver<Result<(), String>>);
 type Pending = (Prompt, oneshot::Sender<Result<(), String>>);
 
 pub enum Source {
-    Demo,
-    Service { directory: Option<String> },
+    /// A scripted session, or made-up ones of this size.
+    Demo(Option<Size>),
+    Service {
+        directory: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +90,8 @@ pub enum Signal {
     Active,
     /// The user picked out one agent (a limb, a card, a timeline row).
     Focus,
+    /// The pointer rests on one agent somewhere, or left it.
+    Pointed,
     Stage,
     Connection,
     /// The time machine moved, or went back to live.
@@ -98,6 +106,8 @@ pub enum Signal {
     Goal(Id),
     /// A session's plan or to-do list changed or finished loading.
     Plan(Id),
+    /// What the open session may cost changed, or agents began or stopped waiting because of it.
+    Spend(Id),
     /// Claude Code needs a new login, which its own command does in the terminal.
     ClaudeSignIn,
 }
@@ -110,6 +120,8 @@ pub struct AppState {
     pub active: Option<Id>,
     /// The agent picked out inside the open tree, whose chat shows.
     pub focus: Option<Id>,
+    /// The agent under the pointer, in whichever view that is. Every view that shows it lights it up.
+    pub pointed: Option<Id>,
     pub stage: Stage,
     /// The moment being looked at, or None while following live.
     pub playhead: Option<Millis>,
@@ -154,6 +166,12 @@ pub struct AppState {
     plans: HashMap<Id, Arc<PlanState>>,
     /// Counts plan changes, so a slow fetch never overwrites a newer change.
     plan_turns: HashMap<Id, u64>,
+    spends: HashMap<Id, Spend>,
+    /// Counts what was heard about spending, so an older answer cannot replace a newer one.
+    spend_turn: u64,
+    /// Agents of a root session that wait for a free slot.
+    queues: HashMap<Id, Vec<Waiter>>,
+    queue_check: Option<Task<()>>,
 }
 
 impl EventEmitter<Signal> for AppState {}
@@ -170,6 +188,7 @@ impl AppState {
             connection: Connection::Starting("Starting".into()),
             active: None,
             focus: None,
+            pointed: None,
             stage: Stage::Grove,
             playhead: None,
             directory: String::new(),
@@ -196,11 +215,15 @@ impl AppState {
             goal_clock: 0,
             plans: HashMap::new(),
             plan_turns: HashMap::new(),
+            spends: HashMap::new(),
+            spend_turn: 0,
+            queues: HashMap::new(),
+            queue_check: None,
         };
         match source {
-            Source::Demo => {
+            Source::Demo(size) => {
                 state.directory = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
-                state.start_demo(cx);
+                state.start_demo(size, cx);
             }
             Source::Service { directory } => {
                 let start = directory.or_else(started_in);
@@ -316,6 +339,125 @@ impl AppState {
             }
         }
         cx.emit(Signal::Goal(id));
+    }
+
+    /// The spending limit of a root session. None while unknown, and with a service that has no limits.
+    pub fn spend(&self, root: &Id) -> Option<&Spend> {
+        self.spends.get(root)
+    }
+
+    /// Agents the open session asked for that wait for a free slot, oldest first.
+    pub fn queue(&self) -> &[Waiter] {
+        self.active.as_ref().and_then(|root| self.queues.get(root)).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// Asks which agents wait. Changes come in bursts, so one question answers all of a second's.
+    fn check_queue(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        let (Some(api), Some(root)) = (self.api.clone(), self.active.clone()) else { return };
+        if self.queue_check.is_some() {
+            return;
+        }
+        let directory = self.directory_of(&root);
+        self.queue_check = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            // What changes from here on needs a new question.
+            this.update(cx, |state, _| state.queue_check.take().map(Task::detach)).ok();
+            let input = serde_json::json!({ "sessionID": root.as_ref() });
+            let answer = api.rpc::<serde_json::Value>(directory, "banyancode.mesh", "queue", input).await;
+            this.update(cx, |state, cx| {
+                let waiting = answer.map(|value| queue::parse(&value)).unwrap_or_default();
+                if state.queues.get(&root).map_or(&[][..], Vec::as_slice) != waiting.as_slice() {
+                    state.queues.insert(root, waiting);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Asks the spending plugin about a root session. A service without the plugin shows no limit.
+    pub fn load_spend(&mut self, root: Id, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let directory = self.directory_of(&root);
+        let turn = self.spend_turn;
+        cx.spawn(async move |this, cx| {
+            let input = serde_json::json!({ "sessionID": root.as_ref() });
+            let answer = api.rpc::<serde_json::Value>(directory, "banyancode.spend", "get", input).await;
+            this.update(cx, |state, cx| {
+                // A change heard since then is newer than this answer.
+                if state.spend_turn == turn
+                    && let Ok(value) = answer
+                {
+                    state.put_spend(&value, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn put_spend(&mut self, value: &serde_json::Value, cx: &mut Context<Self>) {
+        let Some(spend) = Spend::parse(value) else { return };
+        self.spend_turn += 1;
+        let root = spend.root.clone();
+        self.spends.insert(root.clone(), spend);
+        cx.emit(Signal::Spend(root));
+        cx.notify();
+    }
+
+    /// Sets what the open session may cost, or lets it cost anything with None. It shows at once and is taken
+    /// back when the service refuses.
+    pub fn limit_spending(&mut self, limit: Option<f64>, cx: &mut Context<Self>) {
+        let input = |root: &Id| serde_json::json!({ "sessionID": root.as_ref(), "limit": limit });
+        self.change_spending(limit, LimitSource::Session, input, cx);
+    }
+
+    /// Drops the open session's own limit, so the one from the settings file counts again.
+    pub fn default_spending(&mut self, cx: &mut Context<Self>) {
+        let input = |root: &Id| serde_json::json!({ "sessionID": root.as_ref(), "useDefault": true });
+        self.change_spending(None, LimitSource::None, input, cx);
+    }
+
+    fn change_spending(
+        &mut self,
+        limit: Option<f64>,
+        source: LimitSource,
+        input: impl FnOnce(&Id) -> serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.active.clone() else { return };
+        let Some(before) = self.spends.get(&root).cloned() else { return };
+        let released = limit.is_none_or(|limit| limit > before.spent);
+        let next = Spend {
+            limit,
+            source,
+            waiting: if released { Vec::new() } else { before.waiting.clone() },
+            ..before.clone()
+        };
+        self.spends.insert(root.clone(), next);
+        self.spend_turn += 1;
+        cx.emit(Signal::Spend(root.clone()));
+        cx.notify();
+        if self.demo.is_some() {
+            return;
+        }
+        let (directory, input) = (self.directory_of(&root), input(&root));
+        self.attempt(
+            "change the spending limit",
+            cx,
+            |api| api.rpc::<serde_json::Value>(directory, "banyancode.spend", "set", input),
+            move |state, answer, cx| {
+                let Ok(value) = answer else {
+                    state.spends.insert(root.clone(), before);
+                    cx.emit(Signal::Spend(root));
+                    return cx.notify();
+                };
+                if let Some(error) = value.get("error").and_then(serde_json::Value::as_str) {
+                    state.notice(error.to_owned(), cx);
+                }
+                state.put_spend(value.get("state").unwrap_or(&serde_json::Value::Null), cx);
+            },
+        );
     }
 
     pub fn plan(&self, id: &Id) -> Option<Arc<PlanState>> {
@@ -452,7 +594,10 @@ impl AppState {
             self.load_goal(shown, cx);
         }
         if let Some(root) = self.active.clone() {
-            self.load_plan(root, cx);
+            self.load_plan(root.clone(), cx);
+            self.load_spend(root, cx);
+            self.queue_check = None;
+            self.check_queue(Duration::ZERO, cx);
         }
         cx.emit(Signal::Active);
         cx.notify();
@@ -474,6 +619,7 @@ impl AppState {
         self.focus = None;
         self.starting = None;
         self.playhead = None;
+        self.pointed = None;
         cx.emit(Signal::Active);
         cx.notify();
     }
@@ -492,6 +638,21 @@ impl AppState {
         }
         cx.emit(Signal::Focus);
         cx.notify();
+    }
+
+    /// Only a signal, not a notify: the pointer moves often and most views show nothing of it.
+    pub fn point_at(&mut self, id: Option<Id>, cx: &mut Context<Self>) {
+        if self.pointed != id {
+            self.pointed = id;
+            cx.emit(Signal::Pointed);
+        }
+    }
+
+    /// The pointer left this agent. It may already be on the next one, which then stays.
+    pub fn point_away(&mut self, id: &Id, cx: &mut Context<Self>) {
+        if self.pointed.as_ref() == Some(id) {
+            self.point_at(None, cx);
+        }
     }
 
     /// Mentions a file in the chat input, ready for a question about it.
@@ -1023,6 +1184,19 @@ impl AppState {
             {
                 self.put_plan(id.into(), data.get("state").unwrap_or(&serde_json::Value::Null), cx);
             }
+            if let Change::Rpc { name, data } = &change
+                && name == "banyancode.spend.updated"
+            {
+                self.put_spend(data.get("state").unwrap_or(&serde_json::Value::Null), cx);
+            }
+            // Agents only wait while others work, so a lead alone never asks.
+            if let Change::Rpc { name, data } = &change
+                && name == "banyancode.mesh.status.updated"
+                && data.get("rootSessionID").and_then(serde_json::Value::as_str) == self.active.as_deref()
+                && (self.family().len() > 1 || !self.queue().is_empty())
+            {
+                self.check_queue(Duration::from_secs(1), cx);
+            }
             // A subagent that starts while its lead is open belongs on the tree at once.
             if change == Change::Sessions {
                 for id in self.family() {
@@ -1062,6 +1236,8 @@ impl AppState {
         self.goal_turns.remove(id);
         self.plans.remove(id);
         self.plan_turns.remove(id);
+        self.spends.remove(id);
+        self.queues.remove(id);
         if self.active.as_deref() == Some(id) {
             return self.close(cx);
         }
@@ -1084,9 +1260,12 @@ impl AppState {
         .detach();
     }
 
-    fn start_demo(&mut self, cx: &mut Context<Self>) {
+    fn start_demo(&mut self, size: Option<Size>, cx: &mut Context<Self>) {
         let at = now();
-        let seed = demo::seed(at);
+        let (seed, script) = match size {
+            Some(size) => (stress::seed(size, at), stress::script(size, at)),
+            None => (demo::seed(at), demo::script(at)),
+        };
         self.store.set_sessions(seed.sessions.clone());
         for (id, messages) in &seed.messages {
             self.store.set_messages(id, messages.clone(), None);
@@ -1107,9 +1286,11 @@ impl AppState {
         self.connection = Connection::Demo;
         let active = seed.active.clone();
         self.plans.insert(active.clone(), Arc::new(PlanState::parse(&seed.plan)));
+        self.put_spend(&seed.spend, cx);
+        self.queues.insert(active.clone(), queue::parse(&seed.queue));
         self.demo = Some(Arc::new(seed));
         self.open(active, cx);
-        self.play(demo::script(at), cx);
+        self.play(script, cx);
     }
 
     /// Fetches everything that is not tied to one open session.
@@ -1139,7 +1320,9 @@ impl AppState {
             self.load_goal(shown, cx);
         }
         if let Some(root) = self.active.clone() {
-            self.load_plan(root, cx);
+            self.load_plan(root.clone(), cx);
+            self.load_spend(root, cx);
+            self.check_queue(Duration::ZERO, cx);
         }
     }
 

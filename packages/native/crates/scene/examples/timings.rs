@@ -460,6 +460,21 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
             (frame.moving, frame.facets.len())
         },
     );
+    voxels.sync(&tree, Shape::Banyan);
+    bench.time(
+        &format!("tree {size} new call prep"),
+        40,
+        1,
+        || (),
+        |()| {
+            flip = !flip;
+            let tree = if flip { &changed } else { &tree };
+            voxels.sync(tree, Shape::Banyan);
+            let frame = voxels.facets(tree, Shape::Banyan, 120.0, &camera, true, 1.0);
+            (frame.moving, frame.facets.len())
+        },
+    );
+    voxels.sync(&tree, Shape::Banyan);
     for (name, now, motion) in [("moving", 40.3, true), ("still", 120.0, false)] {
         println!(
             "{:<34} {:>58} {:016x}",

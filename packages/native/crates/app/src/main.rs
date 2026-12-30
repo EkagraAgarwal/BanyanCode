@@ -6,12 +6,14 @@ extern crate gpui_kit as library;
 extern crate self as gpui_kit;
 
 mod alerts;
+mod held;
 mod marks;
 mod own;
 mod paint;
 mod settings;
 mod shell;
 mod state;
+mod strip;
 mod theme;
 mod views;
 mod words;
@@ -43,7 +45,10 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
     let arguments = views::find::links::take(std::env::args().skip(1).collect());
-    let demo = arguments.iter().any(|argument| argument == "--demo");
+    let demo = arguments.iter().find_map(|argument| match argument.strip_prefix("--demo")? {
+        "" => Some(None),
+        size => Some(banyan_client::stress::Size::named(size.strip_prefix('=')?)),
+    });
     let directory = arguments.iter().find(|argument| !argument.starts_with("--")).map(|argument| folder(argument));
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
@@ -60,7 +65,7 @@ fn main() {
             app_id: Some("banyancode-desktop".into()),
             ..TitleBar::window_options()
         };
-        let source = if demo { Source::Demo } else { Source::Service { directory } };
+        let source = demo.map_or(Source::Service { directory }, Source::Demo);
         gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("BanyanCode");
             theme::install(window, cx);
@@ -70,7 +75,8 @@ fn main() {
         })
         .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            // The mini window alone does not keep the app running.
+            if own::main_window(cx).is_none() {
                 cx.quit();
             }
         })

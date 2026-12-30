@@ -259,6 +259,16 @@ struct CritterPlan {
     supports: Vec<(i32, i32, i32, Role)>,
 }
 
+/// Everything but the calls and what grows around them. Building it takes most of the time, and a new call
+/// changes none of it.
+#[derive(Default)]
+struct Bare {
+    cubes: Vec<Cube>,
+    /// Canopy cells per agent, where its calls can grow.
+    surfaces: Vec<Vec<(i32, i32, i32)>>,
+    animals: Vec<CritterPlan>,
+}
+
 /// A voxel build of one tree. Sync it when the tree changes, then ask for facets per frame.
 pub struct Voxels {
     cubes: Vec<Cube>,
@@ -268,6 +278,7 @@ pub struct Voxels {
     facets_buf: Vec<Facet>,
     sizes: Vec<f32>,
     built: Stage,
+    bare: Bare,
     animals: bool,
     order: (i8, i8, i8),
     rebuild_at: Option<f32>,
@@ -286,6 +297,7 @@ impl Default for Voxels {
             facets_buf: Vec::new(),
             sizes: Vec::new(),
             built: Stage::default(),
+            bare: Bare::default(),
             animals: false,
             order: (0, 0, 0),
             rebuild_at: None,
@@ -304,9 +316,15 @@ impl Voxels {
     /// Syncs with optional decorative animals on the islands.
     pub fn sync_with(&mut self, tree: &Tree, shape: Shape, animals: bool) {
         self.animals = animals;
-        if !self.matches(tree, shape) {
-            self.build(tree, shape);
+        let bare = self.matches_limbs(tree, shape);
+        if bare && self.matches_leaves(tree) {
+            return;
         }
+        match bare {
+            true => self.strip(),
+            false => self.build(tree, shape),
+        }
+        self.dress(tree);
     }
 
     /// Restarts the build-up animation (cubes pop in from the ground up).
@@ -324,7 +342,7 @@ impl Voxels {
         self.built.shown.get(ix).copied().unwrap_or(false)
     }
 
-    fn matches(&self, tree: &Tree, shape: Shape) -> bool {
+    fn matches_limbs(&self, tree: &Tree, shape: Shape) -> bool {
         self.built.shape == Some(shape)
             && self.built.animals == self.animals
             && self.built.limbs.len() == tree.limbs.len()
@@ -335,7 +353,10 @@ impl Voxels {
                     && known.3 == limb.ended
                     && known.4 == limb.state
             })
-            && self.built.leaves.len() == tree.leaves.len()
+    }
+
+    fn matches_leaves(&self, tree: &Tree) -> bool {
+        self.built.leaves.len() == tree.leaves.len()
             && self
                 .built
                 .leaves
@@ -345,10 +366,8 @@ impl Voxels {
     }
 
     fn build(&mut self, tree: &Tree, shape: Shape) {
-        self.order = (0, 0, 0);
         self.all.clear();
-        self.cubes.clear();
-        self.ripple_span = 0.0;
+        self.bare = Bare::default();
         if self.index.len() != GRID {
             self.index = vec![-1; GRID];
         } else {
@@ -356,7 +375,7 @@ impl Voxels {
         }
         let mut built = Stage {
             limbs: tree.limbs.iter().map(|l| (l.id.clone(), l.parent, l.born, l.ended, l.state)).collect(),
-            leaves: tree.leaves.clone(),
+            leaves: Vec::new(),
             shape: Some(shape),
             shown: vec![false; tree.limbs.len()],
             hidden: 0,
@@ -368,7 +387,6 @@ impl Voxels {
             movers: Vec::new(),
         };
         if tree.limbs.is_empty() {
-            self.extent = extent_of(&[]);
             self.built = built;
             return;
         }
@@ -385,12 +403,30 @@ impl Voxels {
         self.drop_floating(&built);
         self.assign_leaf_tones(&built);
         let animals = if self.animals { self.animal_plans(tree, &built) } else { Vec::new() };
-        self.calls(tree, &built, &surfaces);
+        self.bare = Bare { cubes: self.all.clone(), surfaces, animals };
+        self.built = built;
+    }
+
+    /// Back to the trees without their calls.
+    fn strip(&mut self) {
+        for cube in &self.all[self.bare.cubes.len()..] {
+            self.index[cell(cube.x as i32, cube.y as i32, cube.z as i32)] = -1;
+        }
+        self.all.clone_from(&self.bare.cubes);
+    }
+
+    /// The calls, then the flowers and animals in the room they leave.
+    fn dress(&mut self, tree: &Tree) {
+        self.order = (0, 0, 0);
+        let mut built = std::mem::take(&mut self.built);
+        let bare = std::mem::take(&mut self.bare);
+        built.leaves.clone_from(&tree.leaves);
+        self.calls(tree, &built, &bare.surfaces);
         self.flowers();
-        self.place_animals(&animals);
+        self.place_animals(&bare.animals);
         built.movers = self.all.iter().filter(|cube| cube.turn != 0).copied().collect();
         self.finish();
-        self.built = built;
+        (self.built, self.bare) = (built, bare);
     }
 }
 
@@ -1837,12 +1873,9 @@ impl Voxels {
         }
         self.order = signs;
         let (sx, sy, sz) = (view.sx, view.sy, view.sz);
-        self.cubes.sort_by(|a, b| {
-            (sy * (a.y as i32 - b.y as i32))
-                .cmp(&0)
-                .then_with(|| (sx * (a.x as i32 - b.x as i32)).cmp(&0))
-                .then_with(|| (sz * (a.z as i32 - b.z as i32)).cmp(&0))
-        });
+        // No two cubes share a cell, so no two share a key.
+        let along = |sign: i32, at: u8| ((sign * at as i32 + 256) as u32) & 0x1ff;
+        self.cubes.sort_unstable_by_key(|cube| along(sy, cube.y) << 18 | along(sx, cube.x) << 9 | along(sz, cube.z));
     }
 
     fn cube_size(&self, cube: Cube, now: f32, motion: bool, show: f32) -> f32 {
@@ -2087,6 +2120,42 @@ mod tests {
         voxels.sync(&tree, Shape::Banyan);
         assert_eq!(voxels.extent(), extent_of(&voxels.cubes));
         assert!(voxels.extent().0 > 1.0, "extent holds the island: {:?}", voxels.extent());
+    }
+
+    #[test]
+    fn a_step_added_to_a_standing_grove_gives_the_same_picture_as_a_new_one() {
+        let limb = |ix: usize| LimbInput {
+            id: format!("ses_{ix}"),
+            parent: (ix > 0).then_some(0),
+            born: -20.0,
+            ended: None,
+            state: Growth::Growing,
+        };
+        let leaf = |ix: usize| LeafInput {
+            key: format!("call_{ix}"),
+            limb: ix % 4,
+            role: Role::Read,
+            born: ix as f32 * 0.1,
+            failed: false,
+            live: false,
+        };
+        let limbs: Vec<_> = (0..4).map(limb).collect();
+        let mut camera = Camera::new(crate::math::v3(0.0, 2.0, 0.0), 90.0);
+        camera.viewport = v2(900.0, 700.0);
+        let mut standing = Voxels::default();
+        // More steps, then fewer, as when the user looks at an earlier moment.
+        for count in [0, 1, 30, 120, 121, 40, 0, 121] {
+            let leaves: Vec<_> = (0..count).map(leaf).collect();
+            let mut tree = Tree::new(-90.0);
+            tree.sync(&limbs, &leaves);
+            standing.sync_with(&tree, Shape::Banyan, true);
+            let mut fresh = Voxels::default();
+            fresh.sync_with(&tree, Shape::Banyan, true);
+            let seen = |voxels: &mut Voxels| {
+                format!("{:?}", voxels.facets(&tree, Shape::Banyan, 20.0, &camera, false, 1.0).facets)
+            };
+            assert!(seen(&mut standing) == seen(&mut fresh), "{count} steps");
+        }
     }
 
     fn grove(states: &[Growth]) -> Tree {

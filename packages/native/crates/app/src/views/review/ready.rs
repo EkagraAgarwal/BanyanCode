@@ -822,12 +822,13 @@ impl Review {
     }
 
     fn map_button(cx: &mut Context<Self>) -> AnyElement {
-        Button::new("gate-break-map")
+        let button = Button::new("gate-break-map")
             .small()
             .label("Show on the code map")
             .tooltip("Show these changes on the code map")
-            .on_click(cx.listener(|this, _, _, cx| this.goto_map(cx)))
-            .into_any_element()
+            .on_click(cx.listener(|this, _, _, cx| this.goto_map(cx)));
+        // A column would stretch it over the whole width.
+        h_flex().child(button).into_any_element()
     }
 }
 

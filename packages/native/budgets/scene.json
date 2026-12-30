@@ -4,5 +4,6 @@
   "graph 10k pan": 16000,
   "graph 10k hover": 16000,
   "tree 20 limbs prep": 40000,
+  "tree 20 limbs new call prep": 24000,
   "timeline 50k scrub": 50000
 }

@@ -2,7 +2,7 @@
 
 pub(crate) mod card;
 mod compare;
-mod portrait;
+pub mod portrait;
 mod race;
 mod race_board;
 mod race_demo;
@@ -35,7 +35,7 @@ pub struct Fleet {
     state: Entity<AppState>,
     open_rows: HashSet<Id>,
     earlier_open: bool,
-    portraits: Portraits,
+    portraits: Entity<Portraits>,
     /// Too little room for the columns on the right of a row.
     narrow: bool,
     /// How many subagents may work at once. Unknown until the engine answers.
@@ -69,6 +69,8 @@ pub struct Fleet {
 impl Fleet {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let race_task = cx.new(|cx| InputState::new(window, cx).placeholder("Describe the task for every lane"));
+        let portraits = cx.new(|_| Portraits::default());
+        cx.observe(&portraits, |_, _, cx| cx.notify()).detach();
         let subscriptions = vec![cx.subscribe_in(&state, window, |this, _, signal, window, cx| match signal {
             Signal::Active | Signal::Store(banyan_client::Change::Sessions) => {
                 this.refresh_remote(window, cx);
@@ -108,7 +110,7 @@ impl Fleet {
             state,
             open_rows: HashSet::new(),
             earlier_open: false,
-            portraits: Portraits::default(),
+            portraits,
             narrow: false,
             slots: None,
             steer_inputs: HashMap::new(),
@@ -406,7 +408,8 @@ impl Render for Fleet {
             };
             (rows, state.playhead.is_some(), openable)
         };
-        self.portraits.keep(&rows.iter().map(|row| row.card.id.clone()).collect::<Vec<_>>(), cx);
+        let ids: Vec<Id> = rows.iter().map(|row| row.card.id.clone()).collect();
+        self.portraits.update(cx, |portraits, cx| portraits.keep(&ids, cx));
         let subagents = rows.iter().filter(|row| !row.card.is_lead).count();
         let cards: Vec<CardData> = rows.iter().map(|row| row.card.clone()).collect();
         let races_view = self.race_views(&cards, cx);

@@ -27,7 +27,7 @@ pub enum Shape {
 }
 
 /// What a limb's agent is doing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Growth {
     /// Working now: sap runs through the wood.
     Growing,

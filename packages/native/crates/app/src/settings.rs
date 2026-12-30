@@ -298,7 +298,7 @@ impl Default for Settings {
             show_sessions: true,
             show_chat: true,
             show_timeline: true,
-            timeline_height: 166.0,
+            timeline_height: 188.0,
             timeline_folded: false,
             chat_width: 440.0,
             expand_reasoning: false,
