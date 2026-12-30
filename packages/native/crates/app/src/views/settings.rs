@@ -1054,7 +1054,9 @@ fn card(id: SharedString, name: SharedString, colors: Palette, active: bool, p: 
         .border_color(if active { p.lime } else { p.line })
         .cursor_pointer()
         .when(!active, |card| card.hover(|card| card.border_color(p.line_strong)))
+        .aria_selected(active)
         .tab_index(0)
+        .focus_visible(|card| card.border_color(p.lime))
         .child(
             v_flex()
                 .h(px(58.))

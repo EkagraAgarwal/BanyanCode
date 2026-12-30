@@ -895,6 +895,7 @@ impl Pairing {
                     .text_color(p.muted)
                     .cursor_pointer()
                     .hover(|cell| cell.text_color(p.text))
+                    .focus_visible(|cell| cell.text_color(p.text))
                     .tooltip(|window, cx| Tooltip::new("Go to this edit").build(window, cx))
                     .child(format!("Edit by the {text}"))
                     .on_click(move |_, _, cx| {

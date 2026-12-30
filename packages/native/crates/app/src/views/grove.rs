@@ -730,8 +730,13 @@ impl Grove {
                 if limb.name.chars().count() > 24 {
                     name.push('…');
                 }
+                let label = SharedString::from(format!("{}, {}", limb.name, limb.status));
                 v_flex()
                     .id(SharedString::from(format!("limb-{}", limb.id)))
+                    .role(gpui_kit::Role::Button)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .tab_index(0)
                     .occlude()
                     .absolute()
                     .left(px(corner.x))
@@ -752,6 +757,7 @@ impl Grove {
                         move |_, _, cx| state.update(cx, |state, cx| state.point_at(Some(id.clone()), cx))
                     })
                     .cursor_pointer()
+                    .focus_visible(|tag| tag.bg(p.lifted))
                     .child(
                         div()
                             .max_w_full()
@@ -802,6 +808,7 @@ impl Grove {
                 .id(SharedString::from(format!("tree-kind-{name}")))
                 .role(gpui_kit::Role::Button)
                 .aria_label(SharedString::from(format!("{name}, {count}")))
+                .aria_selected(on)
                 .tab_index(0)
                 .gap_1()
                 .px_1()
@@ -810,6 +817,7 @@ impl Grove {
                 .text_color(if on { p.text } else { p.muted })
                 .when(on, |key| key.bg(p.lifted))
                 .hover(|key| key.text_color(p.text))
+                .focus_visible(|key| key.text_color(p.text))
                 .tooltip(move |window, cx| {
                     Tooltip::new(if on { "Show every cube again" } else { "Show only these cubes" }).build(window, cx)
                 })
@@ -1177,6 +1185,9 @@ impl Render for Grove {
             .child(h_flex().absolute().left_3().bottom_3().gap_2().children(chips.map(|(id, text, tip)| {
                 div()
                     .id(id)
+                    .role(gpui_kit::Role::Button)
+                    .aria_label(SharedString::from(text.clone()))
+                    .tab_index(0)
                     .occlude()
                     .px_2()
                     .py_1()
@@ -1187,6 +1198,7 @@ impl Render for Grove {
                     .text_xs()
                     .cursor_pointer()
                     .hover(|chip| chip.bg(p.lifted))
+                    .focus_visible(|chip| chip.bg(p.lifted))
                     .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .child(SharedString::from(text))
                     .on_click(cx.listener(|this, _, _, cx| {

@@ -172,6 +172,7 @@ impl Review {
                 Some(Run::Running(at)) => (Some(format!("running {}s", at.elapsed().as_secs())), p.amber),
                 Some(Run::Done { passed, note, .. }) => (Some(note.clone()), if *passed { p.leaf } else { p.coral }),
             };
+            let open = self.marks.checks.open == Some(ix);
             h_flex()
                 .gap_1()
                 .child(
@@ -185,10 +186,15 @@ impl Review {
                     row.child(
                         div()
                             .id(("check-result", ix))
+                            .role(gpui_kit::Role::Button)
+                            .aria_label(SharedString::from(format!("{label}, {status}")))
+                            .aria_expanded(open)
+                            .tab_index(0)
                             .text_xs()
                             .text_color(tone)
                             .cursor_pointer()
                             .hover(|text| text.text_color(p.text))
+                            .focus_visible(|text| text.text_color(p.text))
                             .child(SharedString::from(status))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.marks.checks.open = (this.marks.checks.open != Some(ix)).then_some(ix);
@@ -238,9 +244,13 @@ impl Review {
                                 .py_0p5()
                                 .child(SharedString::from(failure.text))
                                 .when_some(at, |row, (path, line)| {
-                                    row.cursor_pointer()
+                                    row.role(gpui_kit::Role::Button)
+                                        .aria_label(SharedString::from(format!("{path}:{line}")))
+                                        .tab_index(0)
+                                        .cursor_pointer()
                                         .text_color(p.sky)
                                         .hover(|row| row.bg(p.lifted))
+                                        .focus_visible(|row| row.bg(p.lifted))
                                         .on_click(cx.listener(move |this, _, _, cx| this.open_failure(&path, line, cx)))
                                 })
                         })),

@@ -404,6 +404,7 @@ pub fn around(
                 .tab_index(0)
                 .role(Role::Splitter)
                 .aria_label("Divider between the two sides")
+                .focus_visible(|handle| handle.bg(p.lifted))
                 .on_drag(Divider, |_, _, _, cx| cx.new(|_| Empty))
                 .on_key_down(move |event: &KeyDownEvent, _, cx| {
                     let step = match event.keystroke.key.as_str() {

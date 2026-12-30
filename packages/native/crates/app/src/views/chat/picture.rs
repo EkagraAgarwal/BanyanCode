@@ -83,6 +83,8 @@ impl RenderOnce for Preview {
             .bg(p.lifted)
             .cursor_pointer()
             .hover(|preview| preview.border_color(p.muted))
+            .tab_index(0)
+            .focus_visible(|preview| preview.border_color(p.muted))
             .role(gpui_kit::Role::Button)
             .aria_label(SharedString::from(format!("Open {}", self.name)))
             .on_click(move |_: &ClickEvent, window, cx| open(image.clone(), name.clone(), window, cx))

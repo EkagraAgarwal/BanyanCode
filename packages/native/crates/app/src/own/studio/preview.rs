@@ -91,6 +91,8 @@ impl Mini {
         part.id(("mini", self.count))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("Find {}", label(role))))
+            .tab_index(0)
+            .focus_visible(|part| part.opacity(0.75))
             .cursor_pointer()
             .rounded(self.radius * 0.5)
             .when(self.found == Some(role), |part| {

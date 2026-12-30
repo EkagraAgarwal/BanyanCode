@@ -21,7 +21,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Sizable, StyledExt, WindowExt, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Subscription, Task, Window, div, px};
+use gpui_kit::{App, Context, Entity, FocusHandle, Subscription, Task, Window, div, px};
 
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -30,7 +30,7 @@ use crate::theme::Palette;
 use card::CardData;
 use portrait::Portraits;
 use race_view::{LanePlan, LocalRace, MergePreview};
-use rows::Row;
+use rows::{Row, tell_all_targets};
 
 pub struct Fleet {
     state: Entity<AppState>,
@@ -43,6 +43,10 @@ pub struct Fleet {
     slots: Option<u32>,
     steer_inputs: HashMap<Id, Entity<InputState>>,
     steer_subs: Vec<Subscription>,
+    tell_all_open: bool,
+    tell_all_input: Entity<InputState>,
+    tell_all_focus: FocusHandle,
+    _tell_sub: Subscription,
     race_task: Entity<InputState>,
     race_panel_open: bool,
     lane_plans: Vec<LanePlan>,
@@ -79,6 +83,12 @@ pub struct Fleet {
 impl Fleet {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let race_task = cx.new(|cx| InputState::new(window, cx).placeholder("The task every agent gets"));
+        let tell_all_input = cx.new(|cx| InputState::new(window, cx).placeholder("Tell all working agents"));
+        let tell_sub = cx.subscribe_in(&tell_all_input, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.send_tell_all(window, cx);
+            }
+        });
         let lane_search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a model"));
         cx.observe(&lane_search, |_, _, cx| cx.notify()).detach();
         let portraits = cx.new(|_| Portraits::default());
@@ -132,6 +142,10 @@ impl Fleet {
             slots: None,
             steer_inputs: HashMap::new(),
             steer_subs: Vec::new(),
+            tell_all_open: false,
+            tell_all_input,
+            tell_all_focus: cx.focus_handle(),
+            _tell_sub: tell_sub,
             race_task,
             race_panel_open: false,
             lane_plans: Vec::new(),
@@ -325,6 +339,55 @@ impl Fleet {
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
         self.send_steer(id, text, cx);
+    }
+
+    fn open_tell_all(&mut self, count: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tell_all_open {
+            self.tell_all_open = true;
+            self.tell_all_input.update(cx, |input, cx| {
+                input.set_placeholder(format!("Tell all {count} working agents"), window, cx);
+                input.set_value("", window, cx);
+            });
+        }
+        self.tell_all_input.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_tell_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell_all_open = false;
+        self.tell_all_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Sends the typed words to every subagent working now, then closes.
+    fn send_tell_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.tell_all_input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let targets = {
+            let state = self.state.read(cx);
+            if state.playhead.is_some() {
+                Vec::new()
+            } else {
+                let earlier = state.earlier();
+                let rows: Vec<Row> =
+                    state.family().iter().filter_map(|id| Row::of(state, id, earlier.contains(id))).collect();
+                tell_all_targets(&rows)
+            }
+        };
+        if targets.is_empty() {
+            self.close_tell_all(window, cx);
+            return;
+        }
+        let told = targets.len();
+        for id in &targets {
+            self.send_steer(id, text.clone(), cx);
+        }
+        self.tell_all_input.update(cx, |input, cx| input.set_value("", window, cx));
+        let words = if told == 1 { "Told 1 agent.".to_owned() } else { format!("Told {told} agents.") };
+        self.notice(words, cx);
+        self.close_tell_all(window, cx);
     }
 
     fn open_chat(&self, id: &Id, cx: &mut Context<Self>) {

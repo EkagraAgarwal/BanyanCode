@@ -196,6 +196,8 @@ impl<S: Source> Picker<S> {
         };
         h_flex()
             .id(("find-row", ix))
+            .role(gpui_kit::Role::ListBoxOption)
+            .aria_selected(ix == self.selected)
             .h(px(ROW))
             .w_full()
             .px_2()

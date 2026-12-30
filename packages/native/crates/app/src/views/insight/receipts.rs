@@ -256,6 +256,7 @@ pub(super) fn switch_tab(id: &'static str, label: &'static str, active: bool, p:
         .text_color(if active { p.text } else { p.muted })
         .when(active, |tab| tab.bg(p.lifted))
         .hover(|tab| tab.text_color(p.text))
+        .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
         .child(label)
 }
 

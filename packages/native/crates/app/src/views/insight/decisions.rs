@@ -262,6 +262,7 @@ impl Forks {
                 .border_color(if on { p.line_strong } else { p.line })
                 .when(on, |chip| chip.bg(p.lifted))
                 .hover(|chip| chip.bg(p.lifted))
+                .focus_visible(|chip| chip.bg(p.lifted).border_color(p.lime))
                 .cursor_pointer()
                 .text_xs()
                 .text_color(if on { p.text } else { p.muted })
@@ -310,6 +311,7 @@ impl Forks {
             .cursor_pointer()
             .rounded_t(p.corners.large)
             .hover(|head| head.bg(p.lifted))
+            .focus_visible(|head| head.bg(p.lifted))
             .tooltip(tip("Go to this moment"))
             .child(
                 h_flex()
@@ -404,6 +406,7 @@ impl Forks {
                 .border_1()
                 .border_color(p.lifted)
                 .hover(|chip| chip.border_color(p.line_strong))
+                .focus_visible(|chip| chip.border_color(p.lime))
                 .cursor_pointer()
                 .text_xs()
                 .child(kit::dot(tone))
@@ -458,6 +461,7 @@ impl Forks {
             .rounded(p.corners.small)
             .cursor_pointer()
             .hover(|line| line.bg(p.lifted))
+            .focus_visible(|line| line.bg(p.lifted))
             .tooltip(tip(format!("Go to that moment, {}", page.since(spot.at))))
             .on_click(cx.listener(move |this, _, _, cx| this.go(&spot, cx)))
     }
@@ -476,6 +480,7 @@ impl Forks {
             .cursor_pointer()
             .rounded_t(p.corners.large)
             .hover(|head| head.bg(p.lifted))
+            .focus_visible(|head| head.bg(p.lifted))
             .tooltip(tip("Go to this moment"))
             .child(
                 h_flex()
@@ -520,10 +525,12 @@ impl Forks {
                 let about = format!("Go to that moment, {}", page.since(to.at));
                 foot.id(("assumption-backing", ix))
                     .role(Role::Button)
+                    .aria_label(about.clone())
                     .tab_index(0)
                     .cursor_pointer()
                     .rounded_b(p.corners.large)
                     .hover(|foot| foot.bg(p.lifted))
+                    .focus_visible(|foot| foot.bg(p.lifted))
                     .tooltip(tip(about))
                     .on_click(cx.listener(move |this, _, _, cx| this.go(&to, cx)))
                     .into_any_element()

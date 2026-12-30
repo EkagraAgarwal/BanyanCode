@@ -8,7 +8,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, SharedString, div, px, uniform_list};
+use gpui_kit::{AnyElement, App, Context, Role, SharedString, div, px, uniform_list};
 
 use super::Review;
 use super::patch::Status;
@@ -207,6 +207,9 @@ impl Review {
             .map(|shared| (shared.editors.len(), format!("Changed by {}", self.editor_line(shared, cx))));
         h_flex()
             .id(SharedString::from(format!("file-{}", file.path)))
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(file.path.clone()))
+            .aria_selected(ix == self.file)
             .h(px(ROW))
             .w_full()
             .gap_1()

@@ -428,7 +428,7 @@ impl Chat {
                                 .child(pending.to_string()),
                         )
                     })
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    .on_key_down(cx.listener(move |_this, event: &KeyDownEvent, window, cx| {
                         let next = match event.keystroke.key.as_str() {
                             "left" | "up" => Some(keys[(pos + keys.len() - 1) % keys.len()]),
                             "right" | "down" => Some(keys[(pos + 1) % keys.len()]),
@@ -440,10 +440,7 @@ impl Chat {
                             move_to[next.ix()].focus(window, cx);
                             cx.stop_propagation();
                         }
-                        if matches!(event.keystroke.key.as_str(), "enter" | "return" | "space") {
-                            this.choose(tab, cx);
-                            cx.stop_propagation();
-                        }
+                        // Enter and Space reach on_click through the keyboard click GPUI sends a focused element.
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(tab, cx)))
                     .into_any_element()

@@ -7,7 +7,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, SharedString, Window, deferred, div, px};
+use gpui_kit::{Context, Role, SharedString, Window, deferred, div, px};
 
 use super::{CodeMap, FILE_HITS, Hit, LINK_KINDS, MAX_HITS, kind_label};
 use crate::theme::Palette;
@@ -191,9 +191,13 @@ impl CodeMap {
                 None => (file.map(|node| node.name.clone()).unwrap_or_default().into(), path),
             };
             let active = at == self.hit_ix;
+            let label = if place.is_empty() { name.clone() } else { SharedString::from(format!("{name}, {place}")) };
             rows = rows.child(
                 div()
                     .id(SharedString::from(format!("map-hit-{at}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(label)
+                    .aria_selected(active)
                     .px_2()
                     .py_1()
                     .rounded(p.corners.small)

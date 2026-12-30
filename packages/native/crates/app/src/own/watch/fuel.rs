@@ -311,6 +311,10 @@ impl Fuel {
         };
         let button = div()
             .id("fuel-toggle")
+            .role(gpui_kit::Role::Button)
+            .aria_label("Usage until it resets")
+            .aria_expanded(self.open)
+            .tab_index(0)
             .flex_none()
             .px_2()
             .py_1()
@@ -319,6 +323,7 @@ impl Fuel {
             .text_color(tone)
             .cursor_pointer()
             .hover(|el| el.bg(p.lifted))
+            .focus_visible(|el| el.bg(p.lifted))
             .tooltip(|window, cx| Tooltip::new("Usage until it resets").build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| {
                 if std::mem::take(&mut this.was_open) || this.open {
@@ -493,6 +498,11 @@ impl Fuel {
         let tank = gauge.tank;
         v_flex()
             .id(format!("fuel-card-{}", tank_title(tank)))
+            .role(gpui_kit::Role::Button)
+            .aria_label(tank_title(tank))
+            .aria_selected(self.selected == Some(tank))
+            .tab_index(0)
+            .focus_visible(|card| card.border_color(p.lime))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = Some(tank);

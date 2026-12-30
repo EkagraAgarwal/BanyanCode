@@ -243,6 +243,9 @@ impl Fleet {
                         let view = view.clone();
                         line.role(Role::Button)
                             .aria_label(SharedString::from(row.label.clone()))
+                            .aria_selected(here)
+                            .tab_index(0)
+                            .focus_visible(|line| line.bg(p.lifted))
                             .text_sm()
                             .cursor_pointer()
                             .when(here, |line| line.bg(p.lifted))

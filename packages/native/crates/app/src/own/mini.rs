@@ -245,6 +245,8 @@ impl Mini {
             .items_center()
             .gap_1()
             .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(|tree| tree.bg(p.lifted))
             .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                 match inside {
                     true => this.pointed = Some(over.clone()),
@@ -351,11 +353,15 @@ impl Render for Mini {
             .child(
                 v_flex()
                     .id("mini-words")
+                    .role(Role::Button)
+                    .aria_label(name.clone())
+                    .tab_index(0)
                     .flex_none()
                     .px_3()
                     .py_2()
                     .cursor_pointer()
                     .hover(|words| words.bg(p.lifted))
+                    .focus_visible(|words| words.bg(p.lifted))
                     .on_click(cx.listener(move |this, _, _, cx| this.go(speaker.clone(), cx)))
                     .child(div().truncate().text_sm().font_medium().child(name))
                     .child(div().truncate().text_xs().text_color(tone).child(words)),

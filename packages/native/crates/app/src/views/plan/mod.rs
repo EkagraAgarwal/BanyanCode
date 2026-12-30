@@ -5,7 +5,7 @@
 
 mod blocks;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use banyan_client::plan::{Plan, PlanState, Section};
@@ -16,8 +16,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window, canvas, div,
-    px, relative,
+    AnyElement, Context, Entity, FocusHandle, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window,
+    canvas, div, px, relative,
 };
 
 use crate::settings::Settings;
@@ -38,6 +38,8 @@ pub struct PlanView {
     narrow: bool,
     /// Details the user opened, by element id.
     open: HashSet<SharedString>,
+    /// One focus handle per section row, kept across renders, so a section knows when its Comment button holds focus.
+    section_focus: HashMap<SharedString, FocusHandle>,
     pictures: Pictures,
     shown: Option<Id>,
     _subscriptions: Vec<Subscription>,
@@ -72,6 +74,7 @@ impl PlanView {
             scroll: ScrollHandle::new(),
             narrow: false,
             open: HashSet::new(),
+            section_focus: HashMap::new(),
             pictures: Pictures::default(),
             shown,
             _subscriptions: subscriptions,
@@ -218,6 +221,7 @@ impl PlanView {
         plan: &Plan,
         outline: Option<AnyElement>,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let heading = self.heading(state, plan, p, cx);
@@ -225,7 +229,7 @@ impl PlanView {
         let mut number = 0;
         for section in &plan.sections {
             number += usize::from(section.step);
-            parts.push(self.section(state, plan, section, number, p, cx));
+            parts.push(self.section(state, plan, section, number, p, window, cx));
         }
         div()
             .id("plan-document")
@@ -318,6 +322,7 @@ impl PlanView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn section(
         &mut self,
         state: &PlanState,
@@ -325,9 +330,12 @@ impl PlanView {
         section: &Section,
         number: usize,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = SharedString::from(format!("plan-section-{}", section.id));
+        let focus = self.section_focus.entry(id.clone()).or_insert_with(|| cx.focus_handle()).clone();
+        let focused = focus.contains_focused(window, cx);
         let status = state.progress(&section.id);
         let title = section.title.clone();
         let body = blocks::draw(&section.blocks, &id, &mut self.pictures, &self.open, p, cx);
@@ -363,15 +371,21 @@ impl PlanView {
                     })
                     .child(div().flex_1())
                     .child(
-                        div().flex_none().invisible().group_hover(id.clone(), |button| button.visible()).child(
-                            Button::new(SharedString::from(format!("comment-{}", section.id)))
-                                .ghost()
-                                .xsmall()
-                                .label("Comment")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ask(format!("About \"{title}\" in the plan: "), cx)
-                                })),
-                        ),
+                        div()
+                            .flex_none()
+                            .track_focus(&focus)
+                            .invisible()
+                            .when(focused, |button| button.visible())
+                            .group_hover(id.clone(), |button| button.visible())
+                            .child(
+                                Button::new(SharedString::from(format!("comment-{}", section.id)))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Comment")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask(format!("About \"{title}\" in the plan: "), cx)
+                                    })),
+                            ),
                     ),
             )
             .child(body)
@@ -436,7 +450,7 @@ fn column(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
 }
 
 impl Render for PlanView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let app = self.state.read(cx);
         let state = self.shown.as_ref().and_then(|id| app.plan(id));
@@ -462,9 +476,9 @@ impl Render for PlanView {
                 let outline = self.outline(&state, &todos, p, cx);
                 if self.narrow {
                     let outline = div().pb_5().child(outline).into_any_element();
-                    self.document(&state, plan, Some(outline), p, cx)
+                    self.document(&state, plan, Some(outline), p, window, cx)
                 } else {
-                    let document = self.document(&state, plan, None, p, cx);
+                    let document = self.document(&state, plan, None, p, window, cx);
                     h_flex()
                         .size_full()
                         .items_stretch()

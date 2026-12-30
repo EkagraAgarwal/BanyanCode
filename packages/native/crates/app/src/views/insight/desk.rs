@@ -149,6 +149,7 @@ impl Render for Desk {
                     .text_color(if active { p.text } else { p.muted })
                     .when(active, |tab| tab.bg(p.lifted))
                     .hover(|tab| tab.text_color(p.text))
+                    .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
                     .child(lens.name)
                     .on_click(cx.listener(move |this, _, window, cx| this.choose(lens.id, window, cx)))
             });

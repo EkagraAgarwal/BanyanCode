@@ -106,6 +106,7 @@ impl XRay {
                 .border_color(if active { p.line_strong } else { p.line })
                 .when(active, |chip| chip.bg(p.lifted))
                 .hover(|chip| chip.bg(p.lifted))
+                .focus_visible(|chip| chip.bg(p.lifted).border_color(p.lime))
                 .cursor_pointer()
                 .text_xs()
                 .child(div().min_w_0().truncate().child(scan.title.clone()))

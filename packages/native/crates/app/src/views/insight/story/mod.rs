@@ -138,6 +138,7 @@ impl StoryView {
             .text_lg()
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|title| title.text_color(p.lime))
+            .focus_visible(|title| title.text_color(p.lime))
             .tooltip(tip("See this chapter in the chat"))
             .child(chapter.title.clone())
             .when_some(session, |title, session| {
@@ -209,6 +210,7 @@ impl StoryView {
             .border_l_2()
             .border_color(edge)
             .hover(|quote| quote.bg(p.lifted))
+            .focus_visible(|quote| quote.bg(p.lifted))
             .tooltip(tip("Go to where this was written"))
             .child(div().text_xs().text_color(p.muted).child(quote.by.clone()))
             .child(prose(&Line::new(&quote.text), p, cx))
@@ -257,6 +259,7 @@ impl StoryView {
                             .text_xs()
                             .text_color(p.muted)
                             .hover(|link| link.text_color(p.text))
+                            .focus_visible(|link| link.text_color(p.text))
                             .child("Go to the edit")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -291,6 +294,7 @@ impl StoryView {
                 .cursor_pointer()
                 .rounded(p.corners.small)
                 .hover(|mark| mark.bg(p.lifted))
+                .focus_visible(|mark| mark.bg(p.lifted))
                 .tooltip(tip(format!("{}. {title}", ix + 1)))
                 .child(div().h(px(4.)).w(px(if here { 22. } else { 12. })).rounded(p.corners.small).bg(if later {
                     p.line_strong

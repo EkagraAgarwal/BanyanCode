@@ -453,6 +453,10 @@ impl Pulse {
         let tone = if stuck > 0 { p.amber } else { p.muted };
         let button = div()
             .id("pulse-toggle")
+            .role(gpui_kit::Role::Button)
+            .aria_label("Stuck agents")
+            .aria_expanded(self.open)
+            .tab_index(0)
             .flex_none()
             .px_2()
             .py_1()
@@ -461,6 +465,7 @@ impl Pulse {
             .text_color(tone)
             .cursor_pointer()
             .hover(|el| el.bg(p.lifted))
+            .focus_visible(|el| el.bg(p.lifted))
             .tooltip(|window, cx| Tooltip::new("Stuck agents").build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| {
                 if std::mem::take(&mut this.was_open) || this.open {
@@ -616,6 +621,9 @@ impl Pulse {
                     .child(
                         div()
                             .id(format!("pulse-open-{}", row.id))
+                            .role(gpui_kit::Role::Link)
+                            .tab_index(0)
+                            .focus_visible(|el| el.text_color(p.lime))
                             .text_sm()
                             .font_semibold()
                             .text_color(p.text)

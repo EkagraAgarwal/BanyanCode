@@ -111,7 +111,6 @@ pub fn toggle(
     on_click: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_click: ToggleClick = Arc::new(on_click);
-    let key_click = on_click.clone();
     let thumb =
         div().size(px(14.)).rounded(p.corners.small).flex_none().bg(p.bg).when(checked, |thumb| thumb.ml_auto());
     div()
@@ -134,15 +133,8 @@ pub fn toggle(
         .when(disabled, |toggle| toggle.opacity(0.45).cursor_not_allowed())
         .when(!disabled, |toggle| toggle.cursor_pointer().focus_visible(|toggle| toggle.border_color(p.lime)))
         .child(thumb)
-        .when(!disabled, |toggle| {
-            toggle.on_click(move |_, window, cx| on_click(!checked, window, cx)).on_key_down(
-                move |event, window, cx| {
-                    if event.keystroke.key == "enter" || event.keystroke.key == " " {
-                        key_click(!checked, window, cx);
-                    }
-                },
-            )
-        })
+        // Enter and Space reach on_click through the keyboard click GPUI sends a focused element.
+        .when(!disabled, |toggle| toggle.on_click(move |_, window, cx| on_click(!checked, window, cx)))
 }
 
 /// A built-in colour scheme: ten colours each for dark and light, the rest derived.

@@ -214,6 +214,7 @@ impl Catchup {
                 .text_color(if on { p.text } else { p.muted })
                 .cursor_pointer()
                 .hover(|chip| chip.text_color(p.text).bg(p.lifted))
+                .focus_visible(|chip| chip.text_color(p.text).bg(p.lifted).border_color(p.lime))
                 .child(since.label())
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(since, cx)))
         });
@@ -355,6 +356,7 @@ impl Catchup {
                                             .tab_index(0)
                                             .text_color(if failed > 0 { p.coral } else { p.muted })
                                             .hover(|link| link.text_color(p.text))
+                                            .focus_visible(|link| link.text_color(p.text))
                                             .child(format!("{label} {}", if open { "\u{25b4}" } else { "\u{25be}" }))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();

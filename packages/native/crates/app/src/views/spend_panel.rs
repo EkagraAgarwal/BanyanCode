@@ -208,6 +208,7 @@ impl SpendPanel {
             .border_color(if self.open { p.line_strong } else { p.line })
             .when(self.open, |meter| meter.bg(p.lifted))
             .hover(|meter| meter.bg(p.lifted))
+            .focus_visible(|meter| meter.bg(p.lifted).border_color(p.line_strong))
             .cursor_pointer()
             .when(!self.open, |meter| {
                 meter.tooltip(|window, cx| Tooltip::new("What this session costs").build(window, cx))
@@ -223,13 +224,8 @@ impl SpendPanel {
                     .child(div().absolute().bottom_0().left_0().w_full().h(px(2.)).bg(p.line))
                     .child(div().absolute().bottom_0().left_0().w(relative(share)).h(px(2.)).bg(tone))
             })
+            // Enter and Space reach on_click through the keyboard click GPUI sends a focused element.
             .on_click(cx.listener(|this, click: &ClickEvent, window, cx| this.toggle_click(click, window, cx)))
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space" | " ") {
-                    this.dismissed = None;
-                    this.toggle(window, cx);
-                }
-            }))
     }
 
     /// The whole bar is the limit, or what is spent when there is none. Each agent has its part of it.
@@ -271,6 +267,10 @@ impl SpendPanel {
                 let (id, root) = (share.id.clone(), share.slot == 0);
                 h_flex()
                     .id(SharedString::from(format!("spend-row-{}", share.id)))
+                    .role(Role::Button)
+                    .aria_label(share.name.clone())
+                    .tab_index(0)
+                    .focus_visible(|row| row.bg(p.lifted))
                     .h(px(28.))
                     .px_1p5()
                     .gap_2()

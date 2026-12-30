@@ -363,6 +363,10 @@ impl Bar {
         let keep = self.overview.clone();
         div()
             .id("find-overview")
+            .role(gpui_kit::Role::Button)
+            .aria_label("Matches overview")
+            .tab_index(0)
+            .focus_visible(|strip| strip.border_color(p.line_strong))
             .h(px(12.))
             .w_full()
             .rounded(p.corners.small)

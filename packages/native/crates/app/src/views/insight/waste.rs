@@ -350,6 +350,8 @@ impl Waste {
                                 .id(("waste-strip", nth))
                                 .role(gpui_kit::Role::Button)
                                 .aria_label(tip.clone())
+                                .tab_index(0)
+                                .focus_visible(|part| part.bg(p.text))
                                 .absolute()
                                 .top_0()
                                 .h_full()

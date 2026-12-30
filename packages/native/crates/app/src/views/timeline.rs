@@ -1549,6 +1549,10 @@ impl Render for TimelineBar {
                     .child(div().min_w_0().truncate().child(title))
                     .when(known, |row| {
                         row.role(gpui_kit::Role::Button)
+                            .aria_label(tip.clone())
+                            .aria_selected(picked)
+                            .tab_index(0)
+                            .focus_visible(|row| row.bg(p.lifted).text_color(p.text))
                             .tooltip(move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                             })
