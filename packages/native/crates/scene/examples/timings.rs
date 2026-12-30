@@ -3,6 +3,9 @@
 //! `cargo run --release --locked -p banyan-scene --example timings [filter]`
 //!
 //! The digest covers the whole output, so two versions that print the same digest drew the same picture.
+//!
+//! Add --budget budgets/scene.json to fail when a budgeted median is over
+//! its limit, or when a budgeted bench did not run.
 
 use banyan_scene::camera::Camera;
 use banyan_scene::graph::{EdgeInput, FileInput, Graph};
@@ -10,9 +13,15 @@ use banyan_scene::math::Rng;
 use banyan_scene::timeline::{LaneInput, MarkInput, MarkKind, Timeline};
 use banyan_scene::tree::{Growth, LeafInput, LimbInput, RESTING, Role, Shape, Tree, Voxels};
 use banyan_scene::{V2, v2, v3};
+use std::cell::RefCell;
+use std::env;
 use std::fmt::{Debug, Write};
 use std::hint::black_box;
+use std::process;
 use std::time::Instant;
+
+#[path = "../../../budgets/budget.rs"]
+mod budget;
 
 struct Digest(u64);
 
@@ -31,6 +40,7 @@ fn digest(value: &impl Debug) -> u64 {
 
 struct Bench {
     filter: String,
+    medians: RefCell<Vec<(String, f64)>>,
 }
 
 impl Bench {
@@ -61,6 +71,7 @@ impl Bench {
             })
             .collect();
         times.sort_by(f64::total_cmp);
+        self.medians.borrow_mut().push((name.to_string(), times[runs / 2]));
         let output = digest(&run(&mut prepare()));
         println!("{name:<34} min {:>12.2} us   median {:>12.2} us   {output:016x}", times[0], times[runs / 2]);
     }
@@ -105,7 +116,13 @@ fn graph(bench: &Bench, size: &str, count: usize) {
         return;
     }
     let (files, edges) = repo(count, 7);
-    let layouts = if count > 5000 { 3 } else { 12 };
+    let layouts = if count > 15_000 {
+        3
+    } else if count > 5000 {
+        5
+    } else {
+        12
+    };
     bench.time(
         &format!("graph {size} layout"),
         layouts,
@@ -143,6 +160,22 @@ fn graph(bench: &Bench, size: &str, count: usize) {
             |()| points.iter().map(|at| graph.hit(*at, reach)).collect::<Vec<_>>(),
         );
     }
+    // Panning recomputes detail for the new view, at the half window.
+    let (pan_low, pan_high, pan_zoom) = window(0.5);
+    bench.time(&format!("graph {size} pan"), 30, 2, || (), |()| graph.detail(pan_low, pan_high, pan_zoom, 2592));
+    // Hover is one hit test per mouse move, reported per hit.
+    let mut pick = 0usize;
+    bench.time(
+        &format!("graph {size} hover"),
+        30,
+        20,
+        || (),
+        |()| {
+            let at = points[pick % points.len()];
+            pick += 1;
+            graph.hit(at, 2.0)
+        },
+    );
     for query in ["f", "file12", "pkg3mod", "zzz"] {
         bench.time(&format!("graph {size} search {query}"), 30, 1, || (), |()| graph.search(query, 50));
     }
@@ -297,6 +330,20 @@ fn timeline(bench: &Bench, size: &str, count: usize) {
         || (),
         |()| points.iter().map(|(x, _)| built.at(built.scale.to_time(*x))).collect::<Vec<_>>(),
     );
+    // Scrubbing snaps the playhead, reads the moment there, and redraws the window.
+    bench.time(
+        &format!("timeline {size} scrub"),
+        30,
+        1,
+        || (),
+        |()| {
+            let at = built.snap(0.5, 0.004);
+            let moment = built.at(at);
+            let bars = built.visible(0.4, 0.6, 1400.0);
+            let ticks = built.ticks(0.4, 0.6, 1400.0);
+            (at, moment.active.len(), moment.added, bars.len(), ticks.len())
+        },
+    );
 }
 
 fn grove_input(limbs: usize, leaves: usize) -> (Vec<LimbInput>, Vec<LeafInput>) {
@@ -399,6 +446,20 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
             (frame.moving, frame.facets.len())
         },
     );
+    // Scene prep as the app runs it each frame: sync the tree, build the
+    // voxels for it, and take one moving frame of facets.
+    bench.time(
+        &format!("tree {size} prep"),
+        30,
+        1,
+        || (Tree::new(0.0), Voxels::default()),
+        |(tree, voxels)| {
+            tree.sync(&limbs, &leaves);
+            voxels.sync(tree, Shape::Banyan);
+            let frame = voxels.facets(tree, Shape::Banyan, 120.0, &camera, true, 1.0);
+            (frame.moving, frame.facets.len())
+        },
+    );
     for (name, now, motion) in [("moving", 40.3, true), ("still", 120.0, false)] {
         println!(
             "{:<34} {:>58} {:016x}",
@@ -441,11 +502,38 @@ fn grove(bench: &Bench, size: &str, limbs: usize, leaves: usize) {
 }
 
 fn main() {
-    let bench = Bench { filter: std::env::args().nth(1).unwrap_or_default() };
+    let args: Vec<String> = env::args().skip(1).collect();
+    let (budget_path, positional) = match budget::take_budget(&args) {
+        Ok(parts) => parts,
+        Err(error) => {
+            eprintln!("{error}");
+            process::exit(2);
+        }
+    };
+    let budgets = match &budget_path {
+        Some(path) => match budget::load(path) {
+            Ok(budgets) => Some(budgets),
+            Err(error) => {
+                eprintln!("{error}");
+                process::exit(2);
+            }
+        },
+        None => None,
+    };
+    let bench = Bench { filter: positional.first().cloned().unwrap_or_default(), medians: RefCell::new(Vec::new()) };
     graph(&bench, "2k", 2000);
+    graph(&bench, "5k", 5000);
+    graph(&bench, "10k", 10_000);
     graph(&bench, "30k", 30_000);
     timeline(&bench, "1k", 1000);
     timeline(&bench, "50k", 50_000);
     grove(&bench, "6 limbs", 6, 200);
+    grove(&bench, "20 limbs", 20, 4000);
     grove(&bench, "40 limbs", 40, 8000);
+    if let Some(budgets) = budgets {
+        let medians = bench.medians.borrow();
+        if !budgets.check(&medians) {
+            process::exit(1);
+        }
+    }
 }
