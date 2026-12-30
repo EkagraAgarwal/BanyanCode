@@ -1473,6 +1473,8 @@ impl Render for Terminal {
                 .track_focus(&self.focus_handle)
                 .key_context("Terminal")
                 .size_full()
+                .pl_2()
+                .pt_1()
                 .bg(surface_bg)
                 .on_key_down(cx.listener(|this, event, window, cx| this.on_key_down(event, window, cx)))
                 .on_any_mouse_down(cx.listener(|this, event, window, cx| this.on_mouse_down(event, window, cx)))

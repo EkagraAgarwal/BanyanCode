@@ -91,6 +91,14 @@ Most lenses take you to the moment they describe when you open one of their rows
 While you look back in time, nothing newer than that moment shows.
 The one item you opened stays marked as the current moment.
 
+## The strip beside the chat
+
+The slim strip at the right of the chat is the whole conversation: a mark for every message and
+step, bright for what you wrote, in the colour of the tool for steps, red for what failed. Point
+at it to see what a mark is, click or drag to go there, and go to its end to follow new messages
+again. In a long chat the marks around the pointer grow. Settings has a switch that brings the
+plain scroll bar back.
+
 ## Looking inside a file
 
 Hold alt and point at a file in the chat, in Review or on the code map. A panel shows what is
