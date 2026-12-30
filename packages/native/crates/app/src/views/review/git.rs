@@ -404,7 +404,7 @@ mod tests {
 
     fn asked(dir: &str, against: &[&str], name: &str, status: &str) -> patch::FilePatch {
         let mut command = Command::new("git");
-        command.current_dir(dir).args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false"]);
+        command.current_dir(dir).args(["-c", "core.quotepath=false"]);
         command.args(["diff", "--no-ext-diff", "--no-renames", "--unified=100000"]).args(against).args(["--", name]);
         let output = command.output().unwrap();
         patch::parse(name, status, &String::from_utf8_lossy(&output.stdout))
