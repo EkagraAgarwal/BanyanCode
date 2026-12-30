@@ -642,8 +642,7 @@ fn readable(value: &Value) -> Option<Settings> {
         settings.code_font_size,
         settings.radius,
     ];
-    let views_finite =
-        settings.map_views.values().flat_map(|views| views.iter()).all(MapView::finite);
+    let views_finite = settings.map_views.values().flat_map(|views| views.iter()).all(MapView::finite);
     (numbers.iter().all(|number| number.is_finite()) && views_finite).then_some(settings)
 }
 

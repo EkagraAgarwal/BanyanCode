@@ -1,4 +1,4 @@
-use banyan_scene::graph::{ALL_KINDS, KIND_CALL, KIND_IMPORT, EdgeInput, FileInput, Graph};
+use banyan_scene::graph::{ALL_KINDS, EdgeInput, FileInput, Graph, KIND_CALL, KIND_IMPORT};
 use banyan_scene::math::{Rng, v2};
 
 fn file(path: &str, symbols: u32) -> FileInput {
@@ -923,6 +923,33 @@ fn switching_a_kind_off_removes_only_links_that_have_no_other_kind_on() {
     );
     assert_eq!(graph.nodes[1].degree_in, 4);
     assert_eq!(only_imports.nodes[1].degree_in, 1);
+}
+
+#[test]
+fn the_kind_split_never_moves_any_file() {
+    // The same pairs with the same weights, split by kind two ways: the layout reads pairs and
+    // weights only, so every file keeps its place, size and incoming count either way.
+    let files: Vec<FileInput> = (0..6).map(|ix| file(&format!("src/f{ix}.rs"), 1)).collect();
+    let imports = Graph::layout(
+        files.clone(),
+        vec![kind_edge(2, 1, [3, 0, 0, 0]), kind_edge(3, 1, [2, 0, 0, 0]), kind_edge(4, 1, [1, 0, 0, 0])],
+        2,
+    );
+    let calls = Graph::layout(
+        files,
+        vec![kind_edge(2, 1, [0, 3, 0, 0]), kind_edge(3, 1, [0, 2, 0, 0]), kind_edge(4, 1, [0, 1, 0, 0])],
+        2,
+    );
+    assert_eq!(imports.nodes, calls.nodes);
+    assert_eq!(imports.clusters, calls.clusters);
+    // Asking under a mask does not move them either.
+    let placed = imports.nodes.clone();
+    for mask in [0, KIND_IMPORT, KIND_CALL, ALL_KINDS] {
+        let _ = imports.edges_for(mask);
+        let _ = imports.dependents_for(1, 3, mask);
+        let _ = imports.path_between_for(2, 1, mask);
+        assert_eq!(imports.nodes, placed, "mask {mask}");
+    }
 }
 
 #[test]

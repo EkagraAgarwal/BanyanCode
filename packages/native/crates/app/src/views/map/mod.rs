@@ -23,12 +23,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use banyan_client::{
-    Api, Change, FileGraph, GraphEdge, GraphNode, LinkKind, MessageBody, Millis, Part, ToolKind, ToolPart,
-    ToolState,
+    Api, Change, FileGraph, GraphEdge, GraphNode, LinkKind, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
 };
 use banyan_scene::Camera;
 use banyan_scene::anim::{Follow, frame_dt};
-use banyan_scene::graph::{ALL_KINDS, Cluster, Detail, Edge, EdgeInput, FileInput, Graph};
+use banyan_scene::graph::{Cluster, Detail, Edge, EdgeInput, FileInput, Graph};
 use banyan_scene::math::{Rng, V2, V3, v2, v3};
 use gpui_kit::Focusable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -90,7 +89,8 @@ fn kind_from_name(name: &str) -> Option<LinkKind> {
     LINK_KINDS.into_iter().find(|kind| kind_name(*kind) == name)
 }
 
-/// The scene mask for the kinds that are on, always with at least the first kind set as a fallback.
+/// The scene mask for the kinds that are on. No kinds on is an empty mask: nothing counts, and the
+/// map stays usable with every link list empty.
 fn kind_mask(on: [bool; 4]) -> u8 {
     let mut mask = 0u8;
     for (ix, enabled) in on.iter().enumerate() {
@@ -98,7 +98,7 @@ fn kind_mask(on: [bool; 4]) -> u8 {
             mask |= 1 << ix;
         }
     }
-    if mask == 0 { ALL_KINDS } else { mask }
+    mask
 }
 /// How long after a camera move the map waits before it draws the full picture again.
 /// Camera and agent moves run at display rate instead; see `step`.
@@ -212,7 +212,7 @@ pub struct CodeMap {
     break_counts: [usize; 4],
     /// The faint resting lines show, and with them the lines of a selection.
     lines_on: bool,
-    /// Which link kinds count right now, in `LINK_KINDS` order. At least one stays on.
+    /// Which link kinds count right now, in `LINK_KINDS` order. Every kind may be off.
     kinds_on: [bool; 4],
     /// The edges whose kinds count now, rebuilt when the choice or the graph changes.
     active_edges: Vec<Edge>,
@@ -1244,7 +1244,7 @@ impl CodeMap {
     /// Walking a large graph to do that belongs on a background thread; a small one is done at once.
     fn rebuild_active_kinds(&mut self, cx: &mut Context<Self>) {
         self.link_gen += 1;
-        let gen = self.link_gen;
+        let link_gen = self.link_gen;
         let Some(graph) = self.graph.clone() else {
             self.links_task = None;
             self.active_edges.clear();
@@ -1265,10 +1265,12 @@ impl CodeMap {
         self.active_in.clear();
         self.faint_edges.clear();
         let graph_gen = self.graph_gen;
+        let edges = graph.edges.clone();
+        let files = graph.nodes.len();
         self.links_task = Some(cx.spawn(async move |this, cx| {
-            let built = cx.background_executor().spawn(async move { counted_links(&graph, mask) }).await;
+            let built = cx.background_executor().spawn(async move { counted_from_edges(&edges, files, mask) }).await;
             this.update(cx, |this, cx| {
-                if this.link_gen != gen || this.graph_gen != graph_gen {
+                if this.link_gen != link_gen || this.graph_gen != graph_gen {
                     return;
                 }
                 let (active, faint, active_in) = built;
@@ -1282,14 +1284,9 @@ impl CodeMap {
         }));
     }
 
-    /// Turns a kind on or off, keeping at least one kind on, then rebuilds everything that reads the lines.
+    /// Turns a kind on or off, then rebuilds everything that reads the lines. Every kind may be off.
     fn set_kind(&mut self, kind: LinkKind, on: bool, cx: &mut Context<Self>) {
-        let at = kind as usize;
-        let turned_off = !on && self.kinds_on[at] && self.kinds_on.iter().filter(|enabled| **enabled).count() <= 1;
-        if turned_off {
-            return;
-        }
-        self.kinds_on[at] = on;
+        self.kinds_on[kind as usize] = on;
         self.rebuild_active_kinds(cx);
         self.after_links_changed(cx);
         cx.notify();
@@ -1302,11 +1299,8 @@ impl CodeMap {
         if self.path.len() > 1 {
             let (first, last) = (self.path[0], self.path[self.path.len() - 1]);
             let mask = self.mask_now();
-            self.path = self
-                .graph
-                .as_ref()
-                .and_then(|graph| graph.path_between_for(first, last, mask))
-                .unwrap_or_default();
+            self.path =
+                self.graph.as_ref().and_then(|graph| graph.path_between_for(first, last, mask)).unwrap_or_default();
         }
         if self.break_on {
             self.recompute_blast();
@@ -1969,11 +1963,17 @@ fn file_at(graph: &Graph, path: &str, folder: &str, root: &str) -> Option<u32> {
 
 /// The counted links for `mask`, the strongest of them for the faint lines, and incoming counts per file.
 fn counted_links(graph: &Graph, mask: u8) -> (Vec<Edge>, Vec<Edge>, Vec<u32>) {
-    let active = graph.edges_for(mask);
+    counted_from_edges(&graph.edges, graph.nodes.len(), mask)
+}
+
+/// The same count from the edges alone, so a large graph can be counted on a background thread:
+/// the graph itself is held in an `Rc` on the foreground thread and cannot move there.
+fn counted_from_edges(edges: &[Edge], files: usize, mask: u8) -> (Vec<Edge>, Vec<Edge>, Vec<u32>) {
+    let active: Vec<Edge> = edges.iter().copied().filter(|edge| edge.matches(mask)).collect();
     let mut faint = active.clone();
     faint.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     faint.truncate(400);
-    let mut active_in = vec![0u32; graph.nodes.len()];
+    let mut active_in = vec![0u32; files];
     for edge in &active {
         if let Some(count) = active_in.get_mut(edge.to as usize) {
             *count += 1;
@@ -2652,10 +2652,34 @@ mod tests {
     fn blast_radius_counts_by_distance() {
         let graph = small_graph();
         let tokens = graph.index_of("src/auth/tokens.ts").unwrap_or(99);
-        let (counts, dist) = blast_counts(&graph, &[tokens], 3, ALL_KINDS);
+        let (counts, dist) = blast_counts(&graph, &[tokens], 3, kind_mask([true; 4]));
         // session imports tokens; passkey-routes and invoices import session.
         assert_eq!(counts, [1, 1, 2, 0]);
         assert_eq!(dist.len(), 3);
+    }
+
+    #[test]
+    fn blast_radius_only_counts_the_kinds_that_are_on() {
+        let graph = small_graph();
+        let tokens = graph.index_of("src/auth/tokens.ts").unwrap_or(99);
+        // Every link in this graph is an import, so calls alone reach nobody past the seed.
+        let (calls, _) = blast_counts(&graph, &[tokens], 3, kind_mask([false, true, false, false]));
+        assert_eq!(calls, [1, 0, 0, 0]);
+        let (none, _) = blast_counts(&graph, &[tokens], 3, kind_mask([false; 4]));
+        assert_eq!(none, [1, 0, 0, 0]);
+        let (imports, _) = blast_counts(&graph, &[tokens], 3, kind_mask([true, false, false, false]));
+        assert_eq!(imports, [1, 1, 2, 0]);
+    }
+
+    #[test]
+    fn no_kinds_count_no_links_and_the_city_stays() {
+        let graph = small_graph();
+        let (active, faint, active_in) = counted_links(&graph, kind_mask([false; 4]));
+        assert!(active.is_empty() && faint.is_empty());
+        assert_eq!(active_in, vec![0; graph.nodes.len()]);
+        // The files themselves are all still there, at the places every link put them.
+        assert_eq!(graph.nodes.len(), 4);
+        assert!(graph.nodes.iter().any(|node| node.degree_in > 0));
     }
 
     #[test]

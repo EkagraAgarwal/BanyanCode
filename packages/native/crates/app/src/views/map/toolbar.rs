@@ -111,30 +111,23 @@ impl CodeMap {
             .tooltip("Show lines, and choose which kinds of links count")
             .dropdown_menu(move |mut menu: PopupMenu, _, _| {
                 let lines_view = view.clone();
-                menu = menu.item(
-                    PopupMenuItem::new("Show lines").checked(lines_on).on_click(move |_, _, cx| {
-                        lines_view
-                            .update(cx, |this, cx| {
-                                this.lines_on = !this.lines_on;
-                                this.sel_gen += 1;
-                                cx.notify();
-                            })
-                            .ok();
-                    }),
-                );
+                menu = menu.item(PopupMenuItem::new("Show lines").checked(lines_on).on_click(move |_, _, cx| {
+                    lines_view
+                        .update(cx, |this, cx| {
+                            this.lines_on = !this.lines_on;
+                            this.sel_gen += 1;
+                            cx.notify();
+                        })
+                        .ok();
+                }));
                 menu = menu.separator();
                 for (at, kind) in LINK_KINDS.iter().enumerate() {
                     let on = kinds_on[at];
                     let item_view = view.clone();
                     let label = format!("{}  {}", kind_label(*kind), grouped(totals[at]));
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(on)
-                            .disabled(on && on_count == 1)
-                            .on_click(move |_, _, cx| {
-                                item_view.update(cx, |this, cx| this.set_kind(*kind, !on, cx)).ok();
-                            }),
-                    );
+                    menu = menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
+                        item_view.update(cx, |this, cx| this.set_kind(*kind, !on, cx)).ok();
+                    }));
                 }
                 menu
             })
@@ -240,9 +233,11 @@ impl CodeMap {
 fn links_label(on: [bool; 4]) -> String {
     let count = on.iter().filter(|enabled| **enabled).count();
     match count {
+        0 => "Links: none".to_string(),
         4 => "Links".to_string(),
         1 => {
-            let kind = LINK_KINDS.into_iter().zip(on).find(|(_, enabled)| *enabled).map_or(LINK_KINDS[0], |(kind, _)| kind);
+            let kind =
+                LINK_KINDS.into_iter().zip(on).find(|(_, enabled)| *enabled).map_or(LINK_KINDS[0], |(kind, _)| kind);
             format!("Links: {}", kind_label(kind))
         }
         _ => format!("Links: {count} kinds"),
@@ -274,7 +269,7 @@ mod tests {
         assert_eq!(links_label([false, false, false, true]), "Links: Types and other uses");
         assert_eq!(links_label([true, true, false, false]), "Links: 2 kinds");
         assert_eq!(links_label([true, true, true, false]), "Links: 3 kinds");
-        assert_eq!(links_label([false; 4]), "Links: 0 kinds");
+        assert_eq!(links_label([false; 4]), "Links: none");
     }
 
     #[test]

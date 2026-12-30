@@ -794,12 +794,7 @@ fn clean_edges(edges: Vec<EdgeInput>, n: usize) -> Vec<EdgeInput> {
     let mut valid: Vec<EdgeInput> = edges
         .into_iter()
         .filter(|edge| edge.from < bound && edge.to < bound && edge.from != edge.to)
-        .map(|edge| EdgeInput {
-            from: edge.from,
-            to: edge.to,
-            weight: sanitize_weight(edge.weight),
-            kinds: edge.kinds,
-        })
+        .map(|edge| EdgeInput { from: edge.from, to: edge.to, weight: sanitize_weight(edge.weight), kinds: edge.kinds })
         .collect();
     valid.sort_by_key(|edge| (edge.from, edge.to));
     let mut merged: Vec<EdgeInput> = Vec::with_capacity(valid.len());
@@ -1918,10 +1913,7 @@ impl Graph {
     }
 
     pub fn neighbours(&self, ix: u32) -> impl Iterator<Item = (u32, bool)> {
-        self.adj
-            .get(ix as usize)
-            .into_iter()
-            .flat_map(|list| list.iter().map(|(next, incoming, _)| (*next, *incoming)))
+        self.adj.get(ix as usize).into_iter().flat_map(|list| list.iter().map(|(next, incoming, _)| (*next, *incoming)))
     }
 
     /// The edges that count under `mask`: those with at least one link of a kind in the mask.
