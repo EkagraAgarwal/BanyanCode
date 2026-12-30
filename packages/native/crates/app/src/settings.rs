@@ -250,6 +250,8 @@ pub struct Settings {
     pub chat_width: f32,
     /// Reasoning is folded unless the user wants to read along.
     pub expand_reasoning: bool,
+    /// The chat shows only the assistant's words and the turn summaries.
+    pub focus_reading: bool,
     /// Tell me through the system when an agent finishes or needs me and the window is not in front.
     pub notifications: bool,
     /// Install new versions while the app runs. Only an app from the Windows setup program can.
@@ -300,6 +302,7 @@ impl Default for Settings {
             timeline_folded: false,
             chat_width: 440.0,
             expand_reasoning: false,
+            focus_reading: false,
             notifications: true,
             auto_update: true,
             recent: Vec::new(),

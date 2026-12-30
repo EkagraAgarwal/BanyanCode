@@ -205,7 +205,7 @@ fn depth_of(path: &str) -> u32 {
 
 fn label_of(path: &str) -> String {
     let label = last_component(path);
-    if label.is_empty() { "/".to_string() } else { label.to_string() }
+    if label.is_empty() { "Project folder".to_string() } else { label.to_string() }
 }
 
 fn hue_of(top: &str) -> u8 {

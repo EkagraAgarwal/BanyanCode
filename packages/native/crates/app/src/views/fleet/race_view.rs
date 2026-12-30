@@ -234,7 +234,7 @@ impl Fleet {
         self.ensure_lane_plans(cx);
         let task = self.race_task.read(cx).value().trim().to_owned();
         if task.is_empty() {
-            self.notice("Describe the task for the race first.", cx);
+            self.notice("Describe the task for the run first.", cx);
             return;
         }
         if self.is_demo(cx) {
@@ -247,7 +247,7 @@ impl Fleet {
         let (api, project, main_dir, default_model) = {
             let state = self.state.read(cx);
             let Some(api) = state.api.clone() else {
-                self.notice("The service is not connected, so a race cannot start.", cx);
+                self.notice("The service is not connected, so a run cannot start.", cx);
                 return;
             };
             let info = state.active.as_ref().and_then(|id| state.store.session(id)).map(|known| &known.info);
@@ -258,11 +258,11 @@ impl Fleet {
             (api, project, main_dir, info.and_then(|info| info.model.clone()))
         };
         if project.is_empty() {
-            self.notice("Open a session first, so the race knows which project to use.", cx);
+            self.notice("Open a session first, so the run knows which project to use.", cx);
             return;
         }
         let Some(main_dir) = main_dir else {
-            self.notice("Main folder not found for this project, so the race cannot start.", cx);
+            self.notice("Main folder not found for this project, so the run cannot start.", cx);
             return;
         };
         let race_id = race::race_id(crate::state::now());

@@ -11,17 +11,20 @@ use banyan_scene::camera::Camera;
 use banyan_scene::math::{V2, v2, v3};
 use banyan_scene::tree::{self, Growth, LeafInput, LimbInput, Role, Shape, Tag, Tree, Voxels};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Bounds, Context, Entity, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, Point,
     ScrollEvent, SharedString, Subscription, Task, Window, canvas, div, px,
 };
 
-use crate::paint::{Shapes, by_colour, turn_to};
+use crate::paint::{Shapes, by_colour, mix, turn_to};
 use crate::settings::{Settings, TreeNames, TreeShape};
 use crate::state::{AppState, Signal, Stage, now};
-use crate::theme::{Palette, SceneColours};
+use crate::theme::{Palette, SceneColours, scene_row};
+use crate::views::fleet::card::{self, Bucket};
+use crate::views::fleet::rows::{self, Row};
 use crate::words;
 
 const TAG_WIDTH: f32 = 150.0;
@@ -72,6 +75,14 @@ pub struct Grove {
     /// Lamps, water or a fresh call were still changing in the last picture.
     alive: bool,
     raw_tags: Vec<Tag>,
+    /// How many steps of each kind the tree shows.
+    counts: [usize; KINDS.len()],
+    /// Only the cubes of this kind of step keep their colour.
+    only: Option<Role>,
+    /// Agents that finished in earlier turns and left the tree.
+    earlier: usize,
+    /// The chosen agent, as the panel beside the tree shows it. Read again once a second at most.
+    chosen: Option<(Instant, Row)>,
     /// The painted shapes of the last picture, kept while the same picture shows.
     picture: Rc<RefCell<Option<Picture>>>,
     /// Local clock read at most once a minute, when a frame is drawn anyway.
@@ -84,7 +95,19 @@ pub struct Grove {
 /// The camera (focus, yaw, pitch, zoom, viewport), shape, motion, animals and water speed.
 type Drawn = ([f32; 8], Shape, bool, bool, f32);
 
+/// The kinds of step the row under the tree names, in its order.
+const KINDS: [(Role, &str); 7] = [
+    (Role::Read, "Read"),
+    (Role::Search, "Search"),
+    (Role::Edit, "Edit"),
+    (Role::Shell, "Run"),
+    (Role::Verify, "Check"),
+    (Role::Web, "Web"),
+    (Role::Agent, "Agent"),
+];
+
 struct Picture {
+    only: Option<Role>,
     bounds: Bounds<Pixels>,
     colours: SceneColours,
     paths: Rc<Vec<(Path, Hsla)>>,
@@ -106,6 +129,11 @@ impl LimbNote {
         let status = self.status.chars().count() as f32 * 6.4 + 12.0;
         name.max(status).min(TAG_WIDTH)
     }
+}
+
+/// The islands stand closer together in a narrow pane, so names are cut shorter instead of covering a neighbour.
+fn tag_width(pane: f32) -> f32 {
+    if (380.0..640.0).contains(&pane) { 108.0 } else { TAG_WIDTH }
 }
 
 struct Drag {
@@ -168,6 +196,10 @@ impl Grove {
             growing: false,
             alive: false,
             raw_tags: Vec::new(),
+            counts: Default::default(),
+            only: None,
+            earlier: 0,
+            chosen: None,
             picture: Rc::default(),
             clock_hour,
             clock_month,
@@ -194,7 +226,10 @@ impl Grove {
 
     fn sync(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let family = state.family();
+        // A finished agent stays until the next turn begins. Its row moves down the Agents page then.
+        let earlier = state.earlier();
+        let family: Vec<Id> = state.family().into_iter().filter(|id| !earlier.contains(id)).collect();
+        let mut counts = [0; KINDS.len()];
         let moment = state.playhead;
         let seconds = |at: Millis| ((at - self.zero) / 1000.0).max(-90_000.0) as f32;
         let mut limbs = Vec::with_capacity(family.len().max(1));
@@ -228,12 +263,20 @@ impl Grove {
                 if moment.is_none_or(|moment| tool.time.created <= moment) {
                     last = Some(tool);
                     calls += 1;
+                    let role = role_of(ToolKind::of(&tool.name));
+                    if let Some(ix) = KINDS.iter().position(|(kind, _)| *kind == role) {
+                        counts[ix] += 1;
+                    }
                 }
             }
             let created = session.info.time.created;
             limbs.push(LimbInput {
                 id: id.to_string(),
-                parent: session.info.parent.as_ref().and_then(|parent| family.iter().position(|one| one == parent)),
+                parent: session
+                    .info
+                    .parent
+                    .as_ref()
+                    .map(|parent| family.iter().position(|one| one == parent).unwrap_or_default()),
                 born: seconds(created),
                 ended: work.ended.map(seconds),
                 state: work.growth,
@@ -268,6 +311,13 @@ impl Grove {
         self.leaf_inputs = leaves;
         self.limbs = notes;
         self.synced_moment = moment;
+        self.earlier = earlier.len();
+        self.counts = counts;
+        self.chosen = None;
+        if self.only.is_some_and(|only| !KINDS.iter().zip(counts).any(|((kind, _), count)| *kind == only && count > 0))
+        {
+            self.only = None;
+        }
         if changed {
             self.drawn_for = None;
         }
@@ -396,7 +446,7 @@ impl Grove {
                     time,
                     self.voxels.drawn(),
                     |ix| self.voxels.shown(ix),
-                    |ix| self.limbs.get(ix).map_or(TAG_WIDTH, LimbNote::width),
+                    |ix| self.limbs.get(ix).map_or(TAG_WIDTH, LimbNote::width).min(tag_width(self.camera.viewport.x)),
                 );
             }
             self.drawn_for = Some(wanted);
@@ -571,7 +621,7 @@ impl Grove {
         let named = |ix: usize| {
             !narrow || ix == 0 || Some(ix) == hover || self.limbs.get(ix).map(|limb| &limb.id) == focus.as_ref()
         };
-        let tag_w = TAG_WIDTH.min((width - 16.0).max(80.0));
+        let tag_w = tag_width(width).min((width - 16.0).max(80.0));
         let tag_h = if narrow { 30.0 } else { TAG_HEIGHT };
         self.tags
             .iter()
@@ -635,16 +685,174 @@ impl Grove {
             .collect()
     }
 
+    /// The kinds of step on the tree with their colours, and how to move the camera.
+    fn foot(&self, p: Palette, colours: &SceneColours, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let three_d = Settings::get(cx).effects.three_d;
+        let wide = f32::from(self.bounds.get().size.width) > 760.0;
+        let help = if three_d {
+            "Drag to turn, Shift and drag to move, scroll to zoom"
+        } else {
+            "Drag to move, scroll to zoom"
+        };
+        let keys = KINDS.iter().zip(self.counts).filter(|(_, count)| *count > 0).map(|((role, name), count)| {
+            let (role, on) = (*role, self.only == Some(*role));
+            h_flex()
+                .id(SharedString::from(format!("tree-kind-{name}")))
+                .role(gpui_kit::Role::Button)
+                .aria_label(SharedString::from(format!("{name}, {count}")))
+                .tab_index(0)
+                .gap_1()
+                .px_1()
+                .rounded(p.corners.small)
+                .cursor_pointer()
+                .text_color(if on { p.text } else { p.muted })
+                .when(on, |key| key.bg(p.lifted))
+                .hover(|key| key.text_color(p.text))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(if on { "Show every cube again" } else { "Show only these cubes" }).build(window, cx)
+                })
+                .child(div().size(px(9.)).flex_none().bg(colours.tones[scene_row(role, 0)][0][0]))
+                .child(format!("{name} {count}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.only = (!on).then_some(role);
+                    cx.notify();
+                }))
+        });
+        h_flex()
+            .flex_none()
+            .gap_2()
+            .min_h(px(36.))
+            .px_3()
+            .border_t_1()
+            .border_color(p.line)
+            .text_xs()
+            .child(h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(keys))
+            .when(self.earlier > 0, |foot| {
+                foot.child(
+                    Button::new("tree-earlier")
+                        .ghost()
+                        .xsmall()
+                        .label(format!("{} from earlier turns", self.earlier))
+                        .tooltip("They finished before your newest message. See them on the Agents page")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |state, cx| state.show(Stage::Fleet, cx));
+                        })),
+                )
+            })
+            .when(wide, |foot| foot.child(div().flex_none().text_color(p.faint).child(help)))
+            .child(self.controls(cx))
+    }
+
+    /// What the chosen agent is doing, beside the tree.
+    fn chosen(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let state = self.state.read(cx);
+        let id = state.focus.clone()?;
+        let paused = state.playhead.is_some();
+        let known = self.chosen.take().filter(|(at, row)| row.card.id == id && at.elapsed() < Duration::from_secs(1));
+        let (at, row) = known.or_else(|| Some((Instant::now(), Row::of(state, &id, false)?)))?;
+        let card = &row.card;
+        let now = match card.bucket {
+            Bucket::Working => "Working",
+            Bucket::NeedsYou => "Needs you",
+            Bucket::Stopped => "Stopped",
+            Bucket::Done => "Done",
+        };
+        let fact = |name: &'static str, value: String| {
+            h_flex()
+                .justify_between()
+                .gap_3()
+                .child(div().flex_none().text_color(p.muted).child(name))
+                .child(div().min_w_0().truncate().child(value))
+        };
+        let steps = card.steps.iter().rev().take(6).rev().map(|step| {
+            h_flex()
+                .gap_2()
+                .child(div().size(px(9.)).flex_none().rounded(px(1.5)).bg(if step.failed {
+                    p.coral
+                } else {
+                    p.tool(step.kind)
+                }))
+                .child(div().min_w_0().truncate().child(step.words.clone()))
+        });
+        let chat_hidden = !Settings::get(cx).show_chat;
+        let edits = card.steps.iter().any(|step| step.kind == ToolKind::Edit);
+        let stop = id.clone();
+        let panel = v_flex()
+            .id("tree-chosen")
+            .w(px(230.))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .border_l_1()
+            .border_color(p.line)
+            .p_3()
+            .gap_3()
+            .text_sm()
+            .child(h_flex().justify_between().child(div().text_color(rows::tone(p, card)).child(now)).child(
+                Button::new("tree-chosen-close").ghost().xsmall().icon(IconName::Close).tooltip("Close").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |state, cx| state.focus_on(None, cx));
+                    }),
+                ),
+            ))
+            .child(
+                v_flex()
+                    .child(div().text_base().font_medium().child(card.title.clone()))
+                    .child(div().text_color(p.muted).child(row.role.clone())),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .when(card.words != now, |facts| facts.child(fact("Now", card.words.clone())))
+                    .child(fact("Time", card::duration(card.elapsed_ms)))
+                    .when(card.cost > 0.0, |facts| facts.child(fact("Cost", card::money(card.cost))))
+                    .children(card.context.map(|share| fact("Context", format!("{:.0}%", share * 100.0))))
+                    .children(row.folder.clone().map(|folder| fact("Folder", folder))),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(chat_hidden, |actions| {
+                        actions.child(
+                            Button::new("tree-chosen-chat")
+                                .small()
+                                .label(if card.bucket == Bucket::NeedsYou { "Answer" } else { "Open chat" })
+                                .on_click(|_, _, cx| Settings::change(cx, |settings| settings.show_chat = true)),
+                        )
+                    })
+                    .when(edits, |actions| {
+                        actions.child(Button::new("tree-chosen-changes").small().label("See changes").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |state, cx| state.show(Stage::Review, cx));
+                            }),
+                        ))
+                    })
+                    .when(card.working && !paused, |actions| {
+                        actions.child(Button::new("tree-chosen-stop").danger().small().label("Stop").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.state.update(cx, |state, cx| state.interrupt(&stop, cx));
+                            }),
+                        ))
+                    }),
+            )
+            .child(div().pt_1().text_xs().text_color(p.muted).child(match card.step_count {
+                0 => "No steps yet".to_owned(),
+                1 => "1 step".to_owned(),
+                count => format!("{count} steps, newest last"),
+            }))
+            .child(v_flex().gap_1().text_xs().children(steps));
+        self.chosen = Some((at, row));
+        Some(panel)
+    }
+
     fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let effects = Settings::get(cx).effects;
         let toggle = |id: &'static str, icon: &'static str, on: bool, tip: &'static str| {
             Button::new(id).ghost().small().icon(Icon::empty().path(icon)).selected(on).tooltip(tip)
         };
         h_flex()
-            .occlude()
-            .absolute()
-            .right_3()
-            .bottom_3()
+            .flex_none()
             .gap_1()
             .child(
                 toggle(
@@ -710,7 +918,7 @@ impl Work {
     }
 }
 
-fn role_of(kind: ToolKind) -> Role {
+pub(crate) fn role_of(kind: ToolKind) -> Role {
     match kind {
         ToolKind::Read | ToolKind::Other => Role::Read,
         ToolKind::Search => Role::Search,
@@ -761,6 +969,10 @@ impl Render for Grove {
         if effects.day_night {
             colours = colours.at_hour(self.clock_hour);
         }
+        let only = self.only;
+        let foot = self.foot(p, &colours, cx);
+        // A narrow pane keeps its room for the tree: the chat beside it says the same.
+        let chosen = if window.viewport_size().width > px(1100.) { self.chosen(p, cx) } else { None };
         let scene = canvas(
             move |bounds, window, _| {
                 if known.replace(bounds) != bounds {
@@ -770,26 +982,34 @@ impl Render for Grove {
             move |bounds, _, window, cx| {
                 let grove = grove.read(cx);
                 let mut picture = grove.picture.borrow_mut();
-                let kept = picture.as_ref().filter(|kept| kept.bounds == bounds && kept.colours == colours);
+                let kept = picture
+                    .as_ref()
+                    .filter(|kept| kept.bounds == bounds && kept.colours == colours && kept.only == only);
                 let paths = kept.map(|kept| kept.paths.clone()).unwrap_or_else(|| {
                     let mut shapes = Shapes::tree(bounds, &colours);
                     let faces = grove.voxels.drawn().iter();
-                    let faces =
-                        faces.filter_map(|face| Some((face.corners, shapes.tone(&face.tone)?))).collect::<Vec<_>>();
+                    let faces = faces.filter_map(|face| {
+                        let tone = shapes.tone(&face.tone)?;
+                        let fades = only.is_some_and(|only| face.leaf.is_none() || face.tone.role != only);
+                        Some((face.corners, if fades { mix(tone, p.bg, 0.78) } else { tone }))
+                    });
+                    let faces = faces.collect::<Vec<_>>();
                     let order = by_colour(&faces, v2(bounds.size.width.into(), bounds.size.height.into()));
                     order.into_iter().for_each(|ix| shapes.face(faces[ix].0, faces[ix].1));
                     Rc::new(shapes.build_paths())
                 });
-                *picture = Some(Picture { bounds, colours, paths: paths.clone() });
+                *picture = Some(Picture { only, bounds, colours, paths: paths.clone() });
                 Shapes::from_paths(bounds, paths).paint(window);
             },
         )
         .absolute()
         .size_full();
-        div()
+        let tree = div()
             .id("grove")
             .relative()
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
@@ -848,7 +1068,7 @@ impl Render for Grove {
                             this.state.update(cx, |state, cx| state.show(Stage::Fleet, cx));
                         })),
                 )
-            })
-            .child(self.controls(cx))
+            });
+        v_flex().size_full().child(h_flex().flex_1().min_h_0().items_stretch().child(tree).children(chosen)).child(foot)
     }
 }

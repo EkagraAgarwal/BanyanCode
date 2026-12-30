@@ -37,6 +37,39 @@ pub(super) struct Checks {
 }
 
 impl Checks {
+    /// The one line the ready header shows for checks, and whether they are settled.
+    /// Settled means every check ran and passed.
+    pub(super) fn gate(&self) -> (String, bool) {
+        let mut failed = 0;
+        let mut running = false;
+        let mut checked = 0;
+        for run in &self.runs {
+            match run {
+                Some(Run::Running(_)) => running = true,
+                Some(Run::Done { passed, .. }) => {
+                    checked += 1;
+                    if !passed {
+                        failed += 1;
+                    }
+                }
+                None => {}
+            }
+        }
+        if failed > 0 {
+            return (format!("{failed} fail"), false);
+        }
+        if running {
+            return ("Running".to_owned(), false);
+        }
+        if checked == self.runs.len() {
+            return ("All pass".to_owned(), true);
+        }
+        if checked == 0 {
+            return ("Not run".to_owned(), false);
+        }
+        (format!("{checked} of {} checked", self.runs.len()), false)
+    }
+
     /// An answer that arrives after its session was left is dropped, so nothing waits for it.
     pub(super) fn forget_running(&mut self) {
         for run in &mut self.runs {
@@ -225,17 +258,13 @@ fn test_path(selected: Option<&str>) -> String {
     if !usable {
         return ".".to_owned();
     }
-    if is_test_file(path) {
+    if crate::words::is_test(path) {
         return path.to_owned();
     }
     match path.rsplit_once('/') {
         Some((folder, _)) if !folder.is_empty() => folder.to_owned(),
         _ => ".".to_owned(),
     }
-}
-
-fn is_test_file(path: &str) -> bool {
-    path.contains(".test.") || path.contains("/test/") || path.starts_with("test/") || path.contains(".spec.")
 }
 
 fn finished(result: VerifyResult, took: f32) -> Run {

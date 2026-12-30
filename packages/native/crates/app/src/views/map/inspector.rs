@@ -1,0 +1,312 @@
+//! The inspector: a fixed column beside the map naming the selected file,
+//! who touched it, and the files it imports and is imported by.
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, Context, SharedString, div, px, uniform_list};
+
+use super::{CodeMap, step_color};
+use crate::state::Stage;
+use crate::theme::Palette;
+use crate::words;
+
+const ROW: f32 = 28.0;
+/// Rows shown per list before the rest collapse into one line.
+const CAP: usize = 100;
+
+#[derive(Clone)]
+enum InspRow {
+    Head(String),
+    File { ix: u32, name: String, folder: String, path: String },
+    More(String),
+    Empty(&'static str),
+}
+
+/// The folder a file sits in, for the muted right-hand side of a list row.
+fn folder_of(path: &str) -> String {
+    match path.rsplit_once('/') {
+        Some((folder, _)) => folder.to_string(),
+        None => String::new(),
+    }
+}
+
+impl CodeMap {
+    /// The whole column. The caller docks it beside the map or lays it over.
+    pub(super) fn inspector(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let empty = div().into_any_element();
+        let Some(graph) = self.graph.clone() else { return empty };
+        let Some(ix) = self.selected else { return empty };
+        let Some(node) = graph.nodes.get(ix as usize) else { return empty };
+        let moment = self.state.read(cx).moment();
+        let folder = folder_of(&node.path);
+
+        let stats = {
+            let used = if node.degree_in == 1 { "1 file".to_string() } else { format!("{} files", node.degree_in) };
+            let symbols = self.symbols.get(ix as usize).copied().unwrap_or(0);
+            let sym = if symbols == 1 { "1 symbol".to_string() } else { format!("{symbols} symbols") };
+            format!("Used by {used} \u{b7} {sym}")
+        };
+        let touched = if self.edited.contains(&ix) {
+            let text = match self.notes.get(&ix) {
+                Some(note) => format!("Changed by {}", note.who),
+                None => "Changed in this session".to_string(),
+            };
+            div().text_xs().text_color(p.coral).child(text).into_any_element()
+        } else {
+            match self.notes.get(&ix) {
+                Some(note) => div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(format!(
+                        "{} {} \u{b7} {}",
+                        note.who,
+                        note.what,
+                        words::duration((moment - note.at).max(0.0))
+                    ))
+                    .into_any_element(),
+                None => div()
+                    .text_xs()
+                    .text_color(p.faint)
+                    .child("No agent has touched this file in the open session.")
+                    .into_any_element(),
+            }
+        };
+
+        let mut header = v_flex()
+            .gap_1()
+            .p_3()
+            .border_b_1()
+            .border_color(p.line)
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .when(!folder.is_empty(), |head| {
+                                head.child(div().text_xs().text_color(p.faint).truncate().child(folder.clone()))
+                            })
+                            .child(div().text_base().font_semibold().truncate().child(node.name.clone())),
+                    )
+                    .child(
+                        Button::new("map-insp-close")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Close)
+                            .tooltip("Close")
+                            .accessibility_label("Close inspector")
+                            .on_click(cx.listener(|this, _, _, cx| this.select(None, cx))),
+                    ),
+            )
+            .child(div().text_xs().text_color(p.muted).child(stats))
+            .child(touched);
+
+        if self.path.len() > 1 {
+            let first = &graph.nodes[self.path[0] as usize].name;
+            let mut chips = h_flex().flex_wrap().items_center().gap_1();
+            for (at, step_ix) in self.path.iter().enumerate() {
+                let Some(step_node) = graph.nodes.get(*step_ix as usize) else { continue };
+                if at > 0 {
+                    chips = chips.child(div().text_xs().text_color(p.faint).child("\u{2192}"));
+                }
+                chips = chips.child(div().text_xs().font_semibold().child(step_node.name.clone()));
+                if let Some(dist) = self.steps.get(step_ix)
+                    && *dist > 0
+                {
+                    let color = step_color(&p, *dist);
+                    chips = chips.child(
+                        div()
+                            .px_1()
+                            .rounded(p.corners.small)
+                            .bg(color.opacity(0.18))
+                            .text_xs()
+                            .text_color(color)
+                            .child(format!("{dist} {}", if *dist == 1 { "step" } else { "steps" })),
+                    );
+                }
+            }
+            header = header.child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_xs().font_semibold().child(format!("Path from {first}")))
+                    .child(chips),
+            );
+        }
+
+        let state = self.state.clone();
+        header = header.child(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    Button::new("map-insp-break")
+                        .small()
+                        .label("What can break")
+                        .tooltip("Mark this file and everything that depends on it")
+                        .on_click(cx.listener(move |this, _, _, cx| this.break_with(ix, cx))),
+                )
+                .child(
+                    Button::new("map-insp-ask")
+                        .ghost()
+                        .small()
+                        .label("Ask about this file")
+                        .tooltip("Ask the agent about this file")
+                        .on_click({
+                            let ask_path = {
+                                let whole = super::paths::resolve(&node.path, &self.root);
+                                super::paths::within(&whole, &self.state.read(cx).directory)
+                                    .unwrap_or_else(|| whole.clone())
+                            };
+                            let state = self.state.clone();
+                            move |_, _, cx| {
+                                let path = ask_path.clone();
+                                state.update(cx, |state, cx| state.ask(&path, cx));
+                            }
+                        }),
+                )
+                .when(self.edited.contains(&ix), |row| {
+                    row.child(
+                        Button::new("map-insp-changes")
+                            .ghost()
+                            .small()
+                            .icon(Icon::empty().path("icons/diff.svg"))
+                            .label("See changes")
+                            .tooltip("See this file's changes in Review")
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |state, cx| state.show(Stage::Review, cx));
+                            }),
+                    )
+                }),
+        );
+
+        let mut rows: Vec<InspRow> = Vec::new();
+        rows.push(InspRow::Head(format!("Imports {}", self.insp_out.len())));
+        if self.insp_out.is_empty() {
+            rows.push(InspRow::Empty("Imports nothing."));
+        } else {
+            for (target, _) in self.insp_out.iter().take(CAP) {
+                let target_node = &graph.nodes[*target as usize];
+                rows.push(InspRow::File {
+                    ix: *target,
+                    name: target_node.name.clone(),
+                    folder: folder_of(&target_node.path),
+                    path: target_node.path.clone(),
+                });
+            }
+            if self.insp_out.len() > CAP {
+                rows.push(InspRow::More(format!("and {} more", self.insp_out.len() - CAP)));
+            }
+        }
+        rows.push(InspRow::Head(format!("Imported by {}", self.insp_in.len())));
+        if self.insp_in.is_empty() {
+            rows.push(InspRow::Empty("Nothing imports this file."));
+        } else {
+            for (target, _) in self.insp_in.iter().take(CAP) {
+                let target_node = &graph.nodes[*target as usize];
+                rows.push(InspRow::File {
+                    ix: *target,
+                    name: target_node.name.clone(),
+                    folder: folder_of(&target_node.path),
+                    path: target_node.path.clone(),
+                });
+            }
+            if self.insp_in.len() > CAP {
+                rows.push(InspRow::More(format!("and {} more", self.insp_in.len() - CAP)));
+            }
+        }
+
+        v_flex()
+            .w(px(220.))
+            .h_full()
+            .flex_none()
+            .bg(p.raised)
+            .border_l_1()
+            .border_color(p.line)
+            .child(header)
+            .child(
+                uniform_list(
+                    "map-insp-list",
+                    rows.len(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        range.filter_map(|at| rows.get(at)).map(|row| this.insp_row(row, p, cx)).collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.insp_scroll)
+                .flex_1()
+                .min_h_0(),
+            )
+            .into_any_element()
+    }
+
+    fn insp_row(&self, row: &InspRow, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            InspRow::Head(text) => div()
+                .h(px(ROW))
+                .flex()
+                .items_center()
+                .px_3()
+                .text_xs()
+                .font_semibold()
+                .truncate()
+                .child(text.clone())
+                .into_any_element(),
+            InspRow::More(text) => div()
+                .h(px(ROW))
+                .flex()
+                .items_center()
+                .px_3()
+                .text_xs()
+                .text_color(p.faint)
+                .child(text.clone())
+                .into_any_element(),
+            InspRow::Empty(text) => div()
+                .h(px(ROW))
+                .flex()
+                .items_center()
+                .px_3()
+                .text_xs()
+                .text_color(p.faint)
+                .child(*text)
+                .into_any_element(),
+            InspRow::File { ix, name, folder, path } => {
+                let ix = *ix;
+                Button::new(SharedString::from(format!("map-insp-file-{ix}")))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .h(px(ROW))
+                    .tooltip(path.clone())
+                    .accessibility_label(format!("{name}, {path}"))
+                    .child(
+                        div().w_full().child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().truncate().text_sm().child(name.clone()))
+                                .when(!folder.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .max_w(px(96.))
+                                            .flex_none()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(p.faint)
+                                            .child(folder.clone()),
+                                    )
+                                }),
+                        ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select(Some(ix), cx);
+                        this.fly_to(ix, cx);
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+}

@@ -87,6 +87,12 @@ pub fn duration(ms: f64) -> String {
     }
 }
 
+/// "14:05", on the computer's own clock.
+pub fn clock(at: Millis) -> String {
+    let minutes = ((at + local_offset(at)) / 60_000.0).max(0.0) as u64;
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
 /// Local time minus UTC, in milliseconds, at a moment. The standard library only knows UTC.
 pub fn local_offset(at: Millis) -> Millis {
     #[cfg(windows)]
@@ -126,6 +132,15 @@ pub fn local_offset(at: Millis) -> Millis {
     }
 }
 
+/// Whether a path belongs to a test: a folder or a word of its name says test or spec, as in
+/// `tests/a.rs`, `a.test.ts`, `test_a.py`, `a_test.go` or `ATest.java`. `latest.ts` is not one.
+pub fn is_test(path: &str) -> bool {
+    path.split(|letter: char| !letter.is_alphanumeric()).any(|word| {
+        matches!(word.to_lowercase().as_str(), "test" | "tests" | "spec" | "specs")
+            || ["Test", "Tests", "Spec"].iter().any(|end| word.ends_with(end))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use banyan_client::{PartTime, ToolState};
@@ -139,6 +154,18 @@ mod tests {
             name: name.into(),
             state: ToolState::Completed { input, content: Vec::new(), metadata },
             time: PartTime::default(),
+        }
+    }
+
+    #[test]
+    fn test_files_are_told_by_whole_words() {
+        for path in
+            ["test/http/a.ts", "tests/a.rs", "src/__tests__/a.ts", "a.spec.ts", "test_a.py", "a_test.go", "ATest.java"]
+        {
+            assert!(is_test(path), "{path}");
+        }
+        for path in ["src/latest.ts", "src/contest/a.ts", "src/inspect.rs", "src/testimony.ts"] {
+            assert!(!is_test(path), "{path}");
         }
     }
 

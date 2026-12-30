@@ -4,6 +4,7 @@ mod checks;
 mod files;
 mod git;
 mod patch;
+mod ready;
 mod ship;
 mod words;
 
@@ -38,6 +39,7 @@ const FULL: u32 = 100_000;
 const SPLIT_MIN: f32 = 720.0;
 /// Below this width of the whole desk, the file list moves above the diff.
 const STACK_BELOW: f32 = 620.0;
+const LOW_BELOW: f32 = 420.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -135,7 +137,20 @@ pub struct Review {
     tree: bool,
     narrow: bool,
     stacked: bool,
+    /// Too low for a list above the changes. Every file has a header there anyway.
+    low: bool,
     ship: ship::Ship,
+    /// The ready header cell whose detail is open, if any.
+    gate: Option<ready::Gate>,
+    /// The code graph answer for `break_key`'s changed paths.
+    break_state: ready::BreakState,
+    break_key: Vec<String>,
+    break_gen: u64,
+    /// Changed path to the session that last edited it.
+    authors: HashMap<String, Id>,
+    /// Changed paths a running agent is editing now.
+    running_edits: HashSet<String>,
+    authors_key: Option<ready::AuthorsKey>,
     filter: Entity<InputState>,
     note_input: Entity<InputState>,
     list_scroll: UniformListScrollHandle,
@@ -192,10 +207,18 @@ impl Review {
             errors: HashMap::new(),
             draft: None,
             split: false,
-            tree: true,
+            tree: false,
             narrow: false,
             stacked: false,
+            low: false,
             ship,
+            gate: None,
+            break_state: ready::BreakState::Idle,
+            break_key: Vec::new(),
+            break_gen: 0,
+            authors: HashMap::new(),
+            running_edits: HashSet::new(),
+            authors_key: None,
             filter,
             note_input,
             list_scroll: UniformListScrollHandle::new(),
@@ -386,7 +409,10 @@ impl Review {
     }
 
     fn open_file(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(path) = self.files.get(ix).map(|file| file.path.clone()) else { return };
+        let Some(file) = self.files.get(ix) else { return };
+        let path = file.path.clone();
+        // Opening a file in the diff pane is seeing it.
+        self.marks.seen.insert(path.clone(), stamp(file));
         self.file = ix;
         if let Some(piece) = self.pieces.iter().position(|piece| piece.0 == ix) {
             self.current = piece;
@@ -586,11 +612,12 @@ impl Review {
                     cx.notify();
                 }))
         });
-        let seen = self.files.iter().filter(|file| self.is_seen(file)).count();
         let group = || h_flex().gap_1();
         h_flex()
             .flex_none()
+            .min_h(px(40.))
             .flex_wrap()
+            .items_center()
             .gap_x_3()
             .gap_y_1()
             .px_3()
@@ -607,10 +634,6 @@ impl Review {
                     .tooltip("Load the changes again")
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
-            .child(div().flex_1())
-            .when(!self.files.is_empty(), |bar| {
-                bar.child(div().text_xs().text_color(p.muted).child(format!("{seen} of {} seen", self.files.len())))
-            })
     }
 
     /// What hangs under the diff's lines: action bars and notes.
@@ -690,7 +713,7 @@ impl Review {
         let adder = review.clone();
         let measure = cx.weak_entity();
         let narrow = self.narrow;
-        div()
+        v_flex()
             .relative()
             .size_full()
             .child(
@@ -715,18 +738,20 @@ impl Review {
                 .size_full(),
             )
             .child(
-                Diff::new(&self.diff)
-                    .size_full()
-                    .hunk_separator(DiffHunkSeparator::None)
-                    .annotations(annotations)
-                    .render_annotation(move |annotation, _, _| match cards.get(annotation.id()) {
-                        Some(card) => card.draw(p, &review, &note_input),
-                        None => div().into_any_element(),
-                    })
-                    .on_add_annotation(move |range, window, cx| {
-                        let (path, side, line) = (range.path().to_string(), range.end_side(), range.end());
-                        adder.update(cx, |this, cx| this.start_note(path, side, line, window, cx)).ok();
-                    }),
+                div().flex_1().min_h_0().child(
+                    Diff::new(&self.diff)
+                        .size_full()
+                        .hunk_separator(DiffHunkSeparator::None)
+                        .annotations(annotations)
+                        .render_annotation(move |annotation, _, _| match cards.get(annotation.id()) {
+                            Some(card) => card.draw(p, &review, &note_input),
+                            None => div().into_any_element(),
+                        })
+                        .on_add_annotation(move |range, window, cx| {
+                            let (path, side, line) = (range.path().to_string(), range.end_side(), range.end());
+                            adder.update(cx, |this, cx| this.start_note(path, side, line, window, cx)).ok();
+                        }),
+                ),
             )
             .into_any_element()
     }
@@ -1001,7 +1026,9 @@ impl Render for Review {
                 if self.stacked {
                     v_flex()
                         .size_full()
-                        .child(div().h(px(108.)).flex_none().border_b_1().border_color(p.line).child(list))
+                        .when(!self.low, |pane| {
+                            pane.child(div().h(px(108.)).flex_none().border_b_1().border_color(p.line).child(list))
+                        })
                         .child(div().flex_1().min_h_0().child(diff))
                         .into_any_element()
                 } else {
@@ -1023,7 +1050,7 @@ impl Render for Review {
             .map(|(id, change)| (*id, change.clone()))
             .collect();
         let measure = cx.weak_entity();
-        let stacked = self.stacked;
+        let shape = (self.stacked, self.low);
         v_flex()
             .id("review")
             .key_context("Review")
@@ -1044,13 +1071,14 @@ impl Render for Review {
             .child(
                 canvas(
                     move |bounds, _, cx| {
-                        let next = f32::from(bounds.size.width) < STACK_BELOW;
-                        if next != stacked {
+                        let next =
+                            (f32::from(bounds.size.width) < STACK_BELOW, f32::from(bounds.size.height) < LOW_BELOW);
+                        if next != shape {
                             let measure = measure.clone();
                             cx.defer(move |cx| {
                                 measure
                                     .update(cx, |this, cx| {
-                                        this.stacked = next;
+                                        (this.stacked, this.low) = next;
                                         cx.notify();
                                     })
                                     .ok();
@@ -1062,7 +1090,7 @@ impl Render for Review {
                 .absolute()
                 .size_full(),
             )
-            .child(self.checks_bar(p, cx))
+            .child(self.ready_header(p, cx))
             .child(self.toolbar(p, cx))
             .child(div().flex_1().min_h_0().child(body))
             .when(!gone.is_empty(), |desk| desk.child(self.gone_bar(gone, p, cx)))
