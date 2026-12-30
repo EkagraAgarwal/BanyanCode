@@ -1130,24 +1130,32 @@ impl ConnectionsView {
                 .gap_2()
                 .items_center()
                 .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(summary));
-            let Some(credential) = connection.credential_id.clone() else { return row };
+            let help = connection.status_message.clone().filter(|_| connection.needs_auth);
+            let with_help = |row: Div| {
+                v_flex().gap_1().child(row).children(help.map(|help| div().text_sm().text_color(p.amber).child(help)))
+            };
+            let Some(credential) = connection.credential_id.clone() else { return with_help(row) };
             let scope = format!("cred-{credential}");
             let busy = self.pending.as_deref() == Some(scope.as_str());
             let confirming = self.confirm.as_deref() == Some(scope.as_str());
             let error = self.error_for(&scope).map(str::to_owned);
-            row.when_some(error, |row, message| row.child(div().text_sm().text_color(p.coral).child(message))).child(
-                Button::new(SharedString::from(format!("disconnect-{credential}")))
-                    .small()
-                    .ghost()
-                    .label(match (busy, confirming) {
-                        (true, _) => "Disconnecting...",
-                        (_, true) => "Really disconnect?",
-                        _ => "Disconnect",
-                    })
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.disconnect_credential(scope.clone(), credential.clone(), cx)
-                    })),
+            let row =
+                row.when_some(error, |row, message| row.child(div().text_sm().text_color(p.coral).child(message)));
+            with_help(
+                row.child(
+                    Button::new(SharedString::from(format!("disconnect-{credential}")))
+                        .small()
+                        .ghost()
+                        .label(match (busy, confirming) {
+                            (true, _) => "Disconnecting...",
+                            (_, true) => "Really disconnect?",
+                            _ => "Disconnect",
+                        })
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.disconnect_credential(scope.clone(), credential.clone(), cx)
+                        })),
+                ),
             )
         });
         v_flex()

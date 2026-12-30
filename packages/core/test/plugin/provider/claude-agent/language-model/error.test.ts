@@ -34,6 +34,24 @@ describe("terminal errors", () => {
     if (parts[0]?.type === "error") expect(String(parts[0].error)).toContain("extra usage")
   })
 
+  test("a failed login says how to sign in again, once", () => {
+    const fail = (result: string) => {
+      const convert = ConvertClaudeStream.make([])
+      expect(convert({ ...assistant(), error: "authentication_failed" } as const)).toEqual([])
+      const parts = convert({ ...Recorder.result("text"), subtype: "success", is_error: true, result } as const)
+      if (parts[0]?.type !== "error") throw new Error("Expected a login error")
+      return parts[0].error
+    }
+    expect(fail("Failed to authenticate: OAuth session expired and could not be refreshed")).toEqual(
+      new Error(
+        "Failed to authenticate: OAuth session expired and could not be refreshed. Run `claude auth login` in a terminal, then send your message again.",
+      ),
+    )
+    expect(fail("Not logged in · Please run /login")).toEqual(
+      new Error("Not logged in · Run `claude auth login` in a terminal"),
+    )
+  })
+
   test("a rejected weekly window gives its reset date, while allowed windows do not fail", () => {
     const info = {
       type: "rate_limit_event",
