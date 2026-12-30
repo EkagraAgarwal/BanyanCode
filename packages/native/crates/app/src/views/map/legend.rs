@@ -37,6 +37,9 @@ impl CodeMap {
             .when(room > 560.0, |row| {
                 row.child(div().text_xs().text_color(p.muted).child("Taller blocks are used by more files"))
             });
+        if self.kinds_on.iter().all(|on| !*on) {
+            row = row.child(div().text_xs().text_color(p.muted).child("No kinds of links are on"));
+        }
         if self.break_on {
             row = row
                 .child(swatch(p.text, "The change"))

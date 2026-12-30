@@ -105,7 +105,8 @@ fn repo(count: usize, seed: u64) -> (Vec<FileInput>, Vec<EdgeInput>) {
         for _ in 0..3 + below(&mut rng, 3) {
             let to =
                 if rng.unit() < 0.7 { (from + 1 + below(&mut rng, 60)) % count } else { below(&mut rng, count) } as u32;
-            edges.push(EdgeInput { from: from as u32, to, weight: 1.0 + below(&mut rng, 5) as f32 });
+            let weight = 1.0 + below(&mut rng, 5) as f32;
+            edges.push(EdgeInput { from: from as u32, to, weight, kinds: [weight as u32, 0, 0, 0] });
         }
     }
     (files, edges)

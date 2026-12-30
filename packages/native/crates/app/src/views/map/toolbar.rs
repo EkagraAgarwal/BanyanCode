@@ -4,11 +4,12 @@
 use gpui_kit::Focusable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, SharedString, Window, deferred, div, px};
 
-use super::{CodeMap, FILE_HITS, Hit, MAX_HITS};
+use super::{CodeMap, FILE_HITS, Hit, LINK_KINDS, MAX_HITS, kind_label};
 use crate::theme::Palette;
 use crate::words;
 
@@ -93,7 +94,46 @@ impl CodeMap {
         cx.notify();
     }
 
-    /// The field, its results, and the break and imports toggles, in one row.
+    /// The Links button: whether faint lines show, and which kinds of links count.
+    /// Counts are the links of each kind summed over every pair of files in the graph.
+    fn links_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity().downgrade();
+        let lines_on = self.lines_on;
+        let kinds_on = self.kinds_on;
+        let on_count = kinds_on.iter().filter(|enabled| **enabled).count();
+        let totals = self.graph.as_ref().map_or([0; 4], |graph| graph.kind_totals);
+        Button::new("map-links")
+            .ghost()
+            .small()
+            .label(links_label(kinds_on))
+            .selected(lines_on || on_count < 4)
+            .dropdown_caret(true)
+            .tooltip("Show lines, and choose which kinds of links count")
+            .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                let lines_view = view.clone();
+                menu = menu.item(PopupMenuItem::new("Show lines").checked(lines_on).on_click(move |_, _, cx| {
+                    lines_view
+                        .update(cx, |this, cx| {
+                            this.lines_on = !this.lines_on;
+                            this.sel_gen += 1;
+                            cx.notify();
+                        })
+                        .ok();
+                }));
+                menu = menu.separator();
+                for (at, kind) in LINK_KINDS.iter().enumerate() {
+                    let on = kinds_on[at];
+                    let item_view = view.clone();
+                    let label = format!("{}  {}", kind_label(*kind), grouped(totals[at]));
+                    menu = menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
+                        item_view.update(cx, |this, cx| this.set_kind(*kind, !on, cx)).ok();
+                    }));
+                }
+                menu
+            })
+    }
+
+    /// The field, its results, and the break, links and views buttons, in one row.
     pub(super) fn toolbar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // Solid behind both parts, so blocks never show through the words.
         let field = div()
@@ -122,19 +162,8 @@ impl CodeMap {
                         .tooltip("Mark changed files and everything that depends on them")
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_break(cx))),
                 )
-                .child(
-                    Button::new("map-imports")
-                        .ghost()
-                        .small()
-                        .label("Imports")
-                        .selected(self.imports_on)
-                        .tooltip("Show import lines between files")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.imports_on = !this.imports_on;
-                            this.sel_gen += 1;
-                            cx.notify();
-                        })),
-                ),
+                .child(self.links_button(cx))
+                .child(self.views_button(cx)),
         )
     }
 
@@ -197,5 +226,58 @@ impl CodeMap {
             .border_color(p.line)
             .bg(p.raised)
             .child(rows)
+    }
+}
+
+/// The Links button words for the kinds that are on: all of them plain, one named, the rest counted.
+fn links_label(on: [bool; 4]) -> String {
+    let count = on.iter().filter(|enabled| **enabled).count();
+    match count {
+        0 => "Links: none".to_string(),
+        4 => "Links".to_string(),
+        1 => {
+            let kind =
+                LINK_KINDS.into_iter().zip(on).find(|(_, enabled)| *enabled).map_or(LINK_KINDS[0], |(kind, _)| kind);
+            format!("Links: {}", kind_label(kind))
+        }
+        _ => format!("Links: {count} kinds"),
+    }
+}
+
+/// A count with a comma every three digits, as the menu shows them.
+fn grouped(count: u32) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_label_names_what_is_on() {
+        assert_eq!(links_label([true; 4]), "Links");
+        assert_eq!(links_label([true, false, false, false]), "Links: Imports");
+        assert_eq!(links_label([false, true, false, false]), "Links: Calls");
+        assert_eq!(links_label([false, false, false, true]), "Links: Types and other uses");
+        assert_eq!(links_label([true, true, false, false]), "Links: 2 kinds");
+        assert_eq!(links_label([true, true, true, false]), "Links: 3 kinds");
+        assert_eq!(links_label([false; 4]), "Links: none");
+    }
+
+    #[test]
+    fn counts_group_by_three() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(42), "42");
+        assert_eq!(grouped(620), "620");
+        assert_eq!(grouped(4_210), "4,210");
+        assert_eq!(grouped(1_234_567), "1,234,567");
     }
 }

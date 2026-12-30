@@ -1,4 +1,4 @@
-use banyan_scene::graph::{EdgeInput, FileInput, Graph};
+use banyan_scene::graph::{ALL_KINDS, EdgeInput, FileInput, Graph, KIND_CALL, KIND_IMPORT};
 use banyan_scene::math::{Rng, v2};
 
 fn file(path: &str, symbols: u32) -> FileInput {
@@ -6,7 +6,12 @@ fn file(path: &str, symbols: u32) -> FileInput {
 }
 
 fn edge(from: u32, to: u32, weight: f32) -> EdgeInput {
-    EdgeInput { from, to, weight }
+    EdgeInput { from, to, weight, kinds: [1, 0, 0, 0] }
+}
+
+fn kind_edge(from: u32, to: u32, kinds: [u32; 4]) -> EdgeInput {
+    let weight = kinds.iter().sum::<u32>() as f32;
+    EdgeInput { from, to, weight, kinds }
 }
 
 fn repo_180() -> (Vec<FileInput>, Vec<EdgeInput>) {
@@ -881,6 +886,70 @@ fn a_path_written_from_here_is_not_mistaken_for_a_deeper_one() {
     assert_eq!(graph.index_of("src/a.rs"), Some(1));
     assert_eq!(graph.index_of("SRC/a.rs"), Some(1));
     assert_eq!(graph.index_of("/repo/x/src/a.rs"), Some(0));
+}
+
+#[test]
+fn switching_a_kind_off_removes_only_links_that_have_no_other_kind_on() {
+    // 2 -> 1 is import only, 3 -> 1 is a call only, 4 -> 1 has both, 5 -> 1 is a test only.
+    let files: Vec<FileInput> = (0..6).map(|ix| file(&format!("src/f{ix}.rs"), 1)).collect();
+    let edges = vec![
+        kind_edge(2, 1, [3, 0, 0, 0]),
+        kind_edge(3, 1, [0, 2, 0, 0]),
+        kind_edge(4, 1, [1, 1, 0, 0]),
+        kind_edge(5, 1, [0, 0, 4, 0]),
+        kind_edge(3, 2, [0, 0, 0, 1]),
+    ];
+    let graph = Graph::layout(files, edges, 2);
+    assert_eq!(graph.kind_totals, [4, 3, 4, 1]);
+    let pairs = |mask: u8| {
+        let mut pairs: Vec<(u32, u32)> = graph.edges_for(mask).iter().map(|edge| (edge.from, edge.to)).collect();
+        pairs.sort_unstable();
+        pairs
+    };
+    assert_eq!(pairs(ALL_KINDS), [(2, 1), (3, 1), (3, 2), (4, 1), (5, 1)]);
+    // With imports off, the mixed pair stays through its call.
+    assert_eq!(pairs(KIND_CALL), [(3, 1), (4, 1)]);
+    assert_eq!(pairs(KIND_IMPORT), [(2, 1), (4, 1)]);
+    assert_eq!(pairs(0), []);
+    assert_eq!(graph.dependents_for(1, 3, KIND_CALL), [(3, 1), (4, 1)]);
+    assert_eq!(graph.path_between_for(3, 1, KIND_CALL), Some(vec![3, 1]));
+    assert_eq!(graph.path_between_for(2, 1, KIND_CALL), None);
+    assert_eq!(graph.path_between_for(2, 3, KIND_CALL), None);
+    // Heights and positions come from every link, whatever the mask.
+    let only_imports = Graph::layout(
+        (0..6).map(|ix| file(&format!("src/f{ix}.rs"), 1)).collect(),
+        vec![kind_edge(2, 1, [1, 0, 0, 0])],
+        2,
+    );
+    assert_eq!(graph.nodes[1].degree_in, 4);
+    assert_eq!(only_imports.nodes[1].degree_in, 1);
+}
+
+#[test]
+fn the_kind_split_never_moves_any_file() {
+    // The same pairs with the same weights, split by kind two ways: the layout reads pairs and
+    // weights only, so every file keeps its place, size and incoming count either way.
+    let files: Vec<FileInput> = (0..6).map(|ix| file(&format!("src/f{ix}.rs"), 1)).collect();
+    let imports = Graph::layout(
+        files.clone(),
+        vec![kind_edge(2, 1, [3, 0, 0, 0]), kind_edge(3, 1, [2, 0, 0, 0]), kind_edge(4, 1, [1, 0, 0, 0])],
+        2,
+    );
+    let calls = Graph::layout(
+        files,
+        vec![kind_edge(2, 1, [0, 3, 0, 0]), kind_edge(3, 1, [0, 2, 0, 0]), kind_edge(4, 1, [0, 1, 0, 0])],
+        2,
+    );
+    assert_eq!(imports.nodes, calls.nodes);
+    assert_eq!(imports.clusters, calls.clusters);
+    // Asking under a mask does not move them either.
+    let placed = imports.nodes.clone();
+    for mask in [0, KIND_IMPORT, KIND_CALL, ALL_KINDS] {
+        let _ = imports.edges_for(mask);
+        let _ = imports.dependents_for(1, 3, mask);
+        let _ = imports.path_between_for(2, 1, mask);
+        assert_eq!(imports.nodes, placed, "mask {mask}");
+    }
 }
 
 #[test]

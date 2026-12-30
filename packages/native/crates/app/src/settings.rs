@@ -230,6 +230,33 @@ impl CustomScheme {
     }
 }
 
+/// One saved code map view: where the camera was, what was picked, and which links counted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapView {
+    pub name: String,
+    /// Camera centre in world units.
+    pub focus: [f32; 3],
+    pub zoom: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Path of the selected file, relative to the project folder.
+    pub selected: Option<String>,
+    pub breaks_on: bool,
+    pub lines_on: bool,
+    /// Names of the link kinds that counted: imports, calls, tests, references.
+    pub kinds: Vec<String>,
+}
+
+impl MapView {
+    /// A saved view with a number too big to use counts as unreadable, so parsing drops it.
+    pub fn finite(&self) -> bool {
+        [self.focus[0], self.focus[1], self.focus[2], self.zoom, self.yaw, self.pitch]
+            .iter()
+            .all(|number| number.is_finite())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -284,6 +311,9 @@ pub struct Settings {
     /// Options of the optional features by key, see `own::FEATURES`.
     #[serde(deserialize_with = "lenient")]
     pub extras: BTreeMap<String, serde_json::Value>,
+    /// Saved code map views by project folder, newest last.
+    #[serde(deserialize_with = "lenient_views")]
+    pub map_views: BTreeMap<String, Vec<MapView>>,
 }
 
 impl Default for Settings {
@@ -321,6 +351,7 @@ impl Default for Settings {
             insight_open: String::new(),
             finding: BTreeSet::new(),
             extras: BTreeMap::new(),
+            map_views: BTreeMap::new(),
         }
     }
 }
@@ -331,6 +362,37 @@ impl Global for Settings {}
 fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(from)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// The saved views a value holds, and whether it held nothing unreadable: a view that cannot be
+/// read, or has a number too big to use, costs only itself, and so does a folder that is no list.
+fn read_views(value: &Value) -> (BTreeMap<String, Vec<MapView>>, bool) {
+    let mut kept: BTreeMap<String, Vec<MapView>> = BTreeMap::new();
+    let mut clean = true;
+    let Value::Object(folders) = value else { return (kept, false) };
+    for (folder, list) in folders {
+        let Value::Array(list) = list else {
+            clean = false;
+            continue;
+        };
+        let mut views = Vec::new();
+        for view in list {
+            match serde_json::from_value::<MapView>(view.clone()) {
+                Ok(view) if view.finite() => views.push(view),
+                _ => clean = false,
+            }
+        }
+        if !views.is_empty() {
+            kept.insert(folder.clone(), views);
+        }
+    }
+    (kept, clean)
+}
+
+/// The map views in a file, keeping the readable ones: see `read_views`.
+fn lenient_views<'de, D: serde::Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Vec<MapView>>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(read_views(&value).0)
 }
 
 impl Settings {
@@ -394,7 +456,9 @@ impl Settings {
             })
         };
         let chose_motion = value.pointer("/effects/motion").is_some_and(Value::is_boolean);
-        whole &= value.is_object() && value.get("extras").is_none_or(Value::is_object);
+        whole &= value.is_object()
+            && value.get("extras").is_none_or(Value::is_object)
+            && value.get("map_views").is_none_or(|views| read_views(views).1);
         let mut settings = match readable(&value) {
             Some(settings) => settings,
             None => {
@@ -612,7 +676,8 @@ fn readable(value: &Value) -> Option<Settings> {
         settings.code_font_size,
         settings.radius,
     ];
-    numbers.iter().all(|number| number.is_finite()).then_some(settings)
+    let views_finite = settings.map_views.values().flat_map(|views| views.iter()).all(MapView::finite);
+    (numbers.iter().all(|number| number.is_finite()) && views_finite).then_some(settings)
 }
 
 /// The parts of `value` that `reads` accepts, so one unreadable choice does not cost all the
@@ -802,6 +867,28 @@ mod tests {
         assert_eq!((settings.font_size, settings.radius), (14.0, 4.0));
         assert_eq!(Settings::parse(r#"{"radius":9.0}"#, false).radius, 9.0);
         assert!(settings.custom_schemes.is_empty());
+    }
+
+    #[test]
+    fn map_views_default_empty_and_a_bad_entry_costs_only_itself() {
+        assert!(Settings::parse("{}", false).map_views.is_empty());
+        let text = r#"{"map_views":{"/work/harbor":[
+            {"name":"Session","focus":[1.0,2.0,3.0],"zoom":40.0,"yaw":0.5,"pitch":0.8,
+             "selected":"src/session.ts","breaks_on":true,"lines_on":true,"kinds":["imports","calls"]},
+            {"name":7,"zoom":40.0},
+            {"name":"Huge","zoom":1e999,"yaw":0.0,"pitch":0.8},
+            {"name":"Later","focus":[0.0,0.0,0.0],"zoom":10.0,"yaw":0.0,"pitch":0.8,
+             "selected":null,"breaks_on":false,"lines_on":false,"kinds":[]}
+        ],"/work/other":"not views"}}"#;
+        let settings = Settings::parse(text, false);
+        let views = &settings.map_views["/work/harbor"];
+        assert_eq!(views.len(), 2, "{settings:?}");
+        assert_eq!(views[0].name, "Session");
+        assert_eq!(views[0].selected.as_deref(), Some("src/session.ts"));
+        assert_eq!(views[0].kinds, ["imports", "calls"]);
+        assert!(views[0].breaks_on && views[0].lines_on);
+        assert_eq!(views[1].name, "Later");
+        assert!(!settings.map_views.contains_key("/work/other"));
     }
 
     #[test]

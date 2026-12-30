@@ -57,7 +57,8 @@ impl CodeMap {
         let folder = folder_of(&node.path);
 
         let stats = {
-            let used = if node.degree_in == 1 { "1 file".to_string() } else { format!("{} files", node.degree_in) };
+            let used_by = self.counted_in(ix);
+            let used = if used_by == 1 { "1 file".to_string() } else { format!("{used_by} files") };
             let symbols = match self.symbols.in_file(ix).len() {
                 _ if !self.symbols.known() => String::new(),
                 1 => " \u{b7} 1 symbol".to_owned(),
@@ -223,9 +224,12 @@ impl CodeMap {
             rows.extend(defined.iter().map(|ix| InspRow::Symbol { ix: *ix, placed: false }));
             return self.panel(header, rows, p, cx);
         }
-        rows.push(InspRow::Head(format!("Imports {}", self.insp_out.len())));
+        let all_kinds = self.kinds_on.iter().all(|enabled| *enabled);
+        let uses_head = if all_kinds { "Imports" } else { "Uses" };
+        let used_by_head = if all_kinds { "Imported by" } else { "Used by" };
+        rows.push(InspRow::Head(format!("{} {}", uses_head, self.insp_out.len())));
         if self.insp_out.is_empty() {
-            rows.push(InspRow::Empty("Imports nothing."));
+            rows.push(InspRow::Empty(if all_kinds { "Imports nothing." } else { "Uses nothing." }));
         } else {
             for (target, _) in self.insp_out.iter().take(CAP) {
                 let target_node = &graph.nodes[*target as usize];
@@ -240,9 +244,9 @@ impl CodeMap {
                 rows.push(InspRow::More(format!("and {} more", self.insp_out.len() - CAP)));
             }
         }
-        rows.push(InspRow::Head(format!("Imported by {}", self.insp_in.len())));
+        rows.push(InspRow::Head(format!("{} {}", used_by_head, self.insp_in.len())));
         if self.insp_in.is_empty() {
-            rows.push(InspRow::Empty("Nothing imports this file."));
+            rows.push(InspRow::Empty(if all_kinds { "Nothing imports this file." } else { "Nothing uses this file." }));
         } else {
             for (target, _) in self.insp_in.iter().take(CAP) {
                 let target_node = &graph.nodes[*target as usize];

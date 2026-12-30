@@ -15,6 +15,7 @@ mod route;
 mod symbol_panel;
 mod symbols;
 mod toolbar;
+mod views;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -22,7 +23,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use banyan_client::{
-    Api, Change, FileGraph, GraphEdge, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
+    Api, Change, FileGraph, GraphEdge, GraphNode, LinkKind, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
 };
 use banyan_scene::Camera;
 use banyan_scene::anim::{Follow, frame_dt};
@@ -58,6 +59,47 @@ const FILE_HITS: usize = 5;
 const REACH: Duration = Duration::from_millis(260);
 /// How often to ask whether the service is done building.
 const BUILD_POLL: Duration = Duration::from_millis(700);
+/// Walking every edge to rebuild the counted links is work for a background thread past this many edges.
+const LINKS_BACKGROUND: usize = 20_000;
+
+/// The link kinds in menu order. Their positions are the scene kind positions, so a mask bit is `1 << kind as usize`.
+const LINK_KINDS: [LinkKind; 4] = LinkKind::ALL;
+
+/// Plain words for a link kind in the Links menu.
+fn kind_label(kind: LinkKind) -> &'static str {
+    match kind {
+        LinkKind::Import => "Imports",
+        LinkKind::Call => "Calls",
+        LinkKind::Test => "Tests",
+        LinkKind::Reference => "Types and other uses",
+    }
+}
+
+/// The stored name of a link kind in a saved view.
+fn kind_name(kind: LinkKind) -> &'static str {
+    match kind {
+        LinkKind::Import => "imports",
+        LinkKind::Call => "calls",
+        LinkKind::Test => "tests",
+        LinkKind::Reference => "references",
+    }
+}
+
+fn kind_from_name(name: &str) -> Option<LinkKind> {
+    LINK_KINDS.into_iter().find(|kind| kind_name(*kind) == name)
+}
+
+/// The scene mask for the kinds that are on. No kinds on is an empty mask: nothing counts, and the
+/// map stays usable with every link list empty.
+fn kind_mask(on: [bool; 4]) -> u8 {
+    let mut mask = 0u8;
+    for (ix, enabled) in on.iter().enumerate() {
+        if *enabled {
+            mask |= 1 << ix;
+        }
+    }
+    mask
+}
 /// How long after a camera move the map waits before it draws the full picture again.
 /// Camera and agent moves run at display rate instead; see `step`.
 const FRAME_STEP: Duration = Duration::from_millis(200);
@@ -168,9 +210,18 @@ pub struct CodeMap {
     break_seeds: HashSet<u32>,
     break_dist: HashMap<u32, u8>,
     break_counts: [usize; 4],
-    /// The strongest import lines, shown faintly when the Imports toggle is on.
-    imports_on: bool,
+    /// The faint resting lines show, and with them the lines of a selection.
+    lines_on: bool,
+    /// Which link kinds count right now, in `LINK_KINDS` order. Every kind may be off.
+    kinds_on: [bool; 4],
+    /// The edges whose kinds count now, rebuilt when the choice or the graph changes.
+    active_edges: Vec<Edge>,
+    /// Incoming counted links per file, beside `active_edges`. Empty before a graph or while rebuilding.
+    active_in: Vec<u32>,
+    /// The strongest counted lines, shown faintly when lines are on.
     faint_edges: Vec<Edge>,
+    links_task: Option<Task<()>>,
+    link_gen: u64,
     /// The search field has text and its results are showing.
     search_live: bool,
     hits: Vec<Hit>,
@@ -305,8 +356,10 @@ struct SceneKey {
     hit: Option<u32>,
     edited_gen: u64,
     three_d: bool,
-    /// The Imports toggle; it draws different lines.
-    imports_on: bool,
+    /// Lines on or off; it draws different lines.
+    lines_on: bool,
+    /// Which link kinds count; it draws different lines.
+    kinds: u8,
     /// Which files have lit windows.
     lit: Vec<u32>,
 }
@@ -415,10 +468,10 @@ fn scene_key_of(
     sel_gen: u64,
     hit: Option<u32>,
     edited_gen: u64,
-    mode: (bool, bool, Vec<u32>),
+    mode: (bool, bool, Vec<u32>, u8),
 ) -> SceneKey {
-    let (three_d, imports_on, lit) = mode;
-    SceneKey { graph_gen, view, selected, sel_gen, hit, edited_gen, three_d, imports_on, lit }
+    let (three_d, lines_on, lit, kinds) = mode;
+    SceneKey { graph_gen, view, selected, sel_gen, hit, edited_gen, three_d, lines_on, kinds, lit }
 }
 
 /// The view part of the scene key, with the reduced picture (plates and large
@@ -560,8 +613,13 @@ impl CodeMap {
             break_seeds: HashSet::new(),
             break_dist: HashMap::new(),
             break_counts: [0; 4],
-            imports_on: false,
+            lines_on: false,
+            kinds_on: [true; 4],
+            active_edges: Vec::new(),
+            active_in: Vec::new(),
             faint_edges: Vec::new(),
+            links_task: None,
+            link_gen: 0,
             search_live: false,
             hits: Vec::new(),
             hit_ix: 0,
@@ -636,11 +694,8 @@ impl CodeMap {
             this.hover_links = None;
             this.scene = Rc::default();
             this.overlay = Rc::default();
-            // The faint Imports lines are the strongest links, chosen once.
-            let mut faint = this.graph.as_ref().map_or_else(Vec::new, |graph| graph.edges.clone());
-            faint.sort_by(|a, b| b.weight.total_cmp(&a.weight));
-            faint.truncate(400);
-            this.faint_edges = faint;
+            // The counted links and the faint lines from them, rebuilt for this graph.
+            this.rebuild_active_kinds(cx);
             this.select(kept, cx);
             this.recompute_hits(cx);
         })
@@ -678,6 +733,11 @@ impl CodeMap {
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.graph = None;
         self.graph_gen += 1;
+        self.link_gen += 1;
+        self.links_task = None;
+        self.active_edges.clear();
+        self.active_in.clear();
+        self.faint_edges.clear();
         self.scene = Rc::default();
         self.scene_key = None;
         self.overlay = Rc::default();
@@ -842,7 +902,7 @@ impl CodeMap {
             self.sel_gen,
             hit,
             self.edited_gen,
-            (effects.three_d, self.imports_on, lit.clone()),
+            (effects.three_d, self.lines_on, lit.clone(), self.mask_now()),
         );
         self.pan_shift = pan_shift(&self.built_cam, &self.camera);
         let rebuild = self.scene_key != Some(skey.clone())
@@ -858,7 +918,7 @@ impl CodeMap {
                 self.sel_gen,
                 hit,
                 self.edited_gen,
-                (effects.three_d, self.imports_on, lit),
+                (effects.three_d, self.lines_on, lit, self.mask_now()),
             );
             self.scene_key = Some(skey);
             self.build_scene(&palette, reduced, window, moment);
@@ -1095,7 +1155,10 @@ impl CodeMap {
         self.path = if from == ix {
             vec![ix]
         } else {
-            self.graph.as_ref().and_then(|graph| graph.path_between(from, ix)).unwrap_or_else(|| vec![ix])
+            self.graph
+                .as_ref()
+                .and_then(|graph| graph.path_between_for(from, ix, self.mask_now()))
+                .unwrap_or_else(|| vec![ix])
         };
         self.compute_insp();
         self.recompute_steps();
@@ -1105,7 +1168,8 @@ impl CodeMap {
     /// Keeps the selection and only replaces the path that leads to it.
     fn set_path(&mut self, a: u32, b: u32, cx: &mut Context<Self>) {
         self.sel_gen += 1;
-        self.path = self.graph.as_ref().and_then(|graph| graph.path_between(a, b)).unwrap_or_default();
+        self.path =
+            self.graph.as_ref().and_then(|graph| graph.path_between_for(a, b, self.mask_now())).unwrap_or_default();
         self.recompute_steps();
         cx.notify();
     }
@@ -1139,13 +1203,13 @@ impl CodeMap {
     fn compute_insp(&mut self) {
         self.insp_out.clear();
         self.insp_in.clear();
-        let (Some(graph), Some(sel)) = (self.graph.clone(), self.selected) else { return };
+        let (Some(_), Some(sel)) = (self.graph.as_ref(), self.selected) else { return };
         if let Some(symbol) = self.symbol {
             self.insp_out = self.symbols.files(self.symbols.uses(symbol), sel);
             self.insp_in = self.symbols.files(self.symbols.used_by(symbol), sel);
             return;
         }
-        for edge in &graph.edges {
+        for edge in &self.active_edges {
             if edge.from == sel {
                 self.insp_out.push((edge.to, edge.weight));
             }
@@ -1155,6 +1219,96 @@ impl CodeMap {
         }
         self.insp_out.sort_by(|a, b| b.1.total_cmp(&a.1));
         self.insp_in.sort_by(|a, b| b.1.total_cmp(&a.1));
+    }
+
+    /// The mask of the kinds that count now.
+    fn mask_now(&self) -> u8 {
+        kind_mask(self.kinds_on)
+    }
+
+    /// The edges that count now. This is the one list the scene, the hover lines, the inspector,
+    /// What can break and the path all read, rebuilt when the choice changes and never per frame.
+    fn edges_now(&self) -> &[Edge] {
+        &self.active_edges
+    }
+
+    /// How many counted links run into a file. Falls back to every link while the counted list is absent.
+    fn counted_in(&self, ix: u32) -> u32 {
+        match self.active_in.get(ix as usize) {
+            Some(count) => *count,
+            None => self.graph.as_ref().and_then(|graph| graph.nodes.get(ix as usize)).map_or(0, |node| node.degree_in),
+        }
+    }
+
+    /// Rebuilds the counted links, the faint lines and the incoming counts for the choice now in force.
+    /// Walking a large graph to do that belongs on a background thread; a small one is done at once.
+    fn rebuild_active_kinds(&mut self, cx: &mut Context<Self>) {
+        self.link_gen += 1;
+        let link_gen = self.link_gen;
+        let Some(graph) = self.graph.clone() else {
+            self.links_task = None;
+            self.active_edges.clear();
+            self.active_in.clear();
+            self.faint_edges.clear();
+            return;
+        };
+        let mask = self.mask_now();
+        if graph.edges.len() <= LINKS_BACKGROUND {
+            self.links_task = None;
+            let (active, faint, active_in) = counted_links(&graph, mask);
+            self.active_edges = active;
+            self.faint_edges = faint;
+            self.active_in = active_in;
+            return;
+        }
+        self.active_edges.clear();
+        self.active_in.clear();
+        self.faint_edges.clear();
+        let graph_gen = self.graph_gen;
+        let edges = graph.edges.clone();
+        let files = graph.nodes.len();
+        self.links_task = Some(cx.spawn(async move |this, cx| {
+            let built = cx.background_executor().spawn(async move { counted_from_edges(&edges, files, mask) }).await;
+            this.update(cx, |this, cx| {
+                if this.link_gen != link_gen || this.graph_gen != graph_gen {
+                    return;
+                }
+                let (active, faint, active_in) = built;
+                this.active_edges = active;
+                this.faint_edges = faint;
+                this.active_in = active_in;
+                this.after_links_changed(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Turns a kind on or off, then rebuilds everything that reads the lines. Every kind may be off.
+    fn set_kind(&mut self, kind: LinkKind, on: bool, cx: &mut Context<Self>) {
+        self.kinds_on[kind as usize] = on;
+        self.rebuild_active_kinds(cx);
+        self.after_links_changed(cx);
+        cx.notify();
+    }
+
+    /// Rebuilds the lists and steps that follow the counted links, after the counted list changed.
+    fn after_links_changed(&mut self, cx: &mut Context<Self>) {
+        self.hover_links = None;
+        self.compute_insp();
+        if self.path.len() > 1 {
+            let (first, last) = (self.path[0], self.path[self.path.len() - 1]);
+            let mask = self.mask_now();
+            self.path =
+                self.graph.as_ref().and_then(|graph| graph.path_between_for(first, last, mask)).unwrap_or_default();
+        }
+        if self.break_on {
+            self.recompute_blast();
+        } else {
+            self.recompute_steps();
+        }
+        self.sel_gen += 1;
+        cx.notify();
     }
 
     /// Flies to one file, with the files its lines lead to in view.
@@ -1488,7 +1642,7 @@ impl Render for CodeMap {
         let hover_card = self.hover.as_ref().and_then(|hover| {
             let graph = self.graph.as_ref()?;
             let node = graph.nodes.get(hover.ix as usize)?;
-            let text = format!("{} · used by {} files", node.name, node.degree_in);
+            let text = format!("{} · used by {} files", node.name, self.counted_in(hover.ix));
             Some(
                 div()
                     .absolute()
@@ -1694,8 +1848,13 @@ fn inputs_from(directory: &str, graph: &FileGraph) -> Inputs {
         symbols: *symbols,
         size: file.size.unwrap_or(0.0) as f32,
     });
-    let edges =
-        graph.links.iter().map(|link| EdgeInput { from: link.user, to: link.used, weight: link.weight() as f32 });
+    let edges = graph.links.iter().map(|link| {
+        let mut kinds = [0u32; 4];
+        for kind in LINK_KINDS {
+            kinds[kind as usize] = link.count(kind);
+        }
+        EdgeInput { from: link.user, to: link.used, weight: link.weight() as f32, kinds }
+    });
     Inputs {
         files: files.collect(),
         edges: edges.collect(),
@@ -1802,12 +1961,33 @@ fn file_at(graph: &Graph, path: &str, folder: &str, root: &str) -> Option<u32> {
     graph.nodes[ix as usize].path.replace('\\', "/").eq_ignore_ascii_case(&name).then_some(ix)
 }
 
-/// Files `seeds` can break, counted by hop distance: changed, 1, 2, 3 steps.
-fn blast_counts(graph: &Graph, seeds: &[u32], hops: u8) -> ([usize; 4], HashMap<u32, u8>) {
+/// The counted links for `mask`, the strongest of them for the faint lines, and incoming counts per file.
+fn counted_links(graph: &Graph, mask: u8) -> (Vec<Edge>, Vec<Edge>, Vec<u32>) {
+    counted_from_edges(&graph.edges, graph.nodes.len(), mask)
+}
+
+/// The same count from the edges alone, so a large graph can be counted on a background thread:
+/// the graph itself is held in an `Rc` on the foreground thread and cannot move there.
+fn counted_from_edges(edges: &[Edge], files: usize, mask: u8) -> (Vec<Edge>, Vec<Edge>, Vec<u32>) {
+    let active: Vec<Edge> = edges.iter().copied().filter(|edge| edge.matches(mask)).collect();
+    let mut faint = active.clone();
+    faint.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    faint.truncate(400);
+    let mut active_in = vec![0u32; files];
+    for edge in &active {
+        if let Some(count) = active_in.get_mut(edge.to as usize) {
+            *count += 1;
+        }
+    }
+    (active, faint, active_in)
+}
+
+/// Files `seeds` can break through links of the kinds in `mask`, counted by hop distance: changed, 1, 2, 3 steps.
+fn blast_counts(graph: &Graph, seeds: &[u32], hops: u8, mask: u8) -> ([usize; 4], HashMap<u32, u8>) {
     let seed_set: HashSet<u32> = seeds.iter().copied().collect();
     let mut dist: HashMap<u32, u8> = HashMap::new();
     for seed in seeds {
-        for (node, steps) in graph.dependents(*seed, hops) {
+        for (node, steps) in graph.dependents_for(*seed, hops, mask) {
             if seed_set.contains(&node) {
                 continue;
             }
@@ -2170,9 +2350,9 @@ mod tests {
                 file("src/payments/invoices.ts"),
             ],
             vec![
-                EdgeInput { from: 0, to: 1, weight: 1.0 },
-                EdgeInput { from: 2, to: 0, weight: 1.0 },
-                EdgeInput { from: 3, to: 0, weight: 1.0 },
+                EdgeInput { from: 0, to: 1, weight: 1.0, kinds: [1, 0, 0, 0] },
+                EdgeInput { from: 2, to: 0, weight: 1.0, kinds: [1, 0, 0, 0] },
+                EdgeInput { from: 3, to: 0, weight: 1.0, kinds: [1, 0, 0, 0] },
             ],
             2,
         )
@@ -2184,16 +2364,17 @@ mod tests {
         // (or the clock) can only ever rebuild the cheap overlay.
         let cam = [1u32, 2, 3, 4, 5, 6, 7, 8];
         let view = view_key(cam, 99);
-        let base = scene_key_of(3, view, Some(4), 2, None, 1, (true, false, Vec::new()));
-        let again = scene_key_of(3, view, Some(4), 2, None, 1, (true, false, Vec::new()));
+        let base = scene_key_of(3, view, Some(4), 2, None, 1, (true, false, Vec::new(), 15));
+        let again = scene_key_of(3, view, Some(4), 2, None, 1, (true, false, Vec::new(), 15));
         assert_eq!(base, again);
         assert_ne!(
             base,
-            scene_key_of(3, view_key([9, 2, 3, 4, 5, 6, 7, 8], 99), Some(4), 2, None, 1, (true, false, Vec::new()))
+            scene_key_of(3, view_key([9, 2, 3, 4, 5, 6, 7, 8], 99), Some(4), 2, None, 1, (true, false, Vec::new(), 15))
         );
-        assert_ne!(base, scene_key_of(4, view, Some(4), 2, None, 1, (true, false, Vec::new())));
-        assert_ne!(base, scene_key_of(3, view, Some(5), 2, None, 1, (true, false, Vec::new())));
-        assert_ne!(base, scene_key_of(3, view, Some(4), 2, None, 1, (true, false, vec![7])));
+        assert_ne!(base, scene_key_of(4, view, Some(4), 2, None, 1, (true, false, Vec::new(), 15)));
+        assert_ne!(base, scene_key_of(3, view, Some(5), 2, None, 1, (true, false, Vec::new(), 15)));
+        assert_ne!(base, scene_key_of(3, view, Some(4), 2, None, 1, (true, false, vec![7], 15)));
+        assert_ne!(base, scene_key_of(3, view, Some(4), 2, None, 1, (true, false, Vec::new(), 7)));
         assert_ne!(scene_view(cam, 99, false), scene_view(cam, 99, true));
 
         let idle = overlay_key_of(3, cam, 99, None, 7, [1, 0, 0]);
@@ -2471,10 +2652,34 @@ mod tests {
     fn blast_radius_counts_by_distance() {
         let graph = small_graph();
         let tokens = graph.index_of("src/auth/tokens.ts").unwrap_or(99);
-        let (counts, dist) = blast_counts(&graph, &[tokens], 3);
+        let (counts, dist) = blast_counts(&graph, &[tokens], 3, kind_mask([true; 4]));
         // session imports tokens; passkey-routes and invoices import session.
         assert_eq!(counts, [1, 1, 2, 0]);
         assert_eq!(dist.len(), 3);
+    }
+
+    #[test]
+    fn blast_radius_only_counts_the_kinds_that_are_on() {
+        let graph = small_graph();
+        let tokens = graph.index_of("src/auth/tokens.ts").unwrap_or(99);
+        // Every link in this graph is an import, so calls alone reach nobody past the seed.
+        let (calls, _) = blast_counts(&graph, &[tokens], 3, kind_mask([false, true, false, false]));
+        assert_eq!(calls, [1, 0, 0, 0]);
+        let (none, _) = blast_counts(&graph, &[tokens], 3, kind_mask([false; 4]));
+        assert_eq!(none, [1, 0, 0, 0]);
+        let (imports, _) = blast_counts(&graph, &[tokens], 3, kind_mask([true, false, false, false]));
+        assert_eq!(imports, [1, 1, 2, 0]);
+    }
+
+    #[test]
+    fn no_kinds_count_no_links_and_the_city_stays() {
+        let graph = small_graph();
+        let (active, faint, active_in) = counted_links(&graph, kind_mask([false; 4]));
+        assert!(active.is_empty() && faint.is_empty());
+        assert_eq!(active_in, vec![0; graph.nodes.len()]);
+        // The files themselves are all still there, at the places every link put them.
+        assert_eq!(graph.nodes.len(), 4);
+        assert!(graph.nodes.iter().any(|node| node.degree_in > 0));
     }
 
     #[test]
@@ -2504,10 +2709,10 @@ mod tests {
             files.push(file(&format!("f{i}.ts")));
         }
         for i in 2..61u32 {
-            edges.push(EdgeInput { from: i, to: 0, weight: 1.0 });
+            edges.push(EdgeInput { from: i, to: 0, weight: 1.0, kinds: [1, 0, 0, 0] });
         }
         for i in 61..81u32 {
-            edges.push(EdgeInput { from: i, to: 1, weight: 1.0 });
+            edges.push(EdgeInput { from: i, to: 1, weight: 1.0, kinds: [1, 0, 0, 0] });
         }
         let graph = Graph::layout(files, edges, 2);
         let floors = rank_floors(&graph);

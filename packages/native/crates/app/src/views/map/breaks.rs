@@ -63,7 +63,7 @@ impl CodeMap {
     }
 
     /// Distances and counts from the seeds, then the step map the scene reads.
-    fn recompute_blast(&mut self) {
+    pub(super) fn recompute_blast(&mut self) {
         self.sel_gen += 1;
         self.break_dist.clear();
         self.break_counts = [0; 4];
@@ -74,7 +74,7 @@ impl CodeMap {
         }
         if let Some(graph) = self.graph.clone() {
             let seeds: Vec<u32> = self.break_seeds.iter().copied().collect();
-            (self.break_counts, self.break_dist) = blast_counts(&graph, &seeds, 3);
+            (self.break_counts, self.break_dist) = blast_counts(&graph, &seeds, 3, self.mask_now());
         }
         self.recompute_steps();
     }
