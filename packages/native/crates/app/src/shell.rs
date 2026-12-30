@@ -135,6 +135,8 @@ impl Shell {
                     window.push_notification(Notification::warning(text), cx);
                 }
             }),
+            // Sees shortcuts too, which never reach a key listener.
+            cx.observe_keystrokes(|shell, _, _, cx| Held::end(shell, cx)),
             // A key let go in another window is not seen here.
             cx.observe_window_activation(window, |shell, _, cx| Held::end(shell, cx)),
             // Shortcuts start at the focused element, so hiding a panel that had the focus must not lose it.
@@ -564,7 +566,6 @@ impl Render for Shell {
             .on_modifiers_changed(cx.listener(|this, keys: &ModifiersChangedEvent, _, cx| {
                 Held::follow(this, keys.modifiers, cx);
             }))
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| Held::end(this, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| palette::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| settings::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| this.state.update(cx, |state, cx| state.close(cx))))

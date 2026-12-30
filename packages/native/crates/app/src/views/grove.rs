@@ -1005,6 +1005,19 @@ impl Render for Grove {
         let only = self.only;
         let spot = (self.spot.0, (self.spot.1.value * SPOT_STEPS).round() as u8);
         let foot = self.foot(p, &colours, cx);
+        let hidden = self.voxels.hidden_count();
+        let waiting = {
+            let state = self.state.read(cx);
+            // The demo's waiting agent only waits while the demo is told to have fewer slots.
+            if state.playhead.is_some() || state.demo.is_some() { 0 } else { state.queue().len() }
+        };
+        let chips = [
+            (hidden > 0).then(|| ("more-islands", format!("+{hidden} more"), "Every agent is on the Agents page")),
+            (waiting > 0).then(|| {
+                ("waiting-islands", format!("{waiting} waiting for a slot"), "Each starts when another agent finishes")
+            }),
+        ];
+        let chips = chips.into_iter().flatten();
         // A narrow pane keeps its room for the tree: the chat beside it says the same.
         let chosen = if window.viewport_size().width > px(1100.) { self.chosen(p, cx) } else { None };
         let scene = canvas(
@@ -1092,30 +1105,25 @@ impl Render for Grove {
                     .truncate()
                     .child(hover.text.clone())
             }))
-            .when(self.voxels.hidden_count() > 0, |root| {
-                let n = self.voxels.hidden_count();
-                root.child(
-                    div()
-                        .id("more-islands")
-                        .occlude()
-                        .absolute()
-                        .left_3()
-                        .bottom_3()
-                        .px_2()
-                        .py_1()
-                        .rounded(p.corners.normal)
-                        .border_1()
-                        .border_color(p.line_strong)
-                        .bg(p.raised)
-                        .text_xs()
-                        .cursor_pointer()
-                        .hover(|el| el.bg(p.lifted))
-                        .child(SharedString::from(format!("+{n} more")))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.update(cx, |state, cx| state.show(Stage::Fleet, cx));
-                        })),
-                )
-            });
+            .child(h_flex().absolute().left_3().bottom_3().gap_2().children(chips.map(|(id, text, tip)| {
+                div()
+                    .id(id)
+                    .occlude()
+                    .px_2()
+                    .py_1()
+                    .rounded(p.corners.normal)
+                    .border_1()
+                    .border_color(p.line_strong)
+                    .bg(p.raised)
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|chip| chip.bg(p.lifted))
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .child(SharedString::from(text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |state, cx| state.show(Stage::Fleet, cx));
+                    }))
+            })));
         v_flex().size_full().child(h_flex().flex_1().min_h_0().items_stretch().child(tree).children(chosen)).child(foot)
     }
 }
