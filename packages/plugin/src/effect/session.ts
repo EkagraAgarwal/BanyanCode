@@ -4,6 +4,7 @@ import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Money } from "@opencode/schema/money"
 import type { PromptInput } from "@opencode/schema/prompt-input"
+import type { Form } from "@opencode/schema/form"
 import type { Session } from "@opencode/schema/session"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import type { SessionError } from "@opencode/schema/session-error"
@@ -221,6 +222,17 @@ export interface SessionHooks {
   readonly "experimental.subagent.stop": SessionSubagent
 }
 
+export interface SessionAskInput {
+  readonly sessionID: Session.ID
+  readonly title: string
+  readonly metadata?: Form.Metadata
+  readonly fields: Form.Info["fields"]
+}
+
+export type SessionAskResult =
+  | { readonly status: "answered"; readonly answer: Form.Answer }
+  | { readonly status: "cancelled"; readonly message?: string }
+
 export type SessionDomain = Omit<
   Pick<
     SessionApi<unknown>,
@@ -250,6 +262,11 @@ export type SessionDomain = Omit<
       readonly model: Model.Ref
       readonly reason?: string
     }) => Effect.Effect<void, unknown>
+    /**
+     * Asks the user a form on a session and waits for the answer. Interrupting the caller cancels the form, so the
+     * caller is interrupted too. Experimental.
+     */
+    readonly ask: (input: SessionAskInput) => Effect.Effect<SessionAskResult, unknown>
     /**
      * Generates text from Session context like the Session API, with an optional model override: the BanyanCode goal
      * reviewer asks with `banyancode_goal_evaluator_model` instead of the Session's model.

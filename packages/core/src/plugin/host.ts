@@ -36,6 +36,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { WebSearch } from "../websearch.js"
 import { Worktree } from "../worktree.js"
 import { WorktreeStrategies } from "../worktree/strategies.js"
+import { Form } from "../form.js"
 import { Generate } from "../generate.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "./hooks.js"
@@ -81,6 +82,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
   const permission = yield* Permission.Service
   const hooks = yield* PluginHooks.Service
   const sessions = yield* Session.Service
+  const forms = yield* Form.Service
   const instructionEntries = yield* InstructionEntry.Service
   const persistentPty = yield* PersistentPty.Service
   const locations = yield* LocationServiceMap.Service
@@ -638,6 +640,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
       }),
       move: sessions.move,
       synthetic: sessions.synthetic,
+      ask: (input) => forms.ask(input),
       interrupt: (input) =>
         sessions
           .interrupt(input.sessionID, { resume: input.resume })
@@ -695,6 +698,7 @@ export const requirements = LayerNode.group([
   Permission.node,
   PluginHooks.node,
   Session.node,
+  Form.node,
   InstructionEntry.node,
   PersistentPty.node,
   LocationServiceMap.node,
