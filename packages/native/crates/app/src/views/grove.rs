@@ -29,6 +29,8 @@ use crate::words;
 
 const TAG_WIDTH: f32 = 150.0;
 const TAG_HEIGHT: f32 = 44.0;
+/// Below this a pane has no room for names beside the islands.
+const NARROW: f32 = 380.0;
 /// Quiet motion (sway, slow rotation, falling leaves) runs at this step: fast
 /// enough that the motion reads smooth, slow enough that a settled camera does
 /// not repaint the whole tree at display rate. Camera moves, growth and the
@@ -136,9 +138,28 @@ impl LimbNote {
     }
 }
 
+/// Marks the boxes that would lie over one that comes earlier in order. A touch is allowed.
+fn keep_apart<K: Ord>(boxes: &[(K, [f32; 4])]) -> Vec<bool> {
+    const TOUCH: f32 = 3.0;
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.sort_by(|a, b| boxes[*a].0.cmp(&boxes[*b].0));
+    let mut covered = vec![false; boxes.len()];
+    let mut placed: Vec<[f32; 4]> = Vec::with_capacity(boxes.len());
+    for ix in order {
+        let [left, top, right, bottom] = boxes[ix].1;
+        covered[ix] = placed.iter().any(|other| {
+            right.min(other[2]) - left.max(other[0]) > TOUCH && bottom.min(other[3]) - top.max(other[1]) > TOUCH
+        });
+        if !covered[ix] {
+            placed.push(boxes[ix].1);
+        }
+    }
+    covered
+}
+
 /// The islands stand closer together in a narrow pane, so names are cut shorter instead of covering a neighbour.
 fn tag_width(pane: f32) -> f32 {
-    if (380.0..640.0).contains(&pane) { 108.0 } else { TAG_WIDTH }
+    if (NARROW..640.0).contains(&pane) { 108.0 } else { TAG_WIDTH }
 }
 
 struct Drag {
@@ -508,7 +529,8 @@ impl Grove {
         }
         let rate = if motion { (dt / 0.15).clamp(0.0, 1.0) } else { 1.0 };
         let mut out = Vec::with_capacity(raw.len());
-        for mut tag in raw {
+        let covered = self.covered(&raw, focus_ix, hover_ix);
+        for (mut tag, covered) in raw.into_iter().zip(covered) {
             if names == TreeNames::Click && Some(tag.limb) != focus_ix && Some(tag.limb) != hover_ix {
                 continue;
             }
@@ -523,19 +545,64 @@ impl Grove {
                 0
             };
             let target = match class {
+                _ if covered => 0.0,
                 2 => 0.0,
                 1 => 0.35 * tag.grown,
                 _ => tag.grown,
             };
             let alpha = alpha + (target - alpha) * rate;
             self.tag_state.insert(tag.limb, (alpha, class));
-            if alpha <= 0.02 && class == 2 {
+            if alpha <= 0.02 && (class == 2 || covered) {
                 continue;
             }
             tag.alpha = alpha;
             out.push(tag);
         }
         out
+    }
+
+    /// Which names would lie over a more important one. Many agents at work leave no room for all of
+    /// them, and names never move, so those step back until their tree is pointed at.
+    fn covered(&self, tags: &[Tag], focus: Option<usize>, hover: Option<usize>) -> Vec<bool> {
+        let rank = |tag: &Tag| match self.limbs.get(tag.limb).map(|limb| &limb.state) {
+            _ if [focus, hover, self.spot.0.filter(|_| self.spot.1.target > 0.0)].contains(&Some(tag.limb)) => 0,
+            _ if tag.limb == 0 => 1,
+            Some(Growth::Waiting | Growth::Failed) => 2,
+            Some(Growth::Growing) => 3,
+            _ => 4,
+        };
+        let height = self.tag_height();
+        let boxes: Vec<_> = tags
+            .iter()
+            .map(|tag| {
+                let corner = self.tag_corner(tag);
+                let box_wide = self.tag_box();
+                let wide = self.limbs.get(tag.limb).map_or(box_wide, LimbNote::width).min(box_wide);
+                let shown = self.tag_state.get(&tag.limb).is_some_and(|(alpha, _)| *alpha > 0.5);
+                let left = corner.x + (box_wide - wide) * 0.5;
+                // Two of the same rank keep the one that already shows, so a turning tree does not make names blink.
+                ((rank(tag), !shown, tag.limb), [left, corner.y, left + wide, corner.y + height])
+            })
+            .collect();
+        keep_apart(&boxes)
+    }
+
+    fn tag_box(&self) -> f32 {
+        let pane = self.camera.viewport.x;
+        tag_width(pane).min((pane - 16.0).max(80.0))
+    }
+
+    fn tag_height(&self) -> f32 {
+        if self.camera.viewport.x < NARROW { 30.0 } else { TAG_HEIGHT }
+    }
+
+    /// Where a name's box starts: under the island, centred on its anchor, inside the pane.
+    fn tag_corner(&self, tag: &Tag) -> V2 {
+        let (pane, wide, high) = (self.camera.viewport, self.tag_box(), self.tag_height());
+        v2(
+            (tag.anchor.x - wide * 0.5).clamp(4.0, (pane.x - wide - 4.0).max(4.0)),
+            tag.anchor.y.clamp(4.0, (pane.y - high - 4.0).max(4.0)),
+        )
     }
 
     fn local(&self, at: Point<Pixels>) -> V2 {
@@ -633,9 +700,8 @@ impl Grove {
     fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
         let spot = (self.spot.0, self.spot.1.value);
-        let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
         // A narrow pane has no room beside the islands: only the lead, the chosen and the pointed at are named.
-        let narrow = width < 380.0;
+        let narrow = self.camera.viewport.x < NARROW;
         let hover = self.hover.as_ref().and_then(|hover| hover.limb);
         let named = |ix: usize| {
             !narrow
@@ -644,17 +710,14 @@ impl Grove {
                 || Some(ix) == spot.0
                 || self.limbs.get(ix).map(|limb| &limb.id) == focus.as_ref()
         };
-        let tag_w = tag_width(width).min((width - 16.0).max(80.0));
-        let tag_h = if narrow { 30.0 } else { TAG_HEIGHT };
+        let (tag_w, tag_h) = (self.tag_box(), self.tag_height());
         self.tags
             .iter()
             .filter(|tag| tag.alpha > 0.02)
             .filter(|tag| named(tag.limb))
             .filter_map(|tag| Some((tag, self.limbs.get(tag.limb)?)))
             .map(|(tag, limb)| {
-                // Plain text under the island, centred on its anchor. No box.
-                let left = (tag.anchor.x - tag_w * 0.5).clamp(4.0, (width - tag_w - 4.0).max(4.0));
-                let top = tag.anchor.y.clamp(4.0, (height - tag_h - 4.0).max(4.0));
+                let corner = self.tag_corner(tag);
                 let selected = focus.as_ref() == Some(&limb.id);
                 let dot = match limb.state {
                     Growth::Growing => p.sky,
@@ -671,8 +734,8 @@ impl Grove {
                     .id(SharedString::from(format!("limb-{}", limb.id)))
                     .occlude()
                     .absolute()
-                    .left(px(left))
-                    .top(px(top))
+                    .left(px(corner.x))
+                    .top(px(corner.y))
                     .w(px(tag_w))
                     .h(px(tag_h))
                     .px_1()
@@ -693,6 +756,9 @@ impl Grove {
                         div()
                             .max_w_full()
                             .truncate()
+                            .px_1()
+                            // Not seen on empty ground. Over a tree it keeps the name readable.
+                            .bg(p.bg.opacity(0.78))
                             .text_size(px(13.))
                             .font_medium()
                             .text_color(if selected { p.lime } else { p.text })
@@ -701,8 +767,11 @@ impl Grove {
                     .when(!narrow, |tag| {
                         tag.child(
                             h_flex()
+                                .max_w_full()
+                                .px_1()
                                 .gap_1()
                                 .items_center()
+                                .bg(p.bg.opacity(0.78))
                                 .child(div().size(px(7.)).flex_none().rounded_full().bg(dot))
                                 .child(div().truncate().text_xs().text_color(dot).child(limb.status.clone())),
                         )
@@ -1125,5 +1194,20 @@ impl Render for Grove {
                     }))
             })));
         v_flex().size_full().child(h_flex().flex_1().min_h_0().items_stretch().child(tree).children(chosen)).child(foot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_apart;
+
+    #[test]
+    fn names_step_back_for_more_important_ones_only_where_they_meet() {
+        let row = |left: f32, top: f32| [left, top, left + 100.0, top + 40.0];
+        let boxes = [(3, row(0.0, 0.0)), (1, row(60.0, 10.0)), (2, row(120.0, 30.0)), (4, row(-60.0, 38.0))];
+        // The second is the most important. The third meets it and hides, which leaves the last free.
+        assert_eq!(keep_apart(&boxes), [true, false, true, false]);
+        assert_eq!(keep_apart(&[(1, row(0.0, 0.0)), (2, row(98.0, 0.0))]), [false, false], "a touch is fine");
+        assert!(keep_apart::<u8>(&[]).is_empty());
     }
 }

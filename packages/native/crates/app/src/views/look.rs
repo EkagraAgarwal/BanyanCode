@@ -546,7 +546,24 @@ mod window_tests {
         point(cx, Some("src/a.ts"));
         hold(cx, Modifiers { shift: true, ..Modifiers::alt() });
         assert_eq!(shown(cx), None);
-        hold(cx, Modifiers::alt());
+        // The pointer on the panel keeps it open without alt, until it leaves.
+        let panel = |cx: &mut gpui_kit::VisualTestContext| {
+            hold(cx, Modifiers::none());
+            hold(cx, Modifiers::alt());
+            let at = cx.update(|window, cx| {
+                let (corner, panel) = place(window.mouse_position(), window.viewport_size(), px(120.));
+                look.update(cx, |_, cx| cx.notify());
+                corner + gpui_kit::point(panel.width * 0.5, panel.height * 0.5)
+            });
+            cx.run_until_parked();
+            cx.simulate_mouse_move(at, None, Modifiers::alt());
+            hold(cx, Modifiers::none());
+        };
+        panel(cx);
+        assert_eq!(shown(cx).as_deref(), Some("src/a.ts"));
+        cx.simulate_mouse_move(gpui_kit::point(px(1.), px(1.)), None, Modifiers::none());
+        assert_eq!(shown(cx), None);
+        panel(cx);
         cx.simulate_keystrokes("escape");
         assert_eq!(shown(cx), None);
     }
