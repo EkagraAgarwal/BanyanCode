@@ -63,12 +63,16 @@ const EXPECTED_TOOL_IDS = [
   "mesh_control",
   "mesh_status",
   "mesh_subscribe",
+  "plan_edit",
+  "plan_read",
+  "plan_write",
   "repo",
   "safe_rename",
   "shared_memory",
   "subagent_message",
   "system_status",
   "systeminfo",
+  "todowrite",
 ] as const
 
 /**

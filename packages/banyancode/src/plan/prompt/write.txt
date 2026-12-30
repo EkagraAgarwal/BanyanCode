@@ -1,11 +1,11 @@
-Write this session's plan, or replace it. The user reads it as a page beside the chat, so make it something to look at: show how parts connect, compare options side by side, and put facts in tables instead of paragraphs. To change part of a plan use plan_edit.
+Use to write this session's plan, or to replace it. The user reads it as a page beside the chat, so make it something to look at: show how parts connect, compare options side by side, and put facts in tables instead of paragraphs. To change part of one use plan_edit.
 
-Give each section a short stable `id`. Set `step: true` on sections that are work to do; they are numbered for you, and their progress comes from todowrite items with the same section id. Do not write step numbers, checkboxes or progress into the HTML.
+Give each section a short stable `id`. Set `step: true` on sections that are work to do; they are numbered for you and their progress comes from todowrite.
 
 Section HTML may use: p, h3, h4, ul, ol, table, pre, code, blockquote, details, a, strong, em, meter, and
 - `<div class="flow"><div>Browser<small>asks for a key</small></div><div>Server</div></div>` for steps or data joined by arrows
 - `<div class="cards"><div class="pick"><h4>Option</h4><p>Why</p></div><div>...</div></div>` for options or parts side by side; `pick` marks the one you chose
 - `<div class="note">`, `<div class="risk">` and `<div class="good">` for one thing the reader must not miss
 - `<table>` with `<td><meter value="3" max="10"></meter></td>` to compare amounts
-- `<svg viewBox="0 0 640 240">` for a diagram the others cannot show. Colour it with var(--text), var(--muted), var(--line), var(--fill), var(--accent), var(--good), var(--warn) or var(--bad), so it fits light and dark.
-There are no scripts, styles, images or section headings to add; `title` is the heading.
+- `<svg viewBox="0 0 640 240">` for a diagram the others cannot show
+Returns the plan's version and its section ids.

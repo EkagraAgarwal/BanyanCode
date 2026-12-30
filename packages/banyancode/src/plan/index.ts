@@ -27,33 +27,36 @@ const decode = Schema.decodeUnknownOption(State)
 const Section = Schema.Struct({
   id: Schema.String.annotate({ description: "Short stable id, such as server-routes" }),
   title: Schema.optional(Schema.String).annotate({ description: "Heading. Omit in plan_edit to keep the current one" }),
-  html: Schema.String.annotate({ description: "The section's body as HTML, without its heading" }),
+  html: Schema.String.annotate({
+    description:
+      "The section's body as HTML. Leave out headings, step numbers, checkboxes, progress, scripts, styles and images. Colour an svg with var(--text), var(--muted), var(--line), var(--fill), var(--accent), var(--good), var(--warn) or var(--bad), so it fits light and dark",
+  }),
   step: Schema.optional(Schema.Boolean).annotate({ description: "True when the section is work to do" }),
 })
 
 export const WriteInput = Schema.Struct({
   title: Schema.String.annotate({ description: "What the plan achieves, in a few words" }),
   summary: Schema.String.annotate({ description: "One or two sentences of HTML: what will be different and for whom" }),
-  sections: Schema.Array(Section),
+  sections: Schema.Array(Section).annotate({ description: "Every section of the plan, in reading order" }),
 })
 
 export const EditInput = Schema.Struct({
   note: Schema.String.annotate({ description: "What changed and why, in one sentence" }),
-  sections: Schema.optional(Schema.Array(Section)),
+  sections: Schema.optional(Schema.Array(Section)).annotate({ description: "New and changed sections only" }),
   after: Schema.optional(Schema.String).annotate({ description: "Section id that new sections follow" }),
   remove: Schema.optional(Schema.Array(Schema.String)).annotate({ description: "Section ids to remove" }),
-  title: Schema.optional(Schema.String),
-  summary: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String).annotate({ description: "New title, when it changes" }),
+  summary: Schema.optional(Schema.String).annotate({ description: "New summary, when it changes" }),
 })
 
 export const TodoInput = Schema.Struct({
   todos: Schema.Array(
     Schema.Struct({
       content: Schema.String.annotate({ description: "Brief description of the task" }),
-      status: Todo.fields.status,
+      status: Todo.fields.status.annotate({ description: "pending, in_progress, completed or cancelled" }),
       section: Schema.optional(Schema.String).annotate({ description: "Id of the plan step it carries out" }),
     }),
-  ),
+  ).annotate({ description: "The whole list, in order" }),
 })
 
 const Written = Schema.Struct({ version: Schema.Number, sections: Schema.Array(Schema.String) })
@@ -95,9 +98,8 @@ export const register = (ctx: Context, deps: PlanDeps): Effect.Effect<void, neve
       while (current !== undefined) {
         const state: State = yield* read(current)
         if (state.plan !== null) return state
-        const session: { readonly parentID?: Tool.Context["sessionID"] | undefined } | undefined = Option.getOrUndefined(
-          yield* ctx.session.get({ sessionID: current }).pipe(Effect.option),
-        )
+        const session: { readonly parentID?: Tool.Context["sessionID"] | undefined } | undefined =
+          Option.getOrUndefined(yield* ctx.session.get({ sessionID: current }).pipe(Effect.option))
         current = session?.parentID
       }
       return EMPTY
@@ -127,7 +129,9 @@ export const register = (ctx: Context, deps: PlanDeps): Effect.Effect<void, neve
           await writeFile(file, html)
         }).pipe(
           Effect.as(true),
-          Effect.catchCause((cause) => Effect.logWarning("banyancode: could not save the plan page", { cause }).pipe(Effect.as(false))),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("banyancode: could not save the plan page", { cause }).pipe(Effect.as(false)),
+          ),
         ))
       const state: State = { plan: next.plan, todos: next.todos, ...(written ? { page: file } : {}) }
       yield* ctx.storage.set(PREFIX + sessionID, state as unknown as Schema.Json)
@@ -186,7 +190,8 @@ export const register = (ctx: Context, deps: PlanDeps): Effect.Effect<void, neve
         })
         editor.add({
           name: PLAN_READ,
-          description: "Read the current plan with its section ids and progress. A subagent reads the plan of the session that started it.",
+          description:
+            "Use to read the current plan. Returns its sections with their ids, and its progress. A subagent gets the plan of the session that started it.",
           input: Schema.Struct({}),
           options: { codemode: false, permission: PLAN_READ },
           execute: (_, context) => readUp(context.sessionID).pipe(Effect.map((state) => ({ content: text(state) }))),

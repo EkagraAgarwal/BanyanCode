@@ -1,7 +1,9 @@
 Create and update the to-do list for this session. The user follows it live beside the chat.
 
-Use it when the work has 3 or more steps, or when the user gives several tasks. Skip it for one simple task or a conversation.
+Use when the work has 3 or more steps, or when the user gives several tasks. Skip it for one simple task or a conversation.
 
 - Send the full list on every call; it replaces the previous one.
 - Mark an item `in_progress` when you start it and `completed` as soon as it is done and checked, one at a time, not in a batch at the end.
 - When there is a plan, set `section` to the id of the step an item carries out. That is what shows the plan's progress.
+
+Returns the list as saved.
