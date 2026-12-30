@@ -1,7 +1,10 @@
+pub mod btw;
 pub mod chat;
 pub mod context_panel;
+pub mod debug_info;
 pub mod find;
 pub mod fleet;
+pub mod goal;
 pub mod grove;
 pub mod insight;
 pub mod map;
@@ -18,3 +21,4 @@ pub mod settings_engine;
 pub mod stats;
 pub mod terminal;
 pub mod timeline;
+pub mod worktrees;

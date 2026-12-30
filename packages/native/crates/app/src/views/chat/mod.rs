@@ -88,6 +88,7 @@ impl Chat {
                     | Signal::Connection
                     | Signal::Done(_)
                     | Signal::Notice(_)
+                    | Signal::Goal(_)
                     | Signal::Ask(_) => false,
                 };
                 if relevant {
