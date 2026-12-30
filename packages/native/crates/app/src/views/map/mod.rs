@@ -1015,6 +1015,11 @@ impl CodeMap {
         at.x >= 0.0 && at.y >= 0.0 && at.x <= f32::from(size.width) && at.y <= f32::from(size.height)
     }
 
+    /// So narrow that the file panel takes the whole view instead of leaving a sliver of map.
+    fn crowded(&self) -> bool {
+        f32::from(self.root_bounds.get().size.width) < 480.0
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.on_canvas(event.position) {
             return;
@@ -1148,7 +1153,7 @@ impl CodeMap {
             .collect()
     }
 
-    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn controls(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let effects = Settings::get(cx).effects;
         h_flex()
             .occlude()
@@ -1156,6 +1161,8 @@ impl CodeMap {
             .right_3()
             .bottom_3()
             .gap_1()
+            .rounded(p.corners.normal)
+            .bg(p.bg)
             .child(
                 Button::new("map-3d")
                     .ghost()
@@ -1333,7 +1340,8 @@ impl Render for CodeMap {
         // whole view's size; the canvas alone would shrink once docked.
         let narrow = f32::from(self.root_bounds.get().size.width) < 640.0;
         let docked = self.selected.is_some() && !narrow;
-        let over = self.selected.is_some() && narrow;
+        // While someone types, the field and its results stay in view.
+        let over = self.selected.is_some() && narrow && !self.search_live;
 
         let room = f32::from(self.bounds.get().size.width);
         let scene_area = div()
@@ -1361,7 +1369,7 @@ impl Render for CodeMap {
             .children(path_chip)
             .child(self.legend(p, room))
             .children(self.status_panel(p, cx))
-            .child(self.controls(cx));
+            .child(self.controls(p, cx));
 
         let root_known = self.root_bounds.clone();
         let root_this = cx.entity();
@@ -1416,7 +1424,10 @@ impl Render for CodeMap {
             }))
             .child(h_flex().size_full().child(scene_area).when(docked, |row| row.child(self.inspector(p, cx))))
             .when(over, |root| {
-                root.child(div().absolute().top_0().right_0().h_full().w(px(220.)).child(self.inspector(p, cx)))
+                // Occluded, or a click on the panel would also choose the block under it.
+                let panel = div().occlude().absolute().top_0().right_0().h_full();
+                let panel = if self.crowded() { panel.w_full() } else { panel.w(px(220.)) };
+                root.child(panel.child(self.inspector(p, cx)))
             })
     }
 }
@@ -1492,7 +1503,8 @@ fn inputs_from(directory: &str, files: Vec<GraphFile>, nodes: Vec<GraphNode>, ed
     }
     let mut merged: HashMap<(u32, u32), f32> = HashMap::new();
     for edge in &edges {
-        let (Some(from), Some(to)) = (node_file.get(edge.from.as_str()), node_file.get(edge.to.as_str())) else {
+        let (user, used) = edge.uses();
+        let (Some(from), Some(to)) = (node_file.get(user), node_file.get(used)) else {
             continue;
         };
         if from == to {

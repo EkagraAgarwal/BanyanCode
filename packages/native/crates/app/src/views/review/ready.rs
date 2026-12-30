@@ -219,8 +219,8 @@ pub(super) fn break_info(
     let mut used_by: Vec<HashSet<usize>> = vec![HashSet::new(); files.len()];
     let mut seen_edges: HashSet<(usize, usize)> = HashSet::new();
     for edge in edges {
-        let (Some(&from), Some(&to)) = (file_of_node.get(edge.from.as_str()), file_of_node.get(edge.to.as_str()))
-        else {
+        let (user, used) = edge.uses();
+        let (Some(&from), Some(&to)) = (file_of_node.get(user), file_of_node.get(used)) else {
             continue;
         };
         if from == to || !seen_edges.insert((from, to)) {
@@ -906,7 +906,7 @@ mod tests {
         let edges = [
             graph_edge("e1", "nb", "na"),
             graph_edge("e2", "nc", "nb"),
-            graph_edge("e3", "nt", "nc"),
+            GraphEdge { kind: "tested_by".to_owned(), ..graph_edge("e3", "nc", "nt") },
             graph_edge("e4", "nu", "na"),
             graph_edge("e5", "nb", "na"),
         ];

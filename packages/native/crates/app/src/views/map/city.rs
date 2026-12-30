@@ -588,9 +588,10 @@ impl CodeMap {
             kind: LabelKind,
         }
         let mut cands: Vec<Cand> = Vec::new();
+        // The top band belongs to the search field and its buttons.
         let inside = |at: V2, wide: f32| {
             let side = wide * 0.5 + 4.0;
-            at.x > side && at.x < size.x - side && at.y > 12.0 && at.y < size.y - 16.0
+            at.x > side && at.x < size.x - side && at.y > 54.0 && at.y < size.y - 32.0
         };
         let block_of: HashMap<u32, &Block> = blocks.iter().map(|block| (block.ix, block)).collect();
         let roof = |ix: u32| block_of.get(&ix).map(|block| block.roof - v2(0.0, block.half * 0.7 + 10.0));

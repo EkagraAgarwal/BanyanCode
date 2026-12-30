@@ -221,6 +221,7 @@ impl CodeMap {
 
         v_flex()
             .w(px(220.))
+            .when(self.crowded(), |panel| panel.w_full())
             .h_full()
             .flex_none()
             .bg(p.raised)

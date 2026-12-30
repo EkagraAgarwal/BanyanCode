@@ -748,6 +748,17 @@ pub struct GraphEdge {
     pub kind: String,
 }
 
+impl GraphEdge {
+    /// The symbol that uses, then the one it uses. The service writes most
+    /// edges this way round, but "tested_by" runs from the code to its test.
+    pub fn uses(&self) -> (&str, &str) {
+        if self.kind == "tested_by" {
+            return (&self.to, &self.from);
+        }
+        (&self.from, &self.to)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BlastRadius {
@@ -796,7 +807,14 @@ pub struct PairingCode {
 
 #[cfg(test)]
 mod tests {
-    use super::ToolKind;
+    use super::{GraphEdge, ToolKind};
+
+    #[test]
+    fn a_test_uses_the_code_it_tests() {
+        let edge = |kind: &str| GraphEdge { id: "e".into(), from: "a".into(), to: "b".into(), kind: kind.into() };
+        assert_eq!(edge("imports").uses(), ("a", "b"));
+        assert_eq!(edge("tested_by").uses(), ("b", "a"));
+    }
 
     #[test]
     fn the_check_tools_are_verify() {

@@ -6,7 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, SharedString, Window, div, px};
+use gpui_kit::{Context, SharedString, Window, deferred, div, px};
 
 use super::{CodeMap, MAX_HITS};
 use crate::theme::Palette;
@@ -86,43 +86,47 @@ impl CodeMap {
 
     /// The field, its results, and the break and imports toggles, in one row.
     pub(super) fn toolbar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // Solid behind both parts, so blocks never show through the words.
         let field = div()
             .relative()
             .w(px(240.))
+            .rounded(p.corners.normal)
+            .bg(p.bg)
             .child(
                 Input::new(&self.search_input)
                     .small()
                     .cleanable(false)
                     .prefix(Icon::new(IconName::Search).small().text_color(p.faint)),
             )
-            .when(self.search_live, |field| field.child(self.results(p, cx)));
-        h_flex()
-            .flex_wrap()
-            .items_start()
-            .gap_1()
-            .child(field)
-            .child(
-                Button::new("map-break")
-                    .ghost()
-                    .small()
-                    .label("What can break")
-                    .selected(self.break_on)
-                    .tooltip("Mark changed files and everything that depends on them")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_break(cx))),
-            )
-            .child(
-                Button::new("map-imports")
-                    .ghost()
-                    .small()
-                    .label("Imports")
-                    .selected(self.imports_on)
-                    .tooltip("Show import lines between files")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.imports_on = !this.imports_on;
-                        this.sel_gen += 1;
-                        cx.notify();
-                    })),
-            )
+            .when(self.search_live, |field| field.child(deferred(self.results(p, cx))));
+        h_flex().flex_wrap().items_start().gap_1().child(field).child(
+            h_flex()
+                .gap_1()
+                .rounded(p.corners.normal)
+                .bg(p.bg)
+                .child(
+                    Button::new("map-break")
+                        .ghost()
+                        .small()
+                        .label("What can break")
+                        .selected(self.break_on)
+                        .tooltip("Mark changed files and everything that depends on them")
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_break(cx))),
+                )
+                .child(
+                    Button::new("map-imports")
+                        .ghost()
+                        .small()
+                        .label("Imports")
+                        .selected(self.imports_on)
+                        .tooltip("Show import lines between files")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.imports_on = !this.imports_on;
+                            this.sel_gen += 1;
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     /// The matches under the field, the highlighted one lit.
@@ -165,12 +169,17 @@ impl CodeMap {
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_hit(at, cx))),
             );
         }
+        let room = f32::from(self.bounds.get().size.height);
         div()
+            .id("map-results")
+            .occlude()
             .absolute()
             .left_0()
             .right_0()
             .top_full()
             .mt_1()
+            .max_h(px((room - 56.0).max(120.0)))
+            .overflow_y_scroll()
             .rounded(p.corners.normal)
             .border_1()
             .border_color(p.line)

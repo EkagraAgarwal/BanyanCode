@@ -32,6 +32,9 @@ impl CodeMap {
         self.break_on = true;
         self.break_seeds = HashSet::from([ix]);
         self.recompute_blast();
+        if self.crowded() {
+            self.select(None, cx);
+        }
         cx.notify();
     }
 
