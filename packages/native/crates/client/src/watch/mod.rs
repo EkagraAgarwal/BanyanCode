@@ -2,3 +2,4 @@
 
 pub mod fuel;
 pub mod pulse;
+pub mod quiet;

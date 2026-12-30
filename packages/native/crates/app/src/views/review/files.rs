@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, SharedString, div, px, uniform_list};
@@ -197,6 +198,11 @@ impl Review {
             Status::Deleted => p.coral,
             Status::Modified => p.amber,
         };
+        let shared_tip = self
+            .shared
+            .iter()
+            .find(|shared| shared.path == file.path)
+            .map(|shared| (shared.editors.len(), format!("Changed by {}", self.editor_line(shared, cx))));
         h_flex()
             .id(SharedString::from(format!("file-{}", file.path)))
             .h(px(ROW))
@@ -221,6 +227,21 @@ impl Review {
                     .text_color(if seen { p.muted } else { p.text })
                     .child(SharedString::from(name)),
             )
+            .when_some(shared_tip, |row, (editors, tip)| {
+                row.child(
+                    div()
+                        .id(("shared", ix))
+                        .flex_none()
+                        .px_1()
+                        .rounded(p.corners.small)
+                        .border_1()
+                        .border_color(p.amber)
+                        .text_xs()
+                        .text_color(p.amber)
+                        .child(editors.to_string())
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                )
+            })
             .child(div().flex_none().text_xs().text_color(p.leaf).child(format!("+{}", file.additions)))
             .child(div().flex_none().text_xs().text_color(p.coral).child(format!("−{}", file.deletions)))
             .child(

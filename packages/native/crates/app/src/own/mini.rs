@@ -296,7 +296,11 @@ impl Render for Mini {
         let pointed = self.pointed.as_ref().and_then(|id| rows.iter().find(|row| row.card.id == *id));
         let about = pointed.or_else(|| speaker(&rows));
         let (name, words, tone) = about.map_or_else(Default::default, |row| {
-            (row.card.title.clone(), row.card.words.clone(), rows::tone(p, &row.card))
+            (
+                row.card.title.clone(),
+                row.card.quiet.clone().unwrap_or_else(|| row.card.words.clone()),
+                rows::tone(p, &row.card),
+            )
         });
         let shown = rows.iter().filter(|row| !row.card.is_lead).count().min(MOST);
         let more = rows.len().saturating_sub(shown + 1);

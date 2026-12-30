@@ -5,6 +5,7 @@
 
 use banyan_client::model::*;
 use banyan_client::store::{Session, Transcript};
+use banyan_client::watch::quiet::quiet_for;
 use banyan_client::{RunState, Store};
 
 /// Which group an agent is listed in.
@@ -26,6 +27,9 @@ pub struct CardData {
     pub agent: Option<String>,
     pub model_label: String,
     pub words: String,
+    /// Plain words shown instead of `words` when a running agent has gone
+    /// quiet. None while the user looks at the past.
+    pub quiet: Option<String>,
     pub bucket: Bucket,
     pub working: bool,
     pub elapsed_ms: Millis,
@@ -296,6 +300,9 @@ pub fn build(
     let info = &session.info;
     let working = working_at(session, transcript, moment, live);
     let (words, bucket) = last_action(session.run, info.outcome, transcript, moment, working, needs_you && live);
+    // Only the live moment can be quiet: at the playhead the user is looking
+    // at the past, where silence since then says nothing about being stuck.
+    let quiet = live.then(|| quiet_for(session, transcript, needs_you, moment)).flatten().map(|found| found.text);
     let task = at_or_before(transcript, moment)
         .into_iter()
         .rev()
@@ -370,6 +377,7 @@ pub fn build(
         agent: info.agent.clone(),
         model_label,
         words,
+        quiet,
         bucket,
         working,
         elapsed_ms: elapsed_ms(info, transcript, moment, working),
@@ -516,6 +524,20 @@ mod tests {
         known_info.time.busy = Some(2000.0);
         known_info.time.idle = Some(6500.0);
         assert_eq!(elapsed_ms(&known_info, None, 10_000.0, false), 4500.0);
+    }
+
+    #[test]
+    fn fleet_card_is_quiet_only_live_and_not_waiting() {
+        let mut known_session = session(RunState::Thinking);
+        known_session.last_activity = 2000.0;
+        let known = transcript(vec![message("m1", 2000.0, assistant(vec![]))]);
+        let card = build(&known_session, Some(&known), false, 2000.0 + 4.0 * 60_000.0, true, None);
+        assert_eq!(card.words, "Thinking");
+        assert_eq!(card.quiet.as_deref(), Some("Quiet for 4 min"));
+        let past = build(&known_session, Some(&known), false, 2000.0 + 4.0 * 60_000.0, false, None);
+        assert_eq!(past.quiet, None);
+        let waiting = build(&known_session, Some(&known), true, 2000.0 + 4.0 * 60_000.0, true, None);
+        assert_eq!(waiting.quiet, None);
     }
 
     #[test]

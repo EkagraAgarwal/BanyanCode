@@ -11,6 +11,7 @@
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`seen`]: what happened in a session while the user was away.
 //! * [`demo`]: a scripted session that needs no server and no model.
+//! * [`estimate`]: likely cost of a new run from finished sessions.
 //! * [`stress`]: made-up sessions of any size, for timings and tests.
 //! * [`update`]: updates of an app the Windows setup program installed.
 //! * [`watch`]: pulse (stuck agents) and fuel (usage forecast), pure readings over the store.
@@ -20,6 +21,7 @@ pub mod connections;
 pub mod demo;
 pub mod discovery;
 pub mod engine;
+pub mod estimate;
 pub mod events;
 #[cfg(test)]
 mod fake_server;

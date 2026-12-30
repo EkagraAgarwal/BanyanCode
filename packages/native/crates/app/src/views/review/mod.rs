@@ -148,6 +148,8 @@ pub struct Review {
     break_gen: u64,
     /// Changed path to the session that last edited it.
     authors: HashMap<String, Id>,
+    /// Changed files more than one agent edited, with every editor.
+    shared: Vec<ready::SharedFile>,
     /// Changed paths a running agent is editing now.
     running_edits: HashSet<String>,
     authors_key: Option<ready::AuthorsKey>,
@@ -217,6 +219,7 @@ impl Review {
             break_key: Vec::new(),
             break_gen: 0,
             authors: HashMap::new(),
+            shared: Vec::new(),
             running_edits: HashSet::new(),
             authors_key: None,
             filter,

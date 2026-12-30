@@ -101,16 +101,78 @@ impl AgentKind {
 
 /// The agents cell line, and whether it is settled. Working beats waiting
 /// beats failed: the first thing a person would act on is listed first.
-fn agents_line(working: usize, waiting: usize, failed: usize) -> (String, bool) {
+/// Shared files are named only once every agent has finished, and they stay
+/// settled: worth knowing, never a thing to settle.
+fn agents_line(working: usize, waiting: usize, failed: usize, shared: usize) -> (String, bool) {
     if working > 0 {
         (format!("{} still working", counted(working, "agent")), false)
     } else if waiting > 0 {
         (format!("{} {} you", counted(waiting, "agent"), if waiting == 1 { "needs" } else { "need" }), false)
     } else if failed > 0 {
         (format!("{} failed", counted(failed, "agent")), false)
+    } else if shared > 0 {
+        (format!("{} changed by several", counted(shared, "file")), true)
     } else {
         ("All finished".to_owned(), true)
     }
+}
+
+/// One agent that edited a file, with when it first and last did.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Editor {
+    pub(super) agent: Id,
+    pub(super) first: f64,
+    pub(super) last: f64,
+}
+
+/// A changed file that more than one agent edited, editors in first-edit order.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SharedFile {
+    pub(super) path: String,
+    pub(super) editors: Vec<Editor>,
+}
+
+/// One edit of a changed file, as plain values for `shared_files`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct EditRecord {
+    pub(super) path: String,
+    pub(super) agent: Id,
+    pub(super) time: f64,
+    pub(super) failed: bool,
+}
+
+/// The files with more than one editor. Failed edits and edits after the
+/// moment the person is looking at do not count. Editors are ordered by
+/// their first edit of the file, and files by their earliest editor.
+pub(super) fn shared_files(edits: &[EditRecord], moment: f64) -> Vec<SharedFile> {
+    let mut files: Vec<SharedFile> = Vec::new();
+    for edit in edits.iter().filter(|edit| !edit.failed && edit.time <= moment) {
+        let ix = match files.iter().position(|file| file.path == edit.path) {
+            Some(ix) => ix,
+            None => {
+                files.push(SharedFile { path: edit.path.clone(), editors: Vec::new() });
+                files.len() - 1
+            }
+        };
+        let file = &mut files[ix];
+        match file.editors.iter_mut().find(|editor| editor.agent == edit.agent) {
+            Some(editor) => {
+                editor.first = editor.first.min(edit.time);
+                editor.last = editor.last.max(edit.time);
+            }
+            None => file.editors.push(Editor { agent: edit.agent.clone(), first: edit.time, last: edit.time }),
+        }
+    }
+    for file in &mut files {
+        file.editors.sort_by(|a, b| a.first.total_cmp(&b.first));
+    }
+    files.retain(|file| file.editors.len() > 1);
+    files.sort_by(|a, b| {
+        let a_first = a.editors.first().map_or(0.0, |editor| editor.first);
+        let b_first = b.editors.first().map_or(0.0, |editor| editor.first);
+        a_first.total_cmp(&b_first)
+    });
+    files
 }
 
 fn seen_line(seen: usize, total: usize) -> (String, bool) {
@@ -370,8 +432,10 @@ impl Review {
                 kind,
             });
         }
-        let (agents_text, agents_ok) = agents_line(working, waiting, failed);
-        let agents_tone = if agents_ok {
+        let (agents_text, agents_ok) = agents_line(working, waiting, failed, self.shared.len());
+        let agents_tone = if agents_ok && !self.shared.is_empty() {
+            Tone::Fact
+        } else if agents_ok {
             Tone::Ok
         } else if failed > 0 && working == 0 && waiting == 0 {
             Tone::Bad
@@ -477,6 +541,7 @@ impl Review {
         let state = self.state.read(cx);
         let Some(active) = &state.active else {
             self.authors.clear();
+            self.shared.clear();
             self.running_edits.clear();
             self.authors_key = None;
             return;
@@ -508,6 +573,7 @@ impl Review {
         let live = state.is_live();
         let mut by_path: HashMap<String, Id> = HashMap::new();
         let mut running: HashSet<String> = HashSet::new();
+        let mut edits: Vec<EditRecord> = Vec::new();
         for id in &family {
             let Some(session) = state.store.session(id) else { continue };
             let folder = session.info.location.directory.clone();
@@ -519,14 +585,22 @@ impl Review {
                     if ToolKind::of(&tool.name) != ToolKind::Edit {
                         continue;
                     }
-                    if matches!(tool.state, ToolState::Error { .. }) || tool.time.created > moment {
-                        continue;
-                    }
+                    let failed = matches!(tool.state, ToolState::Error { .. });
+                    let after = tool.time.created > moment;
                     let is_running =
                         live && matches!(tool.state, ToolState::Running { .. } | ToolState::Streaming { .. });
                     for raw in tool_paths(tool) {
                         for changed in &key.paths {
                             if path_matches(&raw, &folder, &root, changed) {
+                                edits.push(EditRecord {
+                                    path: changed.clone(),
+                                    agent: id.clone(),
+                                    time: tool.time.created,
+                                    failed,
+                                });
+                                if failed || after {
+                                    continue;
+                                }
                                 by_path.insert(changed.clone(), id.clone());
                                 if is_running {
                                     running.insert(changed.clone());
@@ -538,6 +612,7 @@ impl Review {
             }
         }
         self.authors = by_path;
+        self.shared = shared_files(&edits, moment);
         self.running_edits = running;
         self.authors_key = Some(key);
     }
@@ -556,6 +631,11 @@ impl Review {
             .or_else(|| session.info.agent.clone())
             .unwrap_or_else(|| "Agent".to_owned());
         card::one_line(&title, 34)
+    }
+
+    /// Every editor of a shared file, short names joined in first-edit order.
+    pub(super) fn editor_line(&self, file: &SharedFile, cx: &gpui_kit::App) -> String {
+        file.editors.iter().map(|editor| self.author_label(&editor.agent, cx)).collect::<Vec<_>>().join(", then ")
     }
 
     fn focus_agent(&self, id: Id, cx: &mut Context<Self>) {
@@ -594,6 +674,7 @@ impl Review {
         if self.load != Load::Ready {
             return div().into_any_element();
         }
+        self.refresh_authors(cx);
         self.ensure_break(cx);
         let snap = self.snapshot(cx);
         let file_count = self.files.len();
@@ -694,13 +775,14 @@ impl Review {
         let inner: AnyElement = match gate {
             Gate::Agents => {
                 let rows: Vec<&AgentRow> = snap.agents.iter().filter(|row| row.kind != AgentKind::Done).collect();
+                let mut list = v_flex().gap_2();
                 if rows.is_empty() {
-                    div().text_sm().text_color(p.muted).child("Every agent has finished.").into_any_element()
+                    list = list.child(div().text_sm().text_color(p.muted).child("Every agent has finished."));
                 } else {
-                    let mut list = v_flex().gap_0();
+                    let mut agents = v_flex().gap_0();
                     for (ix, row) in rows.iter().enumerate() {
                         let id = row.id.clone();
-                        list = list.child(
+                        agents = agents.child(
                             div()
                                 .id(("gate-agent", ix))
                                 .role(Role::Button)
@@ -729,8 +811,59 @@ impl Review {
                                 ),
                         );
                     }
-                    list.into_any_element()
+                    list = list.child(agents);
                 }
+                if !self.shared.is_empty() {
+                    let entries: Vec<(usize, SharedFile)> = self
+                        .shared
+                        .iter()
+                        .filter_map(|file| {
+                            self.files.iter().position(|known| known.path == file.path).map(|ix| (ix, file.clone()))
+                        })
+                        .collect();
+                    let mut shared = v_flex().gap_0().child(
+                        div().text_xs().font_semibold().text_color(p.muted).pb_1().child("Changed by several agents"),
+                    );
+                    for (ix, file) in entries.iter().take(8) {
+                        let ix = *ix;
+                        let names = self.editor_line(file, cx);
+                        shared = shared.child(
+                            div()
+                                .id(("gate-shared", ix))
+                                .role(Role::Button)
+                                .aria_label(format!("Open {}", file.path))
+                                .tab_index(0)
+                                .h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded(p.corners.small)
+                                .cursor_pointer()
+                                .hover(|row| row.bg(p.lifted))
+                                .on_click(cx.listener(move |this, _, _, cx| this.open_file(ix, cx)))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .min_w_0()
+                                        .max_w(px(240.))
+                                        .truncate()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(SharedString::from(file.path.clone())),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(names)),
+                        );
+                    }
+                    let more = entries.len().saturating_sub(8);
+                    if more > 0 {
+                        shared = shared
+                            .child(div().px_2().py_1().text_xs().text_color(p.muted).child(format!("and {more} more")));
+                    }
+                    list = list.child(shared);
+                }
+                list.into_any_element()
             }
             Gate::Seen => {
                 if snap.unseen.is_empty() {
@@ -869,12 +1002,61 @@ mod tests {
 
     #[test]
     fn agent_lines_pick_the_first_open_thing() {
-        assert_eq!(agents_line(3, 1, 1), ("3 agents still working".to_owned(), false));
-        assert_eq!(agents_line(1, 0, 0), ("1 agent still working".to_owned(), false));
-        assert_eq!(agents_line(0, 1, 2), ("1 agent needs you".to_owned(), false));
-        assert_eq!(agents_line(0, 2, 0), ("2 agents need you".to_owned(), false));
-        assert_eq!(agents_line(0, 0, 1), ("1 agent failed".to_owned(), false));
-        assert_eq!(agents_line(0, 0, 0), ("All finished".to_owned(), true));
+        assert_eq!(agents_line(3, 1, 1, 0), ("3 agents still working".to_owned(), false));
+        assert_eq!(agents_line(1, 0, 0, 0), ("1 agent still working".to_owned(), false));
+        assert_eq!(agents_line(0, 1, 2, 0), ("1 agent needs you".to_owned(), false));
+        assert_eq!(agents_line(0, 2, 0, 0), ("2 agents need you".to_owned(), false));
+        assert_eq!(agents_line(0, 0, 1, 0), ("1 agent failed".to_owned(), false));
+        assert_eq!(agents_line(0, 0, 0, 0), ("All finished".to_owned(), true));
+        assert_eq!(agents_line(0, 0, 0, 1), ("1 file changed by several".to_owned(), true));
+        assert_eq!(agents_line(0, 0, 0, 3), ("3 files changed by several".to_owned(), true));
+        assert_eq!(agents_line(2, 0, 0, 3), ("2 agents still working".to_owned(), false));
+        assert_eq!(agents_line(0, 1, 0, 1), ("1 agent needs you".to_owned(), false));
+        assert_eq!(agents_line(0, 0, 1, 2), ("1 agent failed".to_owned(), false));
+    }
+
+    fn edit_record(path: &str, agent: &str, time: f64, failed: bool) -> EditRecord {
+        EditRecord { path: path.to_owned(), agent: Id::from(agent), time, failed }
+    }
+
+    #[test]
+    fn shared_files_need_two_different_editors() {
+        let one = edit_record("src/a.ts", "ses_a", 10.0, false);
+        assert!(shared_files(std::slice::from_ref(&one), 20.0).is_empty());
+        let twice = [one, edit_record("src/a.ts", "ses_a", 15.0, false)];
+        assert!(shared_files(&twice, 20.0).is_empty());
+        let apart = [edit_record("src/a.ts", "ses_a", 10.0, false), edit_record("src/b.ts", "ses_b", 12.0, false)];
+        assert!(shared_files(&apart, 20.0).is_empty());
+    }
+
+    #[test]
+    fn shared_files_order_editors_by_first_edit() {
+        let edits = [
+            edit_record("src/a.ts", "ses_server", 20.0, false),
+            edit_record("src/a.ts", "ses_client", 10.0, false),
+            edit_record("src/a.ts", "ses_server", 30.0, false),
+        ];
+        assert_eq!(
+            shared_files(&edits, 40.0),
+            vec![SharedFile {
+                path: "src/a.ts".to_owned(),
+                editors: vec![
+                    Editor { agent: Id::from("ses_client"), first: 10.0, last: 10.0 },
+                    Editor { agent: Id::from("ses_server"), first: 20.0, last: 30.0 },
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn shared_files_ignore_failed_and_future_edits() {
+        let failed = [edit_record("src/a.ts", "ses_a", 10.0, false), edit_record("src/a.ts", "ses_b", 15.0, true)];
+        assert!(shared_files(&failed, 20.0).is_empty());
+        let future = [edit_record("src/a.ts", "ses_a", 10.0, false), edit_record("src/a.ts", "ses_b", 25.0, false)];
+        assert!(shared_files(&future, 20.0).is_empty());
+        let at_the_moment =
+            [edit_record("src/a.ts", "ses_a", 10.0, false), edit_record("src/a.ts", "ses_b", 20.0, false)];
+        assert_eq!(shared_files(&at_the_moment, 20.0).len(), 1);
     }
 
     #[test]
