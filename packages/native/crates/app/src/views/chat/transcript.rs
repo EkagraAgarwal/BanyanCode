@@ -385,6 +385,10 @@ fn build(message: &Message, until: Option<Millis>) -> Vec<(SharedString, Rc<Item
         }
         MessageBody::Synthetic { text, description } => match description {
             Some(title) => one(Item::Brief { title: title.clone().into(), text: text.clone().into() }),
+            // Written for the model. Its first line is a bare tag.
+            None if text.trim_start().starts_with("<system-reminder>") => {
+                note("Instructions updated".to_owned(), Some(text), Tone::Quiet)
+            }
             None => note(first_line(text), Some(text), Tone::Quiet),
         },
         MessageBody::System { text, description } => {
