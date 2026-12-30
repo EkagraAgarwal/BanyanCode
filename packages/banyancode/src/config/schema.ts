@@ -240,6 +240,10 @@ const infoFields = {
       "Models, as provider/model, a session moves to when its own model reaches a usage limit, runs out of balance or keeps failing. The first available one that has not failed recently is used, and the step continues there. Also applies to subagents and delegated tasks. Off by default, because another model changes cost and where your code is sent.",
   }),
   banyancode_max_subagents: Schema.optional(Schema.Number),
+  banyancode_spending_limit: Schema.optional(Schema.Number).annotate({
+    description:
+      "Spending limit in US dollars for a whole session tree (a lead session and all its subagents). When spending reaches the limit, each agent finishes the step it is on and then waits before its next model call until the user raises the limit, removes it for the session, or stops the agents. The total can end a little above the limit, because agents finish the step they are on. Off by default, and 0 or negative also means no limit. A limit set for one session with /spending-limit wins over this value.",
+  }),
   banyancode_local_providers: Schema.optional(Schema.Record(Schema.String, LocalProvider)).annotate({
     description:
       "Providers that run a limited number of requests at once, such as a local llama.cpp server. A subagent whose resolved model targets one of these providers waits for a slot instead of being denied, and the spawn is denied only if queue_timeout_s passes first. Other providers are unaffected.",

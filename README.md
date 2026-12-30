@@ -277,6 +277,7 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 |---|---:|---|
 | `banyancode_lsp` | on, no downloads | Report errors after each edit from language servers already installed (on PATH or in the project). `true` also lets built-ins download missing servers; `false` turns it off. |
 | `banyancode_max_subagents` | `5` | Cap concurrent subagents (1–20). |
+| `banyancode_spending_limit` | (none) | Spending limit in US dollars for a whole session tree. Agents finish their current step, then wait until the limit is raised, removed for the session, or the agents are stopped. The total can end a little above the limit. |
 | `banyancode_yolo_mode` | `false` | Auto-approve all permissions (including dangerous). |
 | `banyancode_disable_websearch` | `false` | Turn off the free DuckDuckGo web search. |
 | `banyancode_plans` | `true` | Let agents write an HTML plan with a linked to-do list, shown on the desktop app's Plan tab and saved as a page for the browser. |

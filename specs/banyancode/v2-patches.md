@@ -240,6 +240,10 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/plugin/src/promise/session.ts` | hook | mirror the `retry` hook's `kind` for promise plugins | — |
 | `packages/plugin/src/promise/adapter.ts` | hook | wire `background` from the promise host into the SessionDomain | — |
 | `packages/core/test/plugin/host.ts` | fix | test host session mock follows the `background` SessionDomain addition | — |
+| `packages/plugin/src/effect/session.ts` | hook | expose `ask` on the plugin SessionDomain so plugins can ask the user a form | — |
+| `packages/core/src/plugin/host.ts` | hook | wire `session.ask` into the plugin Context through the form service | — |
+| `packages/core/test/plugin/host.ts` | hook | test host session mock follows the `ask` SessionDomain addition | — |
+| `packages/core/test/plugin/host-ask.test.ts` | hook | cover `session.ask` reaching the user and an interrupted caller cancelling the form | — |
 | `packages/core/test/config/policy.test.ts` | fix | prove an organization deny still wins after an earlier allow hook | — |
 | `packages/core/test/permission.test.ts` | fix | cover hook override of a configured deny and a later policy deny winning | — |
 | `packages/core/test/plugin/tool-input-repair-integration.test.ts` | fix | cover Code Mode resolving a hook-rewritten tool, every path resolving a rewritten Code Mode tool, and fail-closed fallback to the original call | — |

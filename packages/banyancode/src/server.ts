@@ -31,6 +31,7 @@ import { register as registerLsp } from "./lsp/index.js"
 import { register as registerMesh } from "./mesh/index.js"
 import { register as registerNotify } from "./notify/index.js"
 import { register as registerPlan } from "./plan/index.js"
+import { register as registerSpend } from "./spend/index.js"
 import { makeLocalSlotScheduler } from "./mesh/local-slots.js"
 import { Definition, Status } from "./rpc.js"
 import { Storage } from "./storage/index.js"
@@ -283,6 +284,7 @@ export default Plugin.define({
     // After yolo: guard's protected-path deny must win over yolo's allow.
     yield* isolated("guard", registerGuard(ctx, deps))
     yield* isolated("cache", registerCache(ctx, deps))
+    yield* isolated("spend", registerSpend(ctx, { config }))
     yield* isolated("mesh", registerMesh(ctx, { ...deps, localSlots }))
     // After mesh: the persisted /max-subagents command replaces the in-memory one.
     yield* isolated("system", registerSystem(ctx, deps))

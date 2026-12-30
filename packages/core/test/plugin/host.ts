@@ -193,6 +193,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       update: overrides.session?.update ?? (() => Effect.die("unused session.update")),
       move: overrides.session?.move ?? (() => Effect.die("unused session.move")),
       synthetic: overrides.session?.synthetic ?? (() => Effect.die("unused session.synthetic")),
+      ask: overrides.session?.ask ?? (() => Effect.die("unused session.ask")),
       interrupt: overrides.session?.interrupt ?? (() => Effect.die("unused session.interrupt")),
       background: overrides.session?.background ?? (() => Effect.die("unused session.background")),
       wait: overrides.session?.wait ?? (() => Effect.die("unused session.wait")),
