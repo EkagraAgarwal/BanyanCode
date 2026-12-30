@@ -1,7 +1,14 @@
 import { Cause, Effect, Ref } from "effect"
 import type { Interface as ConfigService } from "../config/service.js"
 import type { Interface as Storage, StorageError } from "../storage/service.js"
-import type { CheckinPeer, MeshSessionSnapshot, MeshStatus, PlanDefinition, SubagentMessage, SubagentReviewRequest } from "./types.js"
+import type {
+  CheckinPeer,
+  MeshSessionSnapshot,
+  MeshStatus,
+  PlanDefinition,
+  SubagentMessage,
+  SubagentReviewRequest,
+} from "./types.js"
 import { makeMessagesRepo } from "./messages-repo.js"
 import { makePlansRepo } from "./plans-repo.js"
 import { makeReviewsRepo } from "./review-repo.js"
@@ -32,6 +39,8 @@ export interface MeshDeps {
   /** Agent model lookup (v2 `ctx.agent`); used as the first reviewer/swarm model choice. */
   readonly modelForAgent?: (agentID: string) => Effect.Effect<AgentModelRef | undefined>
   readonly now?: () => number
+  /** Called after the in-memory limit changes, so queued spawns can recheck at once. */
+  readonly onMaxSubagentsChange?: () => Effect.Effect<void>
 }
 
 export interface ReviewSpec {
@@ -70,13 +79,19 @@ export interface MeshService {
   readonly resolveRoot: (sessionID: string) => Effect.Effect<string>
   readonly modelForAgent: (agentID: string) => Effect.Effect<AgentModelRef | undefined>
   readonly snapshotMap: () => Effect.Effect<MeshSnapshotMap>
-  readonly status: (input?: { readonly sessionID?: string; readonly scope?: "root" | "session" }) => Effect.Effect<MeshStatus>
+  readonly status: (input?: {
+    readonly sessionID?: string
+    readonly scope?: "root" | "session"
+  }) => Effect.Effect<MeshStatus>
   readonly checkin: (sessionID: string) => Effect.Effect<readonly CheckinPeer[], StorageError>
-  readonly publish: (input: PublishInput) => Effect.Effect<{
-    readonly id: string
-    readonly createdAt: number
-    readonly created: boolean
-  }, StorageError>
+  readonly publish: (input: PublishInput) => Effect.Effect<
+    {
+      readonly id: string
+      readonly createdAt: number
+      readonly created: boolean
+    },
+    StorageError
+  >
   readonly planFor: (input: {
     readonly parentSessionID: string
     readonly childSessionID?: string
@@ -260,7 +275,9 @@ export const makeMesh = (deps: MeshDeps): Effect.Effect<MeshService> =>
           descendantsOf(map, root).filter(
             (session) =>
               session.sessionID !== parentSessionID &&
-              (target.sessionID === undefined ? session.agent === target.agent : session.sessionID === target.sessionID),
+              (target.sessionID === undefined
+                ? session.agent === target.agent
+                : session.sessionID === target.sessionID),
           ),
         ),
       )
@@ -272,12 +289,10 @@ export const makeMesh = (deps: MeshDeps): Effect.Effect<MeshService> =>
         // Killed sessions are finished for good (durable kill row, hidden from
         // status), so a steer must not revive one.
         const gone = yield* Ref.get(killed)
-        const targets = (
-          yield* targetSessions(root, input.parentSessionID, {
-            ...(input.targetAgent === undefined ? {} : { agent: input.targetAgent }),
-            ...(input.targetSessionID === undefined ? {} : { sessionID: input.targetSessionID }),
-          })
-        ).filter((target) => !gone.has(target.sessionID))
+        const targets = (yield* targetSessions(root, input.parentSessionID, {
+          ...(input.targetAgent === undefined ? {} : { agent: input.targetAgent }),
+          ...(input.targetSessionID === undefined ? {} : { sessionID: input.targetSessionID }),
+        })).filter((target) => !gone.has(target.sessionID))
         // Address each row with `toSession` (like kill) so a session-ID steer
         // lands in exactly one mailbox; the agent-name path keeps a single
         // unaddressed note when no descendant matched.
@@ -444,6 +459,7 @@ export const makeMesh = (deps: MeshDeps): Effect.Effect<MeshService> =>
         const validation = validateMaxSubagents(value)
         if (!validation.ok) return validation
         yield* Ref.update(limitsState, (state) => ({ ...state, maxSubagents: validation.value }))
+        if (deps.onMaxSubagentsChange !== undefined) yield* deps.onMaxSubagentsChange()
         return { ...validation, limits: yield* limits() }
       })
 

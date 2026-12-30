@@ -60,7 +60,7 @@ BanyanCode's rule is simple: **structural questions get structural tools, not ey
 
 ### 1. Parallel Subagent Mesh
 
-The orchestrator decomposes your task and dispatches specialist agents — `scout`, `coder`, `explore`, `researcher`, `reviewer` — **concurrently**. They share state over a typed message bus, request help from each other, report progress, and surface results in a unified agent tree. A user-configurable cap with **oldest-ended eviction** keeps concurrency bounded so nothing runs away with your resources.
+The orchestrator decomposes your task and dispatches specialist agents — `scout`, `coder`, `explore`, `researcher`, `reviewer` — **concurrently**. They share state over a typed message bus, request help from each other, report progress, and surface results in a unified agent tree. A user-configurable cap keeps concurrency bounded so nothing runs away with your resources. A spawn from the root session that arrives at the cap waits for a slot to free instead of failing, for up to 10 minutes. Spawns from a subagent are still refused at once.
 
 <p align="center">
   <img src="./assets/subagent.png" alt="BanyanCode AGENTS tab in the Trace view: each subagent on a shared timeline with token activity and tool calls, beside a panel of tokens by branch and returned summaries" width="100%" />

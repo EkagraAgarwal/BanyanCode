@@ -19,7 +19,7 @@ export function orchestrationText(maxSubagents: number): string {
     "A subagent works in its own context and only its final message comes back to you. Delegate a piece of work when it stands on its own and would otherwise fill your context: wide exploration, web research, or an implementation slice with its own files and a check that proves it. Do small or tightly coupled work yourself; a handoff has a cost too.",
     "",
     "- A subagent does not see this conversation. Give it the goal, the files and lines to start from, decisions already made, what is out of scope, the command that proves the work, and what to report.",
-    `- Up to ${maxSubagents} can run at once with \`background: true\`. Agents that edit in parallel must own different files.`,
+    `- Up to ${maxSubagents} can run at once with \`background: true\`. At the limit your call waits for a free slot instead of failing. Agents that edit in parallel must own different files.`,
     "- You own the result. Read the diff and run the check before you report success; a subagent saying it is done is not evidence.",
     "- Type checks and full test suites use a lot of memory. Let parallel agents run targeted tests, and run the heavy checks once after their work is in.",
     "- `shared_memory` holds notes that every agent in this session can read. Use it for long findings that several agents need.",

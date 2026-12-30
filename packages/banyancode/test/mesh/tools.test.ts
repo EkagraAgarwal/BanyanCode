@@ -179,6 +179,7 @@ describe("mesh RPC surface", () => {
       "kill",
       "limits.get",
       "limits.set",
+      "queue",
       "sessionStatus",
       "status",
       "steer",
