@@ -92,6 +92,8 @@ pub enum Signal {
     Focus,
     /// The pointer rests on one agent somewhere, or left it.
     Pointed,
+    /// The pointer rests on one file somewhere, or left it.
+    PointedFile,
     Stage,
     Connection,
     /// The time machine moved, or went back to live.
@@ -112,6 +114,15 @@ pub enum Signal {
     ClaudeSignIn,
 }
 
+/// A file as a view shows it. `folder` is where the agent that named it works.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointedFile {
+    pub folder: String,
+    pub path: String,
+    /// The first and last line it is about, counted from 1.
+    pub lines: Option<(u32, u32)>,
+}
+
 pub struct AppState {
     pub store: Store,
     pub api: Option<Api>,
@@ -122,6 +133,8 @@ pub struct AppState {
     pub focus: Option<Id>,
     /// The agent under the pointer, in whichever view that is. Every view that shows it lights it up.
     pub pointed: Option<Id>,
+    /// The file under the pointer, in whichever view that is.
+    pub pointed_file: Option<PointedFile>,
     pub stage: Stage,
     /// The moment being looked at, or None while following live.
     pub playhead: Option<Millis>,
@@ -189,6 +202,7 @@ impl AppState {
             active: None,
             focus: None,
             pointed: None,
+            pointed_file: None,
             stage: Stage::Grove,
             playhead: None,
             directory: String::new(),
@@ -556,7 +570,7 @@ impl AppState {
     }
 
     /// The folder a session works in, which is where the service runs its plugins.
-    fn directory_of(&self, id: &Id) -> Option<String> {
+    pub fn directory_of(&self, id: &Id) -> Option<String> {
         self.store
             .session(id)
             .map(|session| session.info.location.directory.clone())
@@ -652,6 +666,13 @@ impl AppState {
     pub fn point_away(&mut self, id: &Id, cx: &mut Context<Self>) {
         if self.pointed.as_ref() == Some(id) {
             self.point_at(None, cx);
+        }
+    }
+
+    pub fn point_at_file(&mut self, file: Option<PointedFile>, cx: &mut Context<Self>) {
+        if self.pointed_file != file {
+            self.pointed_file = file;
+            cx.emit(Signal::PointedFile);
         }
     }
 

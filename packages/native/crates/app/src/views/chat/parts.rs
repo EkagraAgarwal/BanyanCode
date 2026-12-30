@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use banyan_client::{Id, Millis, RunState, ToolKind, ToolState};
+use banyan_client::{Id, MessageBody, Millis, Part, RunState, ToolKind, ToolState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -17,8 +17,9 @@ use super::picture::Preview;
 use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_lines, diff_text, group_label, ran_later};
 use super::{Chat, MEASURE};
 use crate::settings::Settings;
-use crate::state::Stage;
+use crate::state::{AppState, PointedFile, Stage};
 use crate::theme::Palette;
+use crate::views::look;
 use crate::words;
 
 /// Output shown before "Show all".
@@ -309,8 +310,13 @@ impl Chat {
         let open = self.open(&key, false);
         let toggle = key.clone();
         let color = if call.failed.is_some() { p.coral } else { p.tool(call.kind) };
+        let looks = matches!(call.kind, ToolKind::Read | ToolKind::Edit) && !call.target.is_empty();
         let line = fold(key.clone(), p)
             .text_sm()
+            .when(looks, |line| {
+                let (message, id, path) = (call.message.clone(), call.id.clone(), call.target.clone());
+                line.on_hover(look::pointing(&self.state, move |state| pointed_file(state, &message, &id, &path)))
+            })
             .child(marker(call.live, color, cx))
             .child(
                 div()
@@ -613,6 +619,35 @@ fn fold(key: SharedString, p: Palette) -> Stateful<gpui_kit::Div> {
         .focus_visible(|row| row.bg(p.lifted))
 }
 
+/// The file a call read or changed, and which lines of it.
+fn pointed_file(state: &AppState, message: &Id, call: &str, path: &str) -> Option<PointedFile> {
+    let session = state.shown()?;
+    let part = state.store.transcript(session)?.get(message).and_then(|message| match &message.body {
+        MessageBody::Assistant(assistant) => assistant.content.iter().find_map(|part| match part {
+            Part::Tool(tool) if tool.id == call => Some(tool),
+            _ => None,
+        }),
+        _ => None,
+    });
+    let input = part.and_then(|tool| tool.state.input());
+    let number = |key: &str| Some(input?.get(key)?.as_u64()? as u32);
+    let lines = match number("offset") {
+        Some(from) => Some((from, from + number("limit").unwrap_or(1).max(1) - 1)),
+        None => part.and_then(|tool| changed_lines(&diff_text(input, tool.state.metadata())?)),
+    };
+    Some(PointedFile { folder: state.directory_of(session)?, path: path.to_owned(), lines })
+}
+
+/// The first lines a diff added, as the file has them after it.
+fn changed_lines(diff: &str) -> Option<(u32, u32)> {
+    let mut lines = diff.lines().skip_while(|line| !line.starts_with("@@"));
+    let start = lines.next()?.split('+').nth(1)?.split([',', ' ']).next()?.parse::<u32>().ok()?;
+    let before = lines.clone().take_while(|line| line.starts_with(' ')).count() as u32;
+    let added = lines.skip(before as usize).skip_while(|line| line.starts_with('-'));
+    let added = added.take_while(|line| line.starts_with('+')).count() as u32;
+    Some((start + before, start + before + added.max(1) - 1))
+}
+
 pub(super) fn mono<E: Styled>(element: E, cx: &App) -> E {
     element.font_family(cx.theme().mono_font_family.clone()).text_size(px(12.5))
 }
@@ -669,12 +704,20 @@ pub(super) fn clock(at: Millis) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::capped;
+    use super::{capped, changed_lines};
 
     #[test]
     fn long_output_is_cut_by_lines_and_length() {
         assert_eq!(capped("a\nb\nc", 2), ("a\nb".to_owned(), true));
         assert_eq!(capped("a\nb\n", 5), ("a\nb\n".to_owned(), false));
         assert!(capped(&"é".repeat(4_000), 5).1);
+    }
+
+    #[test]
+    fn an_edit_points_at_the_lines_it_added() {
+        let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -10,4 +12,5 @@ fn x()\n one\n two\n-old\n+new\n+newer\n three\n@@ -40 +44 @@\n+z";
+        assert_eq!(changed_lines(diff), Some((14, 15)));
+        assert_eq!(changed_lines("@@ -3,3 +3,2 @@\n a\n-b\n c"), Some((4, 4)), "only removed");
+        assert_eq!(changed_lines("@@\n-a\n+b"), None);
     }
 }

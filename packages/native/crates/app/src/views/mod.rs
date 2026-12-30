@@ -15,6 +15,7 @@ pub mod forest;
 pub mod goal;
 pub mod grove;
 pub mod insight;
+pub mod look;
 pub mod map;
 pub mod model_list;
 pub mod palette;

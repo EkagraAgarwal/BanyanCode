@@ -7,10 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 
-use banyan_client::Id;
-use banyan_client::model::{
-    GraphEdge, GraphFile, GraphNode, MessageBody, Outcome, Part, ToolKind, ToolPart, ToolState,
-};
+use banyan_client::model::{GraphFile, MessageBody, Outcome, Part, ToolKind, ToolPart, ToolState};
+use banyan_client::{FileGraph, Id};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
@@ -259,40 +257,75 @@ fn find_file(graph_paths: &[String], changed: &str) -> Option<usize> {
     graph_paths.iter().position(|path| suffix_match(path, &want))
 }
 
-/// Counts the files that use the changed files, how many of those are tests,
-/// and which users no test reaches. An edge from A to B means A uses B.
-pub(super) fn break_info(
-    files: &[GraphFile],
-    nodes: &[GraphNode],
-    edges: &[GraphEdge],
-    changed: &[String],
-) -> BreakInfo {
-    let mut file_ix: HashMap<&str, usize> = HashMap::new();
-    for (ix, file) in files.iter().enumerate() {
-        file_ix.insert(file.id.as_str(), ix);
-    }
-    let mut file_of_node: HashMap<&str, usize> = HashMap::new();
-    for node in nodes {
-        if let Some(&ix) = file_ix.get(node.file.as_str()) {
-            file_of_node.insert(node.id.as_str(), ix);
+/// The file-level uses in the graph: the files each one uses, and the files that use it.
+fn graph_uses(graph: &FileGraph) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let mut uses = vec![Vec::new(); graph.files.len()];
+    let mut used_by = uses.clone();
+    for link in &graph.links {
+        let (user, used) = (link.user as usize, link.used as usize);
+        if user < uses.len() && used < uses.len() {
+            uses[user].push(used);
+            used_by[used].push(user);
         }
     }
-    let mut uses: Vec<HashSet<usize>> = vec![HashSet::new(); files.len()];
-    let mut used_by: Vec<HashSet<usize>> = vec![HashSet::new(); files.len()];
-    let mut seen_edges: HashSet<(usize, usize)> = HashSet::new();
-    for edge in edges {
-        let (user, used) = edge.uses();
-        let (Some(&from), Some(&to)) = (file_of_node.get(user), file_of_node.get(used)) else {
-            continue;
-        };
-        if from == to || !seen_edges.insert((from, to)) {
-            continue;
-        }
-        uses[from].insert(to);
-        used_by[to].insert(from);
+    (uses, used_by)
+}
+
+/// Which graph file each changed path is, preferring an exact path match.
+fn changed_graph_ix(graph_paths: &[String], changed: &[String]) -> Vec<Option<usize>> {
+    let mut by_path: HashMap<String, usize> = HashMap::new();
+    for (ix, path) in graph_paths.iter().enumerate() {
+        by_path.entry(path.to_ascii_lowercase()).or_insert(ix);
     }
+    changed
+        .iter()
+        .map(|path| {
+            let want = norm_path(path);
+            by_path.get(&want.to_ascii_lowercase()).copied().or_else(|| find_file(graph_paths, path))
+        })
+        .collect()
+}
+
+/// The break count (the files that use the changed files, how many of those
+/// are tests, and which users no test reaches) and the (user, used) pairs
+/// between the changed files, worked out in one pass over the graph answer.
+fn break_and_pairs(graph: &FileGraph, changed: &[String]) -> (BreakInfo, Vec<(usize, usize)>) {
+    let files = &graph.files;
+    let (uses, used_by) = graph_uses(graph);
     let graph_paths: Vec<String> = files.iter().map(|file| norm_path(&file.path)).collect();
-    let seeds: HashSet<usize> = changed.iter().filter_map(|path| find_file(&graph_paths, path)).collect();
+    let mapped = changed_graph_ix(&graph_paths, changed);
+    let seeds: HashSet<usize> = mapped.iter().copied().flatten().collect();
+    let info = break_info_from(files, &uses, &used_by, &seeds);
+    let mut changed_of: Vec<Option<usize>> = vec![None; files.len()];
+    for (changed_ix, graph_ix) in mapped.iter().enumerate() {
+        if let Some(graph_ix) = graph_ix
+            && changed_of[*graph_ix].is_none()
+        {
+            changed_of[*graph_ix] = Some(changed_ix);
+        }
+    }
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (graph_user, used_set) in uses.iter().enumerate() {
+        let Some(Some(user)) = changed_of.get(graph_user) else { continue };
+        for &graph_used in used_set {
+            if let Some(Some(used)) = changed_of.get(graph_used)
+                && *used != *user
+            {
+                pairs.push((*user, *used));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    (info, pairs)
+}
+
+fn break_info_from(
+    files: &[GraphFile],
+    uses: &[Vec<usize>],
+    used_by: &[Vec<usize>],
+    seeds: &HashSet<usize>,
+) -> BreakInfo {
     let mut dependents: HashSet<usize> = HashSet::new();
     let mut stack: Vec<usize> = seeds.iter().copied().collect();
     while let Some(at) = stack.pop() {
@@ -361,7 +394,10 @@ pub(super) enum BreakState {
     Loading,
     /// No graph could be had. Settled: there is nothing to count.
     None,
-    Ready(BreakInfo),
+    /// The break count and the (user, used) pairs between the changed
+    /// files, as indices into the changed paths the answer was worked out
+    /// from.
+    Ready(BreakInfo, Vec<(usize, usize)>),
 }
 
 /// What the authors cache was worked out from.
@@ -464,7 +500,7 @@ impl Review {
             Tone::Wait
         };
         let (break_text, break_tone) = match &self.break_state {
-            BreakState::Ready(info) => {
+            BreakState::Ready(info, _) => {
                 (format!("{}, {}", counted(info.users, "file"), counted(info.tests, "test")), Tone::Fact)
             }
             BreakState::None => ("No code graph yet".to_owned(), Tone::Fact),
@@ -501,32 +537,31 @@ impl Review {
         self.break_gen += 1;
         let generation = self.break_gen;
         let state = self.state.read(cx);
-        type Fetch = Pin<Box<dyn Future<Output = Option<BreakInfo>> + Send>>;
+        type Fetch = Pin<Box<dyn Future<Output = Option<(BreakInfo, Vec<(usize, usize)>)>> + Send>>;
         let fetch: Fetch = if let Some(seed) = &state.demo {
-            let (files, nodes, edges) = (seed.files.clone(), seed.nodes.clone(), seed.edges.clone());
-            Box::pin(async move { Some(break_info(&files, &nodes, &edges, &key)) })
+            let seed = seed.clone();
+            Box::pin(async move {
+                let graph = FileGraph::add_up(seed.files.clone(), &seed.nodes, &seed.edges);
+                Some(break_and_pairs(&graph, &key))
+            })
         } else if let Some(api) = &state.api {
             let api = api.clone();
             let dir = state.directory.clone();
             Box::pin(async move {
-                let files = api.graph_files(&dir).await.ok()?;
-                if files.is_empty() {
-                    return None;
-                }
-                let nodes = api.graph_nodes(&dir, usize::MAX).await.unwrap_or_default();
-                let edges = api.graph_edges(&dir, usize::MAX).await.unwrap_or_default();
-                Some(break_info(&files, &nodes, &edges, &key))
+                let graph = api.file_graph(&dir).await.ok()?;
+                (!graph.files.is_empty()).then(|| break_and_pairs(&graph, &key))
             })
         } else {
             Box::pin(async move { None })
         };
         cx.spawn(async move |this, cx| {
-            let info = cx.background_spawn(fetch).await;
+            let mapped = cx.background_spawn(fetch).await;
             this.update(cx, |this, cx| {
                 if this.break_gen != generation {
                     return;
                 }
-                this.break_state = info.map_or(BreakState::None, BreakState::Ready);
+                this.break_state = mapped.map_or(BreakState::None, |(info, pairs)| BreakState::Ready(info, pairs));
+                this.refresh_walk();
                 cx.notify();
             })
             .ok();
@@ -935,7 +970,7 @@ impl Review {
                     )
                     .child(Self::map_button(cx))
                     .into_any_element(),
-                BreakState::Ready(info) => v_flex()
+                BreakState::Ready(info, _) => v_flex()
                     .gap_2()
                     .child(div().text_sm().child(break_sentence(info)))
                     .child(Self::map_button(cx))
@@ -967,6 +1002,8 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
+    use banyan_client::model::{GraphEdge, GraphNode};
+
     use super::*;
 
     fn graph_file(id: &str, path: &str) -> GraphFile {
@@ -1093,7 +1130,7 @@ mod tests {
             graph_edge("e4", "nu", "na"),
             graph_edge("e5", "nb", "na"),
         ];
-        let info = break_info(&files, &nodes, &edges, &["src/a.ts".to_owned()]);
+        let info = break_and_pairs(&FileGraph::add_up(files.to_vec(), &nodes, &edges), &["src/a.ts".to_owned()]).0;
         assert_eq!(info.users, 4);
         assert_eq!(info.tests, 1);
         assert_eq!(info.unreached, ["src/unused.ts"]);
@@ -1125,6 +1162,26 @@ mod tests {
             break_sentence(&bare),
             "9 files use what changed. None of them is a test. No test reaches mailer.ts, router.ts, a.ts, b.ts, and 2 more."
         );
+    }
+
+    #[test]
+    fn changed_pairs_keeps_only_pairs_between_changed_files() {
+        let files = [
+            graph_file("fa", "src/a.ts"),
+            graph_file("fb", "src/b.ts"),
+            graph_file("fc", "src/c.ts"),
+            graph_file("fx", "src/outside.ts"),
+        ];
+        let nodes = [graph_node("na", "fa"), graph_node("nb", "fb"), graph_node("nc", "fc"), graph_node("nx", "fx")];
+        let edges = [
+            graph_edge("e1", "nb", "na"),
+            graph_edge("e2", "nb", "na"),
+            graph_edge("e3", "nc", "nb"),
+            graph_edge("e4", "nx", "na"),
+            graph_edge("e5", "na", "nx"),
+        ];
+        let changed = ["src/a.ts".to_owned(), "src/b.ts".to_owned(), "src/c.ts".to_owned()];
+        assert_eq!(break_and_pairs(&FileGraph::add_up(files.to_vec(), &nodes, &edges), &changed).1, [(1, 0), (2, 1)]);
     }
 
     #[test]

@@ -12,7 +12,9 @@ use gpui_kit::{AnyElement, App, Context, SharedString, div, px, uniform_list};
 
 use super::Review;
 use super::patch::Status;
+use crate::state::PointedFile;
 use crate::theme::Palette;
+use crate::views::look;
 
 const ROW: f32 = 26.0;
 
@@ -215,6 +217,10 @@ impl Review {
             .when(ix == self.file, |row| row.bg(p.lifted))
             .hover(|row| row.bg(p.raised))
             .on_click(cx.listener(move |this, _, _, cx| this.open_file(ix, cx)))
+            .on_hover(look::pointing(&self.state, {
+                let path = file.path.clone();
+                move |state| Some(PointedFile { folder: state.directory.clone(), path: path.clone(), lines: None })
+            }))
             .child(div().w(px(12.)).flex_none().text_xs().text_color(tone).child(file.status.letter()))
             .when(self.running_edits.contains(&file.path), |row| {
                 row.child(div().w(px(7.)).h(px(7.)).flex_none().rounded_full().bg(p.sky))

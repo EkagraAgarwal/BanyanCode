@@ -7,7 +7,7 @@ mod breaks;
 mod city;
 mod inspector;
 mod legend;
-mod paths;
+pub mod paths;
 #[allow(dead_code)]
 mod reveal;
 mod rise;
@@ -45,7 +45,7 @@ use self::route::{Pointed, Route};
 use self::symbols::Symbols;
 use crate::paint::{Shapes, mix, turn_to};
 use crate::settings::Settings;
-use crate::state::{AppState, Signal, Stage};
+use crate::state::{AppState, PointedFile, Signal, Stage};
 use crate::theme::Palette;
 use crate::words;
 
@@ -140,6 +140,8 @@ pub struct CodeMap {
     floors_of: Rc<Vec<u32>>,
     drag: Option<Drag>,
     hover: Option<Hover>,
+    /// The file pointed at in another view.
+    elsewhere: Option<u32>,
     /// The files linked to the hovered one, true for those it imports.
     hover_links: Option<(u32, Vec<(u32, bool)>)>,
     /// The agent under the pointer, here or in another view. Its route shows.
@@ -468,6 +470,15 @@ impl CodeMap {
                     cx.notify();
                 }
                 Signal::Pointed => this.follow_pointer(cx),
+                Signal::PointedFile => {
+                    let state = this.state.read(cx);
+                    let file = state.pointed_file.as_ref().zip(this.graph.as_ref());
+                    let ix = file.and_then(|(file, graph)| file_at(graph, &file.path, &file.folder, &this.root));
+                    let shown = state.stage == Stage::Map;
+                    if std::mem::replace(&mut this.elsewhere, ix) != ix && shown {
+                        cx.notify();
+                    }
+                }
                 Signal::Stage => {
                     this.was_map &= this.state.read(cx).stage == Stage::Map;
                     cx.notify();
@@ -531,6 +542,7 @@ impl CodeMap {
             floors_of: Rc::default(),
             drag: None,
             hover: None,
+            elsewhere: None,
             hover_links: None,
             pointed: None,
             veil: Follow::at(0.0),
@@ -869,11 +881,12 @@ impl CodeMap {
             (Some(pointed), Some(hops)) => (pointed.slot as u64 + 1) << 32 | u64::from(hops.to_bits()),
             _ => 0,
         };
+        let hovered = self.hover.as_ref().map_or(v2(0.0, 0.0), |hover| hover.at);
         let okey = overlay_key_of(
             self.graph_gen,
             cam,
             pal,
-            self.hover.as_ref().map(|hover| (hover.ix, hover.at.x.to_bits(), hover.at.y.to_bits())),
+            self.over().map(|ix| (ix, hovered.x.to_bits(), hovered.y.to_bits())),
             self.agent_sig(),
             [self.sel_gen, u64::from(reach.to_bits()), route_key],
         );
@@ -910,6 +923,11 @@ impl CodeMap {
             });
             (end, wake)
         });
+    }
+
+    /// The block to light up: under the pointer, or for a file pointed at in another view.
+    fn over(&self) -> Option<u32> {
+        self.hover.as_ref().map(|hover| hover.ix).or(self.elsewhere)
     }
 
     /// Floors for one file, from the rank table set when the graph was arranged.
@@ -1214,13 +1232,17 @@ impl CodeMap {
             (self.hover, self.fitted_to) = (None, None);
             return cx.notify();
         }
-        if !self.on_canvas(event.position) {
-            if self.hover.take().is_some() {
-                cx.notify();
-            }
-            return;
+        let hover = match self.on_canvas(event.position) {
+            true => pick(&self.scene.blocks, at - self.pan_shift).map(|ix| Hover { at, ix }),
+            false => None,
+        };
+        if hover.as_ref().map(|hover| hover.ix) != self.hover.as_ref().map(|hover| hover.ix) {
+            let path =
+                hover.as_ref().and_then(|hover| Some(self.graph.as_ref()?.nodes[hover.ix as usize].path.clone()));
+            let folder = self.directory.clone();
+            let file = path.map(|path| PointedFile { folder, path, lines: None });
+            self.state.update(cx, |state, cx| state.point_at_file(file, cx));
         }
-        let hover = pick(&self.scene.blocks, at - self.pan_shift).map(|ix| Hover { at, ix });
         if hover != self.hover {
             self.hover = hover;
             cx.notify();
@@ -1575,6 +1597,7 @@ impl Render for CodeMap {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
                 if !over && this.hover.take().is_some() {
+                    this.state.update(cx, |state, cx| state.point_at_file(None, cx));
                     cx.notify();
                 }
             }))
