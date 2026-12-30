@@ -28,8 +28,9 @@ use gpui_kit::{
     UniformListScrollHandle, WeakEntity, Window, actions, canvas, div, px,
 };
 
-use crate::state::{AppState, Connection, Signal, Stage};
+use crate::state::{AppState, Connection, PointedFile, Signal, Stage};
 use crate::theme::Palette;
+use crate::views::lapse;
 use patch::{FilePatch, Hunk, Kind};
 
 actions!(review, [NextHunk, PreviousHunk, Keep, Undo, Comment, CancelNote, NextFile, PreviousFile, Seen]);
@@ -655,8 +656,23 @@ impl Review {
                     .tooltip("Load the changes again")
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
-            .when(self.files.len() >= 2, |bar| {
+            .when(!self.files.is_empty(), |bar| {
                 bar.child(div().flex_1()).child(
+                    Button::new("time-lapse")
+                        .ghost()
+                        .xsmall()
+                        .label("Time-lapse")
+                        .tooltip("Watch how agents wrote the open file")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let Some(path) = this.files.get(this.file).map(|file| file.path.clone()) else { return };
+                            let folder = this.state.read(cx).directory.clone();
+                            let file = PointedFile { folder, path, lines: None };
+                            lapse::open(&this.state, &file, window, cx);
+                        })),
+                )
+            })
+            .when(self.files.len() >= 2, |bar| {
+                bar.child(
                     Button::new("walk-through")
                         .ghost()
                         .xsmall()

@@ -431,28 +431,28 @@ fn thought(record: &Record, agent: usize, message: &Message, call: &str) -> Opti
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Same,
     Add,
     Delete,
 }
 
 #[derive(Debug, Default)]
-struct Hunk {
+pub(super) struct Hunk {
     /// The first line it covers in the old file. None when the diff has no line numbers.
-    at: Option<u32>,
-    lines: Vec<(Kind, String)>,
+    pub at: Option<u32>,
+    pub lines: Vec<(Kind, String)>,
 }
 
 #[derive(Debug, Default)]
-struct Patch {
-    hunks: Vec<Hunk>,
+pub(super) struct Patch {
+    pub hunks: Vec<Hunk>,
     created: bool,
     deleted: bool,
 }
 
 /// Reads one file's diff, with or without headers. The counts in `@@` are not trusted, only its start.
-fn parse(text: &str) -> Patch {
+pub(super) fn parse(text: &str) -> Patch {
     let mut patch = Patch::default();
     let headed = text.lines().any(|line| line.starts_with("@@"));
     if !headed {
