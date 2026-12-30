@@ -1,6 +1,6 @@
 //! The living banyan: the open session as a tree that grows while its agents work.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -15,11 +15,12 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Entity, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, Point,
-    ScrollEvent, SharedString, Subscription, Task, Window, canvas, div, px,
+    Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    SharedString, Subscription, Task, Window, canvas, div, px,
 };
 
-use crate::paint::{Shapes, by_colour, mix, turn_to};
+use crate::pace::{self, Pace};
+use crate::paint::{Album, Painting, Shapes, Whole, mix, turn_to};
 use crate::settings::{Settings, TreeNames, TreeShape};
 use crate::state::{AppState, Signal, Stage, now};
 use crate::theme::{Palette, SceneColours, scene_row};
@@ -90,7 +91,9 @@ pub struct Grove {
     /// The chosen agent, as the panel beside the tree shows it. Read again once a second at most.
     chosen: Option<(Instant, Row)>,
     /// The painted shapes of the last picture, kept while the same picture shows.
-    picture: Rc<RefCell<Option<Picture>>>,
+    picture: Option<Picture>,
+    album: Album,
+    pace: Pace,
     /// Local clock read at most once a minute, when a frame is drawn anyway.
     clock_hour: u32,
     clock_month: u32,
@@ -117,7 +120,7 @@ struct Picture {
     spot: (Option<usize>, u8),
     bounds: Bounds<Pixels>,
     colours: SceneColours,
-    paths: Rc<Vec<(Path, Hsla)>>,
+    painting: Painting,
 }
 
 /// What a limb's label says.
@@ -183,7 +186,7 @@ impl Grove {
                 Signal::Playhead | Signal::Focus => this.sync(cx),
                 Signal::Pointed => cx.notify(),
                 Signal::Store(Change::Inbox(_) | Change::Catalog) => {}
-                Signal::Store(_) => this.sync(cx),
+                Signal::Store(_) => pace::follow(this, |this| &mut this.pace, Self::sync, cx),
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, _, cx| cx.notify()),
@@ -228,7 +231,9 @@ impl Grove {
             spot: (None, Follow::at(0.0)),
             earlier: 0,
             chosen: None,
-            picture: Rc::default(),
+            picture: None,
+            album: Album::default(),
+            pace: Pace::default(),
             clock_hour,
             clock_month,
             clock_at: Instant::now(),
@@ -403,6 +408,11 @@ impl Grove {
         });
     }
 
+    /// The part of the tree that keeps still, to lay under this view.
+    pub fn under(&self) -> Option<Entity<Whole>> {
+        self.album.under()
+    }
+
     /// Advances the camera and the wind, and works out this frame's picture.
     fn step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let effects = Settings::get(cx).effects;
@@ -479,7 +489,7 @@ impl Grove {
             }
             self.drawn_for = Some(wanted);
             self.drawn_at = Instant::now();
-            self.picture.take();
+            self.picture = None;
         }
         moving |= self.growing || self.alive;
         // Pointing at the tree itself must not dim it under the pointer.
@@ -1072,7 +1082,6 @@ impl Render for Grove {
         self.step(window, cx);
         let p = Palette::of(cx);
         let (known, this) = (self.bounds.clone(), cx.entity());
-        let grove = this.clone();
         let effects = Settings::get(cx).effects;
         let mut colours = SceneColours::for_choice(effects.tree_colours, &p);
         colours = colours.in_season(effects.tree_season, self.clock_month);
@@ -1103,34 +1112,32 @@ impl Render for Grove {
                     window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
                 }
             },
-            move |bounds, _, window, cx| {
-                let grove = grove.read(cx);
-                let mut picture = grove.picture.borrow_mut();
-                let kept = picture.as_ref().filter(|kept| {
-                    kept.bounds == bounds && kept.colours == colours && kept.only == only && kept.spot == spot
-                });
-                let paths = kept.map(|kept| kept.paths.clone()).unwrap_or_else(|| {
-                    let mut shapes = Shapes::tree(bounds, &colours);
-                    let faces = grove.voxels.drawn().iter();
-                    let faces = faces.filter_map(|face| {
-                        let tone = shapes.tone(&face.tone)?;
-                        let fades = only.is_some_and(|only| face.leaf.is_none() || face.tone.role != only);
-                        let limb = if face.limb == u16::MAX { 0 } else { face.limb as usize };
-                        let back = if spot.0 == Some(limb) { 0.0 } else { spot.1 as f32 / SPOT_STEPS * 0.7 };
-                        let share = if fades { 0.78 } else { back };
-                        Some((face.corners, if share > 0.0 { mix(tone, p.bg, share) } else { tone }))
-                    });
-                    let faces = faces.collect::<Vec<_>>();
-                    let order = by_colour(&faces, v2(bounds.size.width.into(), bounds.size.height.into()));
-                    order.into_iter().for_each(|ix| shapes.face(faces[ix].0, faces[ix].1));
-                    Rc::new(shapes.build_paths())
-                });
-                *picture = Some(Picture { only, spot, bounds, colours, paths: paths.clone() });
-                Shapes::from_paths(bounds, paths).paint(window);
-            },
+            |_, _, _, _| {},
         )
         .absolute()
         .size_full();
+        let bounds = self.bounds.get();
+        let kept = self
+            .picture
+            .as_ref()
+            .filter(|kept| kept.bounds == bounds && kept.colours == colours && kept.only == only && kept.spot == spot);
+        let painting = kept.map(|kept| kept.painting.clone()).unwrap_or_else(|| {
+            let shapes = Shapes::tree(bounds, &colours);
+            let faces = self.voxels.drawn().iter().filter_map(|face| {
+                let tone = shapes.tone(&face.tone)?;
+                let fades = only.is_some_and(|only| face.leaf.is_none() || face.tone.role != only);
+                let limb = if face.limb == u16::MAX { 0 } else { face.limb as usize };
+                let back = if spot.0 == Some(limb) { 0.0 } else { spot.1 as f32 / SPOT_STEPS * 0.7 };
+                let share = if fades { 0.78 } else { back };
+                Some((face.corners, if share > 0.0 { mix(tone, p.bg, share) } else { tone }))
+            });
+            let faces = faces.collect::<Vec<_>>();
+            // Through a see-through window nothing can be painted over.
+            let ground = Palette::sheer(p.bg, cx);
+            let ground = (ground.a >= 1.0).then_some(ground);
+            self.album.picture(&faces, bounds, window.scale_factor(), ground, cx)
+        });
+        self.picture = Some(Picture { only, spot, bounds, colours, painting: painting.clone() });
         let tree = div()
             .id("grove")
             .relative()
@@ -1165,6 +1172,7 @@ impl Render for Grove {
                 cx.notify();
             }))
             .child(scene)
+            .child(painting.show())
             .children(self.tags(p, cx))
             .children(self.hover.as_ref().map(|hover| {
                 div()

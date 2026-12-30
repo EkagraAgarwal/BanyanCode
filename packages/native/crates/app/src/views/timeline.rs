@@ -8,12 +8,12 @@
 //! "Restore files" confirmation.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use banyan_client::Store;
 use banyan_client::model::{Id, MessageBody, Part, ToolKind, ToolState};
+use banyan_client::{Change, Store};
 use banyan_scene::timeline::{LaneInput, MarkInput, MarkKind, Timeline};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -24,6 +24,7 @@ use gpui_kit::{
     point, px,
 };
 
+use crate::pace::{self, Pace};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
@@ -410,16 +411,14 @@ impl RailModel {
         }
         // Diff calls by key: new finished or running calls extend, a
         // running call that finishes goes through `finish`.
-        let old: HashMap<String, CallMark> = self.calls.iter().map(|c| (c.key.clone(), c.clone())).collect();
-        let mut fresh_keys: Vec<&str> = Vec::new();
+        let old: HashMap<&str, &CallMark> = self.calls.iter().map(|call| (call.key.as_str(), call)).collect();
+        let fresh: HashSet<&str> = calls.iter().map(|call| call.key.as_str()).collect();
         let mut changed = false;
         for call in &calls {
-            fresh_keys.push(call.key.as_str());
-            match old.get(&call.key) {
+            match old.get(call.key.as_str()) {
                 None => {
                     let lane = *self.lane_of.get(&call.session).unwrap_or(&0) as u32;
                     self.timeline.extend(mark_input(call, lane), at);
-                    self.calls.push(call.clone());
                     changed = true;
                 }
                 Some(prev) => {
@@ -429,34 +428,23 @@ impl RailModel {
                     // The label fills in once a streaming call gets its
                     // input, so it can change without a shape change.
                     // Hover reads it from here, not from the scene mark.
-                    if prev.label != call.label || prev.check != call.check {
-                        if let Some(slot) = self.calls.iter_mut().find(|c| c.key == call.key) {
-                            slot.label = call.label.clone();
-                            slot.check = call.check;
-                        }
-                        changed = true;
-                    }
+                    changed |= prev.label != call.label || prev.check != call.check;
                     if prev.end != call.end || prev.error != call.error {
                         if prev.end.is_some() && call.end.is_none() {
                             return Update::Rebuilt;
                         }
                         self.timeline.finish(&call.key, call.end.unwrap_or(at), call.error);
-                        if let Some(slot) = self.calls.iter_mut().find(|c| c.key == call.key) {
-                            slot.end = call.end;
-                            slot.error = call.error;
-                            slot.check = call.check;
-                        }
                         changed = true;
                     }
                 }
             }
         }
-        if self.calls.iter().any(|c| !fresh_keys.contains(&c.key.as_str())) {
+        if old.keys().any(|key| !fresh.contains(key)) {
             return Update::Rebuilt;
         }
-        let old_users: Vec<String> = self.users.iter().map(|u| u.message.clone()).collect();
+        let old_users: HashSet<&str> = self.users.iter().map(|user| user.message.as_str()).collect();
         for user in &users {
-            if !old_users.iter().any(|id| id == &user.message) {
+            if !old_users.contains(user.message.as_str()) {
                 let lane = *self.lane_of.get(&user.session).unwrap_or(&0) as u32;
                 self.timeline.extend(
                     MarkInput {
@@ -472,13 +460,12 @@ impl RailModel {
                     },
                     at,
                 );
-                self.users.push(user.clone());
                 changed = true;
             }
         }
+        (self.calls, self.users, self.seen) = (calls, users, fresh_ids);
         self.calls.sort_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.key.cmp(&b.key)));
         self.users.sort_by(|a, b| a.start.total_cmp(&b.start));
-        self.seen = fresh_ids;
         if changed { Update::Extended } else { Update::Unchanged }
     }
 
@@ -615,6 +602,7 @@ pub struct TimelineBar {
     last_frame_at: Instant,
     last_jump_at: Instant,
     _live_tick: Task<()>,
+    pace: Pace,
     lanes_scroll: ScrollHandle,
 }
 
@@ -666,6 +654,7 @@ impl TimelineBar {
             last_jump_at: Instant::now() - JUMP_FRAME,
             lanes_scroll: ScrollHandle::new(),
             _live_tick: live_tick,
+            pace: Pace::default(),
         };
         view._subs.push(cx.subscribe(&state, |this, _state, signal, cx| this.on_signal(signal, cx)));
         view.sync_model(cx, true);
@@ -674,10 +663,13 @@ impl TimelineBar {
 
     fn on_signal(&mut self, signal: &Signal, cx: &mut Context<Self>) {
         match signal {
-            Signal::Store(_) => {
-                if self.sync_model(cx, false) {
-                    cx.notify();
-                }
+            Signal::Store(Change::Sessions | Change::Session(_) | Change::Transcript(_) | Change::Message { .. }) => {
+                let take_in = |this: &mut Self, cx: &mut Context<Self>| {
+                    if this.sync_model(cx, false) {
+                        cx.notify();
+                    }
+                };
+                pace::follow(self, |this| &mut this.pace, take_in, cx);
             }
             Signal::Active => {
                 self.playing = false;
