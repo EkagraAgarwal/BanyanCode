@@ -234,7 +234,10 @@ export function registry() {
       let messageID: string | undefined
       const waiting: string[] = []
 
+      let signedOut = false
+
       const emit = (message: SDKMessage) => {
+        if (message.type === "assistant" && message.error === "authentication_failed") signedOut = true
         if (message.type === "system" && message.subtype === "init" && request.tools.length > 0) {
           const connected = message.mcp_servers.some(
             (server) => server.name === "opencode" && server.status === "connected",
@@ -320,6 +323,8 @@ export function registry() {
         ),
         Effect.ensuring(interruptUnlessParked),
         Effect.ensuring(saveRecord),
+        // The user signs in outside this process, so the next message needs a new one that reads the new login.
+        Effect.ensuring(Effect.suspend(() => (signedOut ? stop(entry).pipe(Effect.ignore) : Effect.void))),
       )
     })
 

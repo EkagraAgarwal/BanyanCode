@@ -28,6 +28,10 @@ use colors::TermColors;
 use keys::{KeyModes, Mods};
 use screen::{CursorKind, FeedOutcome, FindMatch, PendingReply, Screen};
 
+/// The service's name for the provider that runs the user's Claude Code, and its only way to connect.
+pub const CLAUDE: &str = "claude-agent";
+const CLAUDE_METHOD: &str = "claude-login";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Connecting,
@@ -51,6 +55,8 @@ struct Tab {
     phase: Phase,
     failure: Option<String>,
     resize_gen: usize,
+    /// Runs `claude auth login` instead of a shell.
+    claude_login: bool,
 }
 
 /// A canned local session for when there is no service.
@@ -247,6 +253,7 @@ impl Terminal {
         let mut subscriptions = vec![
             cx.subscribe_in(&state, window, |this, _, signal, _, cx| match signal {
                 Signal::Connection => this.retry_failed(cx),
+                Signal::ClaudeSignIn => this.sign_in_to_claude(cx),
                 // Returning to this stage remounts the view without focus.
                 Signal::Stage if this.state.read(cx).stage == Stage::Terminal && !this.find_open => {
                     this.pending_focus = true;
@@ -373,22 +380,37 @@ impl Terminal {
     fn ensure_started(&mut self, cx: &mut Context<Self>) {
         if !self.started {
             self.started = true;
-            self.open_tab(cx);
+            self.open_tab(false, cx);
         }
     }
 
-    fn open_tab(&mut self, cx: &mut Context<Self>) {
+    fn sign_in_to_claude(&mut self, cx: &mut Context<Self>) {
+        self.started = true;
+        match self.tabs.iter().position(|tab| tab.claude_login) {
+            Some(at) => {
+                self.active = at;
+                if matches!(self.tabs[at].phase, Phase::Exited(_) | Phase::Failed) {
+                    self.restart_tab(cx);
+                }
+            }
+            None => self.open_tab(true, cx),
+        }
+        self.state.update(cx, |state, cx| state.show(Stage::Terminal, cx));
+    }
+
+    fn open_tab(&mut self, claude_login: bool, cx: &mut Context<Self>) {
         let (cols, rows) = self.size();
         let id = self.next_id;
         self.next_id += 1;
         self.tabs.push(Tab {
             id,
-            title: format!("Terminal {id}"),
+            title: if claude_login { "Claude sign in".into() } else { format!("Terminal {id}") },
             screen: Screen::new(cols, rows),
             backend: Backend::None,
             phase: Phase::Connecting,
             failure: None,
             resize_gen: 0,
+            claude_login,
         });
         self.active = self.tabs.len() - 1;
         self.pending_focus = true;
@@ -447,6 +469,7 @@ impl Terminal {
             return;
         };
         let (cols, rows) = self.tab_mut(id).map_or((80, 24), |tab| (tab.screen.cols(), tab.screen.rows()));
+        let claude_login = self.tab_mut(id).is_some_and(|tab| tab.claude_login);
         if let Some(tab) = self.tab_mut(id) {
             if !reconnect {
                 tab.phase = Phase::Connecting;
@@ -455,9 +478,13 @@ impl Terminal {
             tab.backend = Backend::None;
         }
         let open = cx.spawn(async move |this, cx| {
-            let result =
-                Pty::open(&api, directory, cols.min(u16::MAX as usize) as u16, rows.min(u16::MAX as usize) as u16)
-                    .await;
+            let (cols, rows) = (cols.min(u16::MAX as usize) as u16, rows.min(u16::MAX as usize) as u16);
+            let result = if claude_login {
+                let (command, args) = claude_login_command();
+                Pty::open_command(&api, directory, command, args, cols, rows).await
+            } else {
+                Pty::open(&api, directory, cols, rows).await
+            };
             let _ = this.update(cx, |view, cx| view.installed(id, result, cx));
         });
         self._tasks.push(open);
@@ -547,6 +574,15 @@ impl Terminal {
     }
 
     fn pty_ended(&mut self, id: usize, event: PtyEvent, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tab_mut(id).filter(|tab| tab.claude_login) {
+            // A lost login is not started again by itself: that would open another page in the browser.
+            let code = if let PtyEvent::Exited(code) = event { code } else { None };
+            tab.phase = Phase::Exited(code);
+            tab.backend = Backend::None;
+            self.claude_login_ended(code == Some(0), cx);
+            cx.notify();
+            return;
+        }
         if let Some(tab) = self.tab_mut(id) {
             match event {
                 PtyEvent::Exited(code) => {
@@ -567,6 +603,28 @@ impl Terminal {
         cx.notify();
     }
 
+    /// Has the service check the new login, which also brings its models back.
+    fn claude_login_ended(&mut self, signed_in: bool, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let api = state.read(cx).api.clone().filter(|_| signed_in);
+        let Some(api) = api else {
+            state.update(cx, |state, cx| state.notice("The Claude sign in did not finish.", cx));
+            return;
+        };
+        let directory = state.read(cx).directory.clone();
+        cx.spawn(async move |_, cx| {
+            let result = api.connect_external(&directory, CLAUDE, CLAUDE_METHOD, None, None).await;
+            state.update(cx, |state, cx| match result {
+                Ok(()) => {
+                    state.refresh_models(cx);
+                    state.done("Signed in to Claude. You can send your message again.", cx);
+                }
+                Err(error) => state.notice(format!("Claude is signed in, but could not connect: {error}"), cx),
+            });
+        })
+        .detach();
+    }
+
     fn demo_tick(&mut self, id: usize, cx: &mut Context<Self>) -> bool {
         let bytes = {
             let Some(tab) = self.tab_mut(id) else { return false };
@@ -585,7 +643,7 @@ impl Terminal {
         let outcome = {
             let Some(tab) = self.tab_mut(id) else { return };
             let outcome = tab.screen.feed(&bytes);
-            if let Some(title) = &outcome.title {
+            if let Some(title) = outcome.title.as_ref().filter(|_| !tab.claude_login) {
                 tab.title = title.clone();
             }
             outcome
@@ -796,6 +854,15 @@ impl Terminal {
         });
         self._tasks.push(task);
     }
+}
+
+/// An npm install of Claude Code is a script on Windows, which only the command prompt can start.
+fn claude_login_command() -> (String, Vec<String>) {
+    let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+    if cfg!(windows) {
+        return ("cmd.exe".into(), words(&["/d", "/c", "claude", "auth", "login"]));
+    }
+    ("claude".into(), words(&["auth", "login"]))
 }
 
 fn cell_size(window: &mut Window, cx: &App) -> (f32, f32) {
@@ -1357,7 +1424,7 @@ impl Render for Terminal {
         bar = bar
             .child(Button::new("term-new").ghost().small().label("+").tooltip("New terminal").on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.open_tab(cx);
+                    this.open_tab(false, cx);
                     cx.notify();
                 },
             )))
@@ -1368,7 +1435,7 @@ impl Render for Terminal {
         if self.tabs.is_empty() {
             surface = surface.child(div().size_full().flex().items_center().justify_center().child(
                 Button::new("term-new-empty").label("New terminal").on_click(cx.listener(|this, _, _, cx| {
-                    this.open_tab(cx);
+                    this.open_tab(false, cx);
                     cx.notify();
                 })),
             ));

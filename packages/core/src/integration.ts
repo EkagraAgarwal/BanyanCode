@@ -811,15 +811,28 @@ const layer = Layer.effect(
           if (!method.form && Object.keys(answer).length > 0) {
             return yield* new AuthorizationError({ cause: new Error("External method does not accept a form answer") })
           }
-          yield* createCredential({
-            integrationID: input.integrationID,
-            label: input.label,
-            value: Credential.External.make({
-              type: "external",
-              methodID: method.id,
-              ...(Object.keys(answer).length > 0 ? { metadata: answer } : {}),
-            }),
+          const value = Credential.External.make({
+            type: "external",
+            methodID: method.id,
+            ...(Object.keys(answer).length > 0 ? { metadata: answer } : {}),
           })
+          // The login lives outside, so the same choice again means "check it again" and not a second account.
+          const saved = yield* credentials.list(input.integrationID)
+          const same = saved.findLast(
+            (credential) =>
+              Equal.equals(credential.value, value) && (input.label === undefined || input.label === credential.label),
+          )
+          if (!same) {
+            yield* createCredential({ integrationID: input.integrationID, label: input.label, value })
+            return
+          }
+          if (saved.at(-1)?.id !== same.id) return yield* credentials.activate(same.id)
+          // Activating the active connection says nothing, and plugins check a login when its connection switches.
+          yield* bus.publish(
+            Credential.Event.Switched,
+            { integrationID: input.integrationID, credentialID: same.id },
+            { global: true },
+          )
         }),
         activate: Effect.fn("Integration.connection.activate")((credentialID) => credentials.activate(credentialID)),
         update: Effect.fn("Integration.connection.update")((credentialID, updates) =>

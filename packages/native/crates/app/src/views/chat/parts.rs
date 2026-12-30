@@ -24,6 +24,8 @@ use crate::words;
 const LINES: usize = 14;
 const DIFF_LINES: usize = 40;
 const CHARS: usize = 4_000;
+/// The service names this command when Claude Code is signed out.
+const CLAUDE_LOGIN: &str = "`claude auth login`";
 
 impl Chat {
     pub(super) fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -206,6 +208,7 @@ impl Chat {
             Item::Note { text, detail, tone } => {
                 let open = self.open(&key, false);
                 let toggle = key.clone();
+                let sign_in = *tone == Tone::Error && text.contains(CLAUDE_LOGIN);
                 v_flex()
                     .child(
                         fold(key, p)
@@ -218,6 +221,15 @@ impl Chat {
                     )
                     .when_some(detail.clone().filter(|_| open), |note, detail| {
                         note.child(div().pl_2().text_xs().text_color(p.muted).child(capped(&detail, LINES).0))
+                    })
+                    .when(sign_in, |note| {
+                        note.child(h_flex().pt_1().child(
+                            Button::new(("claude-sign-in", ix)).small().label("Sign in to Claude").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |state, cx| state.sign_in_to_claude(cx))
+                                }),
+                            ),
+                        ))
                     })
                     .into_any_element()
             }

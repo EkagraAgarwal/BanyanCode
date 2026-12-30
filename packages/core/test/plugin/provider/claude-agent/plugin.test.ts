@@ -363,6 +363,26 @@ describe("ClaudeAgentPlugin connection", () => {
     }),
   )
 
+  it.live("connecting again after signing in checks the login on the same connection", () =>
+    Effect.gen(function* () {
+      const signedOut = FakeClaude.expectStartup({ recording: "startup-logged-out" })
+      const signedIn = FakeClaude.expectStartup()
+      const claude = FakeClaude.make([signedOut, signedIn])
+      yield* addPlugin(FakeIO.make({ claude }))
+      const integrations = yield* Integration.Service
+      const signIn = integrations.connection.external({
+        integrationID,
+        methodID: Integration.MethodID.make(ClaudeIntegration.METHOD_ID),
+      })
+      yield* signIn
+      yield* eventually(connectionStatus, (status) => status?.status === "needs_auth")
+      yield* signIn
+      yield* eventually(connectionStatus, (status) => status === undefined)
+      expect((yield* integrations.get(integrationID))?.connections).toHaveLength(1)
+      claude.check()
+    }),
+  )
+
   it.live("connecting with an old claude still lists its models", () =>
     Effect.gen(function* () {
       const onConnect = FakeClaude.expectStartup()
