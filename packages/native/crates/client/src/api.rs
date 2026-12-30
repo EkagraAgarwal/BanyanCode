@@ -3,9 +3,10 @@
 //! Every method builds its request up front and does the I/O on the network runtime once awaited,
 //! so the futures own their data and can be awaited from any executor.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -15,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::discovery::Endpoint;
+use crate::file_graph::{FileGraph, Wire};
 use crate::model::*;
 use crate::runtime;
 
@@ -34,6 +36,8 @@ struct Inner {
     endpoint: Endpoint,
     base: Url,
     http: reqwest::Client,
+    /// The last file graph per folder, with the version the service gave it.
+    graphs: Mutex<HashMap<String, (String, Arc<FileGraph>)>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -220,7 +224,7 @@ impl Api {
         if matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
             http = http.no_proxy();
         }
-        Ok(Api(Arc::new(Inner { base, http: http.build()?, endpoint })))
+        Ok(Api(Arc::new(Inner { base, http: http.build()?, endpoint, graphs: Mutex::default() })))
     }
 
     pub fn endpoint(&self) -> &Endpoint {
@@ -818,6 +822,65 @@ impl Api {
         }
     }
 
+    /// The code graph per file. The service only sends it again after it changed.
+    pub fn file_graph(
+        &self,
+        dir: &str,
+    ) -> impl Future<Output = Result<Arc<FileGraph>, ApiError>> + Send + 'static + use<> {
+        /// Folders whose graph is kept. A whole one takes a few megabytes.
+        const KEPT: usize = 4;
+        let api = self.clone();
+        let dir = dir.to_owned();
+        async move {
+            let known = api.graphs().get(&dir).cloned();
+            let mut input = Map::new();
+            put(&mut input, "version", known.as_ref().map(|(version, _)| json!(version)));
+            let request = api.rpc_request(Some(&dir), "banyancode.codegraph", "map", input.into());
+            let wire = match output::<Wire>(request).await {
+                Ok(wire) => wire,
+                Err(error) if error.status.is_none() => return Err(error),
+                // A service from before this call existed. It still sends the rows to add up.
+                Err(_) => return api.added_up(&dir).await.map(Arc::new),
+            };
+            if let Some((_, graph)) = known.filter(|_| wire.unchanged) {
+                return Ok(graph);
+            }
+            let version = wire.version.clone();
+            let graph = Arc::new(FileGraph::from(wire));
+            let mut graphs = api.graphs();
+            if graphs.len() >= KEPT && !graphs.contains_key(&dir) {
+                graphs.clear();
+            }
+            graphs.insert(dir, (version, graph.clone()));
+            Ok(graph)
+        }
+    }
+
+    async fn added_up(&self, dir: &str) -> Result<FileGraph, ApiError> {
+        let files = self.graph_files(dir).await?;
+        if files.is_empty() {
+            return Ok(FileGraph::default());
+        }
+        let (nodes, edges) = self.graph_symbols(dir).await;
+        Ok(FileGraph::add_up(files, &nodes, &edges))
+    }
+
+    /// Every symbol and every link between two of them. Tens of thousands of rows, so not needed for a file graph.
+    pub fn graph_symbols(
+        &self,
+        dir: &str,
+    ) -> impl Future<Output = (Vec<GraphNode>, Vec<GraphEdge>)> + Send + 'static + use<> {
+        let rows = futures::future::join(self.graph_nodes(dir, usize::MAX), self.graph_edges(dir, usize::MAX));
+        async move {
+            let (nodes, edges) = rows.await;
+            (nodes.unwrap_or_default(), edges.unwrap_or_default())
+        }
+    }
+
+    fn graphs(&self) -> MutexGuard<'_, HashMap<String, (String, Arc<FileGraph>)>> {
+        self.0.graphs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn graph_files(
         &self,
         dir: &str,
@@ -1126,6 +1189,46 @@ mod tests {
         assert!(!error.force_required);
         let body = br#"{"name":"WorktreeError","data":{"message":"contains modified files","forceRequired":true}}"#;
         assert!(ApiError::response(400, body).force_required);
+    }
+
+    #[test]
+    fn the_file_graph_is_sent_once_per_version() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = FakeServer::start(|_, peer| async move {
+                assert!(peer.head().contains("/api/rpc/banyancode.codegraph/map"));
+                let known = peer.body().contains(r#""version":"3.1""#);
+                let whole = r#"{"output":{"version":"3.1","unchanged":false,"files":[["a","a.ts","typescript",9,2]],"kinds":[],"links":[]}}"#;
+                let same = r#"{"output":{"version":"3.1","unchanged":true,"files":[],"kinds":[],"links":[]}}"#;
+                peer.reply("200 OK", "application/json", if known { same } else { whole }).await;
+            })
+            .await;
+            let first = server.api.file_graph("/w").await.unwrap();
+            assert_eq!((first.files.len(), &first.symbols[..]), (1, &[2][..]));
+            assert!(Arc::ptr_eq(&first, &server.api.file_graph("/w").await.unwrap()));
+            // Another folder has its own graph, even at the same version.
+            assert!(!Arc::ptr_eq(&first, &server.api.file_graph("/other").await.unwrap()));
+        });
+    }
+
+    #[test]
+    fn a_service_that_cannot_add_up_sends_the_rows() {
+        let graph = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = FakeServer::start(|_, peer| async move {
+                let method =
+                    peer.head().split(['/', '?', ' ']).find(|part| ["map", "files", "nodes", "edges"].contains(part));
+                let rows = match method {
+                    Some("files") => r#"{"files":[{"id":"a","path":"a.ts"},{"id":"b","path":"b.ts"}]}"#,
+                    Some("nodes") => r#"{"nodes":[{"id":"1","fileID":"a"},{"id":"2","fileID":"b"}]}"#,
+                    Some("edges") => r#"{"edges":[{"id":"e","fromNodeID":"1","toNodeID":"2","kind":"calls"}]}"#,
+                    _ => return peer.reply("404 Not Found", "application/json", "{}").await,
+                };
+                peer.reply("200 OK", "application/json", &format!("{{\"output\":{rows}}}")).await;
+            })
+            .await;
+            server.api.file_graph("/w").await.unwrap()
+        });
+        assert_eq!(graph.symbols, [1, 1]);
+        assert_eq!((graph.links.len(), graph.links[0].used), (1, 1));
     }
 
     #[test]

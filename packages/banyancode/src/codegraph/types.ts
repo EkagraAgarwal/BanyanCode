@@ -99,6 +99,18 @@ export type CodegraphEdge = {
   kind: CodegraphEdgeKind
 }
 
+/**
+ * Aggregated code-map view of the graph: one tuple per file in path order
+ * (id, path, language, size in bytes, symbol count), the link kinds in the
+ * order `links` indexes them, and flat link totals — four numbers per entry:
+ * using-file index, used-file index, kind index, symbol-link count.
+ */
+export interface CodegraphFileMap {
+  files: Array<[id: string, path: string, language: string, sizeBytes: number, symbols: number]>
+  kinds: string[]
+  links: number[]
+}
+
 export interface CodegraphMeta {
   graphBuiltAt: number
   graphVersion: number

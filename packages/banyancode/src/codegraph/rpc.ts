@@ -76,6 +76,23 @@ export const EdgesOutput = Schema.Struct({
   nextCursor: Schema.optional(Schema.String),
 })
 
+/**
+ * One small answer for the code map: every file with its symbol count, plus
+ * file-to-file link totals. `links` is flat, four numbers per entry: index of
+ * the using file, index of the used file, index into `kinds`, and how many
+ * symbol links that aggregates. When `unchanged` is true the client already
+ * holds this exact answer at `version` and the arrays are empty.
+ */
+export const MapOutput = Schema.Struct({
+  version: Schema.String,
+  unchanged: Schema.Boolean,
+  files: Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.String, Schema.Number, Schema.Number])),
+  kinds: Schema.Array(Schema.String),
+  links: Schema.Array(Schema.Number),
+}).annotate({ identifier: "Banyan.CodegraphMap" })
+
+export type MapOutput = typeof MapOutput.Type
+
 export const FilesOutput = Schema.Struct({
   files: Schema.Array(CodegraphFile),
   nextCursor: Schema.optional(Schema.String),
@@ -135,6 +152,19 @@ export const Definition = Rpc.define({
     edges: {
       input: Schema.Struct({ cursor: Schema.optional(Schema.String), limit: Schema.optional(Schema.Number) }),
       output: EdgesOutput,
+    },
+    /**
+     * Code-map aggregate — everything the desktop code map draws (files,
+     * per-file symbol counts, file-to-file link totals) in one small answer.
+     * It sits next to `nodes`/`edges` because it replaces the client's own
+     * sum over those two raw dumps: downloading every symbol and symbol link
+     * only to count them took seconds, so the service now reads the same rows
+     * in pages and sums them here, behind a version handshake (`unchanged`).
+     */
+    map: {
+      /** The version the client already holds, if any. */
+      input: Schema.Struct({ version: Schema.optional(Schema.String) }),
+      output: MapOutput,
     },
     files: {
       input: Schema.Struct({ cursor: Schema.optional(Schema.String), limit: Schema.optional(Schema.Number) }),

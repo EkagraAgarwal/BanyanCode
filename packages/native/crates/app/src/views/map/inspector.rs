@@ -58,9 +58,12 @@ impl CodeMap {
 
         let stats = {
             let used = if node.degree_in == 1 { "1 file".to_string() } else { format!("{} files", node.degree_in) };
-            let symbols = self.symbols.in_file(ix).len();
-            let sym = if symbols == 1 { "1 symbol".to_string() } else { format!("{symbols} symbols") };
-            format!("Used by {used} \u{b7} {sym}")
+            let symbols = match self.symbols.in_file(ix).len() {
+                _ if !self.symbols.known() => String::new(),
+                1 => " \u{b7} 1 symbol".to_owned(),
+                many => format!(" \u{b7} {many} symbols"),
+            };
+            format!("Used by {used}{symbols}")
         };
         let touched = if self.edited.contains(&ix) {
             let text = match self.notes.get(&ix) {

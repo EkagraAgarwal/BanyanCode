@@ -138,6 +138,7 @@ describe("codegraph rpc definition", () => {
         "nodes",
         "edges",
         "files",
+        "map",
         "staleness",
         "autoUpdate.status",
         "autoUpdate.flush",

@@ -12,6 +12,7 @@
 //! * [`seen`]: what happened in a session while the user was away.
 //! * [`demo`]: a scripted session that needs no server and no model.
 //! * [`estimate`]: likely cost of a new run from finished sessions.
+//! * [`file_graph`]: the code graph added up per file.
 //! * [`stress`]: made-up sessions of any size, for timings and tests.
 //! * [`update`]: updates of an app the Windows setup program installed.
 //! * [`watch`]: pulse (stuck agents) and fuel (usage forecast), pure readings over the store.
@@ -25,6 +26,7 @@ pub mod estimate;
 pub mod events;
 #[cfg(test)]
 mod fake_server;
+pub mod file_graph;
 pub mod find;
 pub mod goal;
 pub mod index;
@@ -48,6 +50,7 @@ pub mod watch;
 pub use api::{Api, ApiError};
 pub use discovery::Endpoint;
 pub use events::{Event, StreamItem};
+pub use file_graph::{FileGraph, FileLink, LinkKind};
 pub use model::*;
 pub use place::Place;
 pub use store::{Change, RunState, Store};
