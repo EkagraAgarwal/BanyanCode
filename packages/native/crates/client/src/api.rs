@@ -49,6 +49,8 @@ pub struct ApiError {
     /// The server's error tag, or `Network`, `Timeout` or `Decode`.
     pub kind: String,
     pub message: String,
+    /// A worktree still holds uncommitted changes, so only a forced removal deletes it.
+    pub force_required: bool,
 }
 
 impl fmt::Display for ApiError {
@@ -61,7 +63,7 @@ impl std::error::Error for ApiError {}
 
 impl ApiError {
     pub(crate) fn new(kind: &str, message: impl Into<String>) -> Self {
-        Self { status: None, kind: kind.into(), message: message.into() }
+        Self { status: None, kind: kind.into(), message: message.into(), force_required: false }
     }
 
     /// The service answers, but is not done starting: itself, or the plugins of a folder it just opened.
@@ -87,6 +89,7 @@ impl ApiError {
         let nested = || body.get("data")?.get("message")?.as_str().filter(|text| !text.is_empty());
         Self {
             status: Some(status),
+            force_required: body.pointer("/data/forceRequired") == Some(&Value::Bool(true)),
             // RPC failures carry `type`; everything else carries `_tag`.
             kind: text("type").or_else(|| text("_tag")).or_else(|| text("name")).unwrap_or("Http").into(),
             message: match text("message").or_else(nested) {
@@ -1120,6 +1123,9 @@ mod tests {
         let error = ApiError::response(400, body);
         assert_eq!(error.to_string(), "Worktree destination already exists: /w");
         assert_eq!(error.kind, "WorktreeError");
+        assert!(!error.force_required);
+        let body = br#"{"name":"WorktreeError","data":{"message":"contains modified files","forceRequired":true}}"#;
+        assert!(ApiError::response(400, body).force_required);
     }
 
     #[test]

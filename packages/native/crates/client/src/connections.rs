@@ -448,7 +448,7 @@ fn unreadable() -> ApiError {
 }
 
 fn redact(error: ApiError, key: &SecretKey) -> ApiError {
-    ApiError { status: error.status, kind: key.scrub(&error.kind), message: key.scrub(&error.message) }
+    ApiError { kind: key.scrub(&error.kind), message: key.scrub(&error.message), ..error }
 }
 
 fn string(value: &Value, key: &str) -> Option<String> {
@@ -1130,8 +1130,12 @@ mod tests {
     #[test]
     fn a_key_never_appears_in_an_error() {
         let key = SecretKey::new("sk-test-never-print-me");
-        let error =
-            ApiError { status: Some(401), kind: "AuthError".into(), message: "rejected sk-test-never-print-me".into() };
+        let error = ApiError {
+            status: Some(401),
+            kind: "AuthError".into(),
+            message: "rejected sk-test-never-print-me".into(),
+            force_required: false,
+        };
         let redacted = redact(error, &key);
         assert!(!redacted.to_string().contains("sk-test-never-print-me"));
         assert!(!redacted.kind.contains("sk-test-never-print-me"));
