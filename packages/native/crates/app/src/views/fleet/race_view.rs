@@ -204,12 +204,15 @@ impl Fleet {
 
     pub(super) fn cycle_model(&mut self, lane: usize, cx: &mut Context<Self>) {
         let models = model_refs(&self.state.read(cx).store);
-        let Some(plan) = self.lane_plans.get_mut(lane) else { return };
         if models.is_empty() {
             return;
         }
-        let at = plan.model.as_ref().and_then(|model| models.iter().position(|candidate| candidate == model));
-        plan.model = Some(models[at.map_or(0, |ix| (ix + 1) % models.len())].clone());
+        {
+            let Some(plan) = self.lane_plans.get_mut(lane) else { return };
+            let at = plan.model.as_ref().and_then(|model| models.iter().position(|candidate| candidate == model));
+            plan.model = Some(models[at.map_or(0, |ix| (ix + 1) % models.len())].clone());
+        }
+        self.refresh_lane_estimates(cx);
     }
 
     pub(super) fn cycle_agent(&mut self, lane: usize, cx: &mut Context<Self>) {
@@ -222,9 +225,12 @@ impl Fleet {
             options.extend(source.iter().map(|agent| Some(agent.id.clone())));
             options
         };
-        let Some(plan) = self.lane_plans.get_mut(lane) else { return };
-        let at = agents.iter().position(|agent| agent == &plan.agent).unwrap_or(0);
-        plan.agent = agents[(at + 1) % agents.len()].clone();
+        {
+            let Some(plan) = self.lane_plans.get_mut(lane) else { return };
+            let at = agents.iter().position(|agent| agent == &plan.agent).unwrap_or(0);
+            plan.agent = agents[(at + 1) % agents.len()].clone();
+        }
+        self.refresh_lane_estimates(cx);
     }
 
     pub(super) fn start_race(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -4,6 +4,7 @@ use banyan_client::Id;
 use banyan_scene::tree::Growth;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Hsla, ImageSource, Role, SharedString, Window, div, img, px};
@@ -49,6 +50,8 @@ impl Row {
         if live && root.is_some_and(|spend| spend.waiting.contains(id)) {
             card.words = "Paused at the spending limit".to_owned();
             card.bucket = Bucket::NeedsYou;
+            // It is meant to be silent.
+            card.quiet = None;
         }
         let model = session.info.model.as_ref().map(|model| {
             let name = state.store.model(model).map_or(model.id.as_str(), |known| known.name.as_str());
@@ -322,12 +325,28 @@ impl Fleet {
         let open = self.open_rows.contains(&card.id);
         let pointed = self.state.read(cx).pointed.as_ref() == Some(&card.id);
         let toggled = card.id.clone();
+        let action_text = card.quiet.clone().unwrap_or_else(|| card.words.clone());
+        let action_tip = card.quiet.as_ref().map(|_| format!("Last action: {}", card.words));
+        let quiet_id = card.id.clone();
+        // An id is what lets a plain line carry a tooltip, and it changes the
+        // element type, so the quiet line is built as its own element here.
+        let action = match action_tip {
+            Some(tip) => div()
+                .id(SharedString::from(format!("fleet-quiet-{quiet_id}")))
+                .truncate()
+                .text_sm()
+                .text_color(tone(p, card))
+                .child(action_text)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element(),
+            None => div().truncate().text_sm().text_color(tone(p, card)).child(action_text).into_any_element(),
+        };
         let text = v_flex()
             .flex_1()
             .min_w_0()
             .child(div().truncate().font_medium().child(card.title.clone()))
             .child(div().truncate().text_xs().text_color(p.muted).child(row.role.clone()))
-            .child(div().truncate().text_sm().text_color(tone(p, card)).child(card.words.clone()))
+            .child(action)
             .when(self.narrow, |text| {
                 text.child(div().truncate().text_xs().text_color(p.muted).child(spent(card).join(", ")))
             });
@@ -534,6 +553,9 @@ pub fn look(p: Palette, card: &CardData, cx: &App) -> Look {
 }
 
 pub fn tone(p: Palette, card: &CardData) -> Hsla {
+    if card.quiet.is_some() {
+        return p.amber;
+    }
     match card.bucket {
         Bucket::Working => p.lime,
         Bucket::NeedsYou => p.amber,

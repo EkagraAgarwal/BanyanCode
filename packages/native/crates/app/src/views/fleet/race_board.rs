@@ -1,5 +1,7 @@
 //! The race board: lane cards, the start panel, compare and merge preview.
 
+use std::hash::{Hash, Hasher};
+
 use banyan_client::model::*;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -15,6 +17,55 @@ use super::race_view::{DemoLaneView, LanePlan, MergePreview, RaceView};
 use super::short_model;
 use super::{Fleet, card};
 
+/// What one lane is expected to cost, as worked out when the lanes change.
+enum LaneCost {
+    Free,
+    Known(banyan_client::estimate::Range),
+    // A rough range's numbers are never shown, only that it is a guess.
+    Rough,
+    Unknown,
+}
+
+fn agents_label(count: usize) -> String {
+    if count == 1 { "1 agent".to_owned() } else { format!("{count} agents") }
+}
+
+fn lane_cost_line(cost: &LaneCost) -> String {
+    match cost {
+        LaneCost::Free => "No cost".to_owned(),
+        LaneCost::Known(range) => {
+            format!("About ${:.2} to ${:.2}, from {} earlier runs", range.low, range.high, range.from)
+        }
+        LaneCost::Rough => "A rough guess from other models".to_owned(),
+        LaneCost::Unknown => "No earlier runs to estimate from".to_owned(),
+    }
+}
+
+/// The words above the Start button, summed from the lane ranges.
+///
+/// A lane with no estimate keeps the total from being said at all, because a
+/// partial sum would read as the whole run's cost. A rough lane makes the
+/// whole total a rough guess, so no numbers are shown for it.
+fn lane_cost_total(costs: &[LaneCost]) -> Option<String> {
+    if costs.is_empty() || costs.iter().any(|cost| matches!(cost, LaneCost::Unknown)) {
+        return None;
+    }
+    if costs.iter().all(|cost| matches!(cost, LaneCost::Free)) {
+        return Some(format!("No cost for {}", agents_label(costs.len())));
+    }
+    if costs.iter().any(|cost| matches!(cost, LaneCost::Rough)) {
+        return Some("A rough guess from other models".to_owned());
+    }
+    let (mut low, mut high) = (0.0, 0.0);
+    for cost in costs {
+        if let LaneCost::Known(range) = cost {
+            low += range.low;
+            high += range.high;
+        }
+    }
+    Some(format!("Likely ${low:.2} to ${high:.2} for {}", agents_label(costs.len())))
+}
+
 impl Fleet {
     pub(super) fn race_button(&mut self, _p: Palette, playhead: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         Button::new("fleet-start-race")
@@ -26,9 +77,86 @@ impl Fleet {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.ensure_lane_plans(cx);
                 this.race_panel_open = !this.race_panel_open;
+                if this.race_panel_open {
+                    this.refresh_lane_estimates(cx);
+                }
                 cx.notify();
             }))
             .into_any_element()
+    }
+
+    /// Works out the likely cost words for the lanes as they stand now.
+    ///
+    /// Called when the lanes change and when the store changes behind the
+    /// open panel, never from drawing the panel. A stamp over the finished
+    /// priced sessions and the catalog prices keeps a store event that
+    /// changed neither from redoing the arithmetic.
+    pub(super) fn refresh_lane_estimates(&mut self, cx: &mut Context<Self>) {
+        if self.lane_plans.is_empty() {
+            self.lane_estimate_lines.clear();
+            self.lane_estimate_total = None;
+            self.lane_estimate_models.clear();
+            self.lane_estimate_stamp = 0;
+            return;
+        }
+        let (effective, stamp) = {
+            let state = self.state.read(cx);
+            let store = &state.store;
+            let active_model =
+                state.active.as_ref().and_then(|id| store.session(id)).and_then(|known| known.info.model.clone());
+            let effective: Vec<Option<ModelRef>> =
+                self.lane_plans.iter().map(|plan| plan.model.clone().or_else(|| active_model.clone())).collect();
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            effective.hash(&mut hasher);
+            for known in store.sessions.values() {
+                let info = &known.info;
+                // The same finished-and-priced test the estimate itself uses,
+                // so a live cost still growing does not stir the panel.
+                if info.cost.is_finite() && info.cost > 0.0 && (info.outcome.is_some() || info.time.idle.is_some()) {
+                    info.cost.to_bits().hash(&mut hasher);
+                    info.time.updated.to_bits().hash(&mut hasher);
+                    info.model.hash(&mut hasher);
+                }
+            }
+            for listed in &store.models {
+                listed.id.hash(&mut hasher);
+                listed.provider.hash(&mut hasher);
+                for cost in &listed.cost {
+                    cost.input.to_bits().hash(&mut hasher);
+                    cost.output.to_bits().hash(&mut hasher);
+                }
+            }
+            (effective, hasher.finish())
+        };
+        if stamp == self.lane_estimate_stamp
+            && effective == self.lane_estimate_models
+            && self.lane_estimate_lines.len() == self.lane_plans.len()
+        {
+            return;
+        }
+        let (lines, total) = {
+            let state = self.state.read(cx);
+            let store = &state.store;
+            let mut costs: Vec<LaneCost> = Vec::with_capacity(effective.len());
+            for model in &effective {
+                let cost = match model {
+                    Some(model) if banyan_client::estimate::is_free(&store.models, model) => LaneCost::Free,
+                    Some(model) => match banyan_client::estimate::estimate_for_store(store, Some(model)) {
+                        Some(range) if range.rough => LaneCost::Rough,
+                        Some(range) => LaneCost::Known(range),
+                        None => LaneCost::Unknown,
+                    },
+                    None => LaneCost::Unknown,
+                };
+                costs.push(cost);
+            }
+            let lines: Vec<String> = costs.iter().map(lane_cost_line).collect();
+            (lines, lane_cost_total(&costs))
+        };
+        self.lane_estimate_lines = lines;
+        self.lane_estimate_total = total;
+        self.lane_estimate_models = effective;
+        self.lane_estimate_stamp = stamp;
     }
 
     pub(super) fn race_panel(&mut self, p: Palette, playhead: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -52,6 +180,7 @@ impl Fleet {
                     if default_model.is_empty() { "Session model".to_owned() } else { default_model.clone() }
                 });
             let agent_text = plan.agent.clone().unwrap_or_else(|| "Default agent".to_owned());
+            let estimate_line = self.lane_estimate_lines.get(ix).cloned();
             let row = h_flex()
                 .gap_2()
                 .items_center()
@@ -82,7 +211,11 @@ impl Fleet {
                         .into_any_element(),
                 )
                 .child(div().text_xs().text_color(p.faint).child("new folder"));
-            rows = rows.child(row);
+            let mut lane_view = v_flex().gap_1().child(row);
+            if let Some(line) = estimate_line {
+                lane_view = lane_view.child(div().pl(px(72.)).text_xs().text_color(p.muted).child(line));
+            }
+            rows = rows.child(lane_view);
         }
         let project = self.active_project(cx);
         let main_dir = self.main_dir_for(&project, cx);
@@ -127,6 +260,7 @@ impl Fleet {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.lane_plans.len() > 2 {
                                     this.lane_plans.pop();
+                                    this.refresh_lane_estimates(cx);
                                 }
                                 cx.notify();
                             }))
@@ -146,6 +280,7 @@ impl Fleet {
                                         None => LanePlan { model: None, agent: None },
                                     };
                                     this.lane_plans.push(next);
+                                    this.refresh_lane_estimates(cx);
                                 }
                                 cx.notify();
                             }))
@@ -153,6 +288,9 @@ impl Fleet {
                     ),
             )
             .child(div().text_sm().text_color(p.muted).child(note))
+            .when_some(self.lane_estimate_total.clone(), |view, total| {
+                view.child(div().text_sm().text_color(p.muted).child(total))
+            })
             .child(
                 h_flex().gap_2().child(
                     Button::new("fleet-race-start")

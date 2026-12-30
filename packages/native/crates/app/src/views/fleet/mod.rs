@@ -45,6 +45,12 @@ pub struct Fleet {
     race_task: Entity<InputState>,
     race_panel_open: bool,
     lane_plans: Vec<LanePlan>,
+    /// Likely cost words per lane, worked out when the lanes change so the
+    /// panel itself never does the arithmetic while drawing.
+    lane_estimate_lines: Vec<String>,
+    lane_estimate_total: Option<String>,
+    lane_estimate_models: Vec<Option<ModelRef>>,
+    lane_estimate_stamp: u64,
     races: Vec<LocalRace>,
     winners: HashMap<String, Id>,
     diffs: HashMap<Id, Vec<FileDiff>>,
@@ -71,13 +77,18 @@ impl Fleet {
         let race_task = cx.new(|cx| InputState::new(window, cx).placeholder("Describe the task for every lane"));
         let portraits = cx.new(|_| Portraits::default());
         cx.observe(&portraits, |_, _, cx| cx.notify()).detach();
-        let subscriptions = vec![cx.subscribe_in(&state, window, |this, _, signal, window, cx| match signal {
-            Signal::Active | Signal::Store(banyan_client::Change::Sessions) => {
-                this.refresh_remote(window, cx);
-                cx.notify();
+        let subscriptions = vec![cx.subscribe_in(&state, window, |this, _, signal, window, cx| {
+            if this.race_panel_open {
+                this.refresh_lane_estimates(cx);
             }
-            Signal::Done(_) | Signal::Notice(_) => {}
-            _ => cx.notify(),
+            match signal {
+                Signal::Active | Signal::Store(banyan_client::Change::Sessions) => {
+                    this.refresh_remote(window, cx);
+                    cx.notify();
+                }
+                Signal::Done(_) | Signal::Notice(_) => {}
+                _ => cx.notify(),
+            }
         })];
         let tick = cx.spawn(async move |this, cx| {
             loop {
@@ -118,6 +129,10 @@ impl Fleet {
             race_task,
             race_panel_open: false,
             lane_plans: Vec::new(),
+            lane_estimate_lines: Vec::new(),
+            lane_estimate_total: None,
+            lane_estimate_models: Vec::new(),
+            lane_estimate_stamp: 0,
             races: Vec::new(),
             winners: HashMap::new(),
             diffs: HashMap::new(),
