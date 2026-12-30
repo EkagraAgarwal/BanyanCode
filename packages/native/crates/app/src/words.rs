@@ -132,6 +132,12 @@ pub fn local_offset(at: Millis) -> Millis {
     }
 }
 
+/// A word with its first letter large, for the start of a label.
+pub fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 /// Whether a path belongs to a test: a folder or a word of its name says test or spec, as in
 /// `tests/a.rs`, `a.test.ts`, `test_a.py`, `a_test.go` or `ATest.java`. `latest.ts` is not one.
 pub fn is_test(path: &str) -> bool {

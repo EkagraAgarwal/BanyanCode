@@ -2,7 +2,7 @@
 //! who touched it, and the files it imports and is imported by.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, SharedString, div, px, uniform_list};
 
@@ -11,14 +11,26 @@ use crate::state::Stage;
 use crate::theme::Palette;
 use crate::words;
 
-const ROW: f32 = 28.0;
+pub(super) const ROW: f32 = 28.0;
+/// Width of the panel beside the map.
+pub(super) const PANEL: f32 = 260.0;
 /// Rows shown per list before the rest collapse into one line.
-const CAP: usize = 100;
+pub(super) const CAP: usize = 100;
 
 #[derive(Clone)]
-enum InspRow {
+pub(super) enum InspRow {
     Head(String),
-    File { ix: u32, name: String, folder: String, path: String },
+    File {
+        ix: u32,
+        name: String,
+        folder: String,
+        path: String,
+    },
+    /// `placed` rows name the file; the others are already under it.
+    Symbol {
+        ix: u32,
+        placed: bool,
+    },
     More(String),
     Empty(&'static str),
 }
@@ -38,12 +50,15 @@ impl CodeMap {
         let Some(graph) = self.graph.clone() else { return empty };
         let Some(ix) = self.selected else { return empty };
         let Some(node) = graph.nodes.get(ix as usize) else { return empty };
+        if let Some(symbol) = self.symbol {
+            return self.panel(self.symbol_header(symbol, p, cx), self.symbol_rows(symbol), p, cx);
+        }
         let moment = self.state.read(cx).moment();
         let folder = folder_of(&node.path);
 
         let stats = {
             let used = if node.degree_in == 1 { "1 file".to_string() } else { format!("{} files", node.degree_in) };
-            let symbols = self.symbols.get(ix as usize).copied().unwrap_or(0);
+            let symbols = self.symbols.in_file(ix).len();
             let sym = if symbols == 1 { "1 symbol".to_string() } else { format!("{symbols} symbols") };
             format!("Used by {used} \u{b7} {sym}")
         };
@@ -59,7 +74,7 @@ impl CodeMap {
                     .text_xs()
                     .text_color(p.muted)
                     .child(format!(
-                        "{} {} \u{b7} {}",
+                        "{} \u{b7} {} \u{b7} {} ago",
                         note.who,
                         note.what,
                         words::duration((moment - note.at).max(0.0))
@@ -183,7 +198,28 @@ impl CodeMap {
                 }),
         );
 
+        let defined = self.symbols.in_file(ix);
+        if !defined.is_empty() {
+            let tab = |id: &'static str, label: &'static str, on: bool| {
+                Button::new(id).ghost().xsmall().label(label).selected(self.list_symbols == on).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.list_symbols = on;
+                        this.insp_scroll.scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
+                        cx.notify();
+                    },
+                ))
+            };
+            header = header.child(h_flex().mt_1().gap_1().child(tab("map-insp-links", "Files", false)).child(tab(
+                "map-insp-symbols",
+                "Symbols",
+                true,
+            )));
+        }
         let mut rows: Vec<InspRow> = Vec::new();
+        if self.list_symbols && !defined.is_empty() {
+            rows.extend(defined.iter().map(|ix| InspRow::Symbol { ix: *ix, placed: false }));
+            return self.panel(header, rows, p, cx);
+        }
         rows.push(InspRow::Head(format!("Imports {}", self.insp_out.len())));
         if self.insp_out.is_empty() {
             rows.push(InspRow::Empty("Imports nothing."));
@@ -219,8 +255,13 @@ impl CodeMap {
             }
         }
 
+        self.panel(header, rows, p, cx)
+    }
+
+    /// The header over the rows it is about.
+    fn panel(&self, header: impl IntoElement, rows: Vec<InspRow>, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
-            .w(px(220.))
+            .w(px(PANEL))
             .when(self.crowded(), |panel| panel.w_full())
             .h_full()
             .flex_none()
@@ -273,6 +314,7 @@ impl CodeMap {
                 .text_color(p.faint)
                 .child(*text)
                 .into_any_element(),
+            InspRow::Symbol { ix, placed } => self.symbol_row(*ix, *placed, p, cx),
             InspRow::File { ix, name, folder, path } => {
                 let ix = *ix;
                 Button::new(SharedString::from(format!("map-insp-file-{ix}")))

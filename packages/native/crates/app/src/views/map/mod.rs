@@ -10,6 +10,8 @@ mod legend;
 mod paths;
 #[allow(dead_code)]
 mod reveal;
+mod symbol_panel;
+mod symbols;
 mod toolbar;
 
 use std::cell::Cell;
@@ -36,6 +38,7 @@ use gpui_kit::{
 };
 
 use self::city::{City, Shape};
+use self::symbols::Symbols;
 use crate::paint::{Shapes, mix, turn_to};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, Stage};
@@ -45,6 +48,10 @@ use crate::words;
 /// How long a touched file stays lit, in milliseconds.
 const TOUCH_MS: Millis = 8_000.0;
 const MAX_HITS: usize = 8;
+/// Files get this many of the results when symbols match as well.
+const FILE_HITS: usize = 5;
+/// How long the lines of a new selection take to reach the files at their other end.
+const REACH: Duration = Duration::from_millis(260);
 /// How often to ask whether the service is done building.
 const BUILD_POLL: Duration = Duration::from_millis(700);
 /// How long after a camera move the map waits before it draws the full picture again.
@@ -81,9 +88,7 @@ pub struct CodeMap {
     last: Instant,
     load: Load,
     graph: Option<Rc<Graph>>,
-    symbols: Vec<u32>,
-    /// How many files use the most used one.
-
+    symbols: Rc<Symbols>,
     /// Height of the highest block, in world units.
     tallest: f32,
     task: Option<Task<()>>,
@@ -96,6 +101,8 @@ pub struct CodeMap {
     fitted: bool,
     /// The view the whole map was last fitted to, until the user moves the camera.
     fitted_to: Option<V2>,
+    /// The file the view was last fitted around. None means the whole map.
+    fitted_on: Option<u32>,
     was_map: bool,
     /// The transcripts changed since the last frame.
     stale: bool,
@@ -127,7 +134,15 @@ pub struct CodeMap {
     floors_of: Rc<Vec<u32>>,
     drag: Option<Drag>,
     hover: Option<Hover>,
+    /// The files linked to the hovered one, true for those it imports.
+    hover_links: Option<(u32, Vec<(u32, bool)>)>,
     selected: Option<u32>,
+    /// The symbol of the selected file that is open; the lines then show only its own links.
+    symbol: Option<u32>,
+    /// The file panel lists symbols instead of links.
+    list_symbols: bool,
+    /// When the selection last changed, for its lines growing out.
+    selected_at: Instant,
     /// Step of each involved file from the selection or the break seeds.
     steps: HashMap<u32, u8>,
     /// What the selection imports and what imports it, strongest first. Filled by `compute_insp`.
@@ -144,7 +159,7 @@ pub struct CodeMap {
     faint_edges: Vec<Edge>,
     /// The search field has text and its results are showing.
     search_live: bool,
-    hits: Vec<u32>,
+    hits: Vec<Hit>,
     hit_ix: usize,
     touches: Vec<Touch>,
     /// Wakes the map when the oldest lit file goes dark, at the moment beside it.
@@ -172,9 +187,19 @@ enum Load {
 
 struct Inputs {
     root: String,
+    /// Service ids of `files`, in the same order.
+    ids: Vec<String>,
     files: Vec<FileInput>,
     edges: Vec<EdgeInput>,
-    symbols: Vec<u32>,
+    nodes: Vec<GraphNode>,
+    links: Vec<GraphEdge>,
+}
+
+/// A search result: a file, or a symbol and the file that defines it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hit {
+    file: u32,
+    symbol: Option<u32>,
 }
 
 struct Drag {
@@ -271,6 +296,8 @@ struct OverlayKey {
     palette: u64,
     hover: Option<(u32, u32, u32)>,
     agents: u64,
+    /// The selection, and how far its lines have grown.
+    links: (u64, u32),
 }
 
 fn cam_bits(camera: &Camera) -> [u32; 8] {
@@ -379,14 +406,21 @@ fn scene_view(cam: [u32; 8], pal: u64, reduced: bool) -> u64 {
     if reduced { view ^ 0x9e37_79b9_7f4a_7c15 } else { view }
 }
 
+/// How far a new selection's lines have grown, from 0 to 1, slowing down as they arrive.
+fn reach(since: Duration) -> f32 {
+    let t = (since.as_secs_f32() / REACH.as_secs_f32()).min(1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
 fn overlay_key_of(
     graph_gen: u64,
     cam: [u32; 8],
     palette: u64,
     hover: Option<(u32, u32, u32)>,
     agents: u64,
+    links: (u64, u32),
 ) -> OverlayKey {
-    OverlayKey { graph_gen, cam, palette, hover, agents }
+    OverlayKey { graph_gen, cam, palette, hover, agents, links }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -400,7 +434,7 @@ enum LabelKind {
 
 impl CodeMap {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file or symbol"));
         let subscriptions = vec![
             cx.subscribe(&state, |this, _, signal, cx| match signal {
                 Signal::Store(Change::Inbox(_) | Change::Catalog) => {}
@@ -447,8 +481,7 @@ impl CodeMap {
             last: Instant::now(),
             load: Load::Idle,
             graph: None,
-            symbols: Vec::new(),
-
+            symbols: Rc::default(),
             tallest: 0.0,
             task: None,
             directory: String::new(),
@@ -456,6 +489,7 @@ impl CodeMap {
             root: String::new(),
             fitted: false,
             fitted_to: None,
+            fitted_on: None,
             was_map: false,
             stale: true,
             built_cam: Camera::new(v3(0.0, 0.0, 0.0), 1.0),
@@ -475,7 +509,11 @@ impl CodeMap {
             floors_of: Rc::default(),
             drag: None,
             hover: None,
+            hover_links: None,
             selected: None,
+            symbol: None,
+            list_symbols: false,
+            selected_at: Instant::now(),
             steps: HashMap::new(),
             insp_out: Vec::new(),
             insp_in: Vec::new(),
@@ -519,7 +557,9 @@ impl CodeMap {
             .spawn(async move {
                 let paths: Vec<String> = inputs.files.iter().map(|file| file.path.clone()).collect();
                 let graph = Graph::layout_framed(inputs.files, inputs.edges, 2, city_aspect());
-                let symbols = arrange_symbols(&graph, &paths, &inputs.symbols);
+                let file_of =
+                    inputs.ids.into_iter().zip(&paths).filter_map(|(id, path)| Some((id, graph.index_of(path)?)));
+                let symbols = Symbols::new(inputs.nodes, &inputs.links, &file_of.collect(), graph.nodes.len());
                 (graph, symbols, inputs.root)
             })
             .await;
@@ -534,7 +574,7 @@ impl CodeMap {
             let kept = kept.and_then(|path| graph.index_of(&path));
             this.fitted &= this.graph.is_some();
             this.graph = Some(Rc::new(graph));
-            this.symbols = symbols;
+            this.symbols = Rc::new(symbols);
             this.root = root;
             this.load = Load::Ready;
             this.graph_gen += 1;
@@ -544,6 +584,7 @@ impl CodeMap {
             this.floors_of = Rc::new(ranked);
             this.stale = true;
             this.hover = None;
+            this.hover_links = None;
             this.scene = Rc::default();
             this.overlay = Rc::default();
             // The faint Imports lines are the strongest links, chosen once.
@@ -672,11 +713,15 @@ impl CodeMap {
         }
         let first = self.graph.is_some() && !self.fitted && size.width > px(10.0);
         let resized = self.fitted && self.fitted_to.is_some_and(|size| size != self.camera.viewport);
-        if first || resized {
+        // The inspector opening makes the map narrower while the camera still flies, so that keeps flying.
+        let around = self.fitted_on.filter(|_| resized);
+        if let Some(ix) = around {
+            self.fit_around(ix);
+        } else if first || resized {
             self.fit_all();
             self.fitted = true;
         }
-        let dt = if first || resized || !effects.motion { 10.0 } else { dt };
+        let dt = if (first || resized) && around.is_none() || !effects.motion { 10.0 } else { dt };
         let camera_moving = self.camera.step(dt);
         let mut moving = camera_moving;
         let keep = (-dt * 5.0).exp();
@@ -688,7 +733,7 @@ impl CodeMap {
         let end = ends.filter(|end| (0.0..TOUCH_MS).contains(&(end - moment))).min_by(f64::total_cmp);
         self.darken_at(end, moment, cx);
         let palette = Palette::of(cx);
-        let hit = self.search_live.then(|| self.hits.get(self.hit_ix).copied()).flatten();
+        let hit = self.search_live.then(|| self.hits.get(self.hit_ix).map(|hit| hit.file)).flatten();
         let now = Instant::now();
         if cam_bits(&self.camera) != cam_bits(&self.prev_camera) {
             self.cam_changed_at = now;
@@ -747,22 +792,25 @@ impl CodeMap {
         if let Some(at) = self.hover.as_ref().map(|hover| hover.at) {
             self.hover = pick(&self.scene.blocks, at - self.pan_shift).map(|ix| Hover { at, ix });
         }
+        let reach = if effects.motion { reach(self.selected_at.elapsed()) } else { 1.0 };
+        let growing = reach < 1.0 && self.selected.is_some() && !self.break_on;
         let okey = overlay_key_of(
             self.graph_gen,
             cam,
             pal,
             self.hover.as_ref().map(|hover| (hover.ix, hover.at.x.to_bits(), hover.at.y.to_bits())),
             self.agent_sig(),
+            (self.sel_gen, reach.to_bits()),
         );
         if self.overlay_key != Some(okey.clone()) {
             self.overlay_key = Some(okey);
-            self.build_overlay(&palette, window);
+            self.build_overlay(&palette, reach, window);
         }
         if window.is_window_active() {
             // A shifted or reduced picture also needs a later frame, to rebuild
             // it in full once the camera has rested.
             let stale_picture = self.scene_reduced || self.pan_shift.x != 0.0 || self.pan_shift.y != 0.0;
-            if effects.motion && moving {
+            if effects.motion && (moving || growing) {
                 self.schedule_next_frame(window, cx);
             } else if stale_picture && self.drag.is_none() {
                 self.schedule_frame(cx);
@@ -846,6 +894,7 @@ impl CodeMap {
             .collect();
         self.camera.fit(corners.chain(roofs), 18.0);
         self.fitted_to = Some(self.camera.viewport);
+        self.fitted_on = None;
     }
 
     /// Asks the graph what is in view. The budget covers every file, so the
@@ -922,6 +971,8 @@ impl CodeMap {
     fn select(&mut self, ix: Option<u32>, cx: &mut Context<Self>) {
         self.sel_gen += 1;
         self.selected = ix;
+        self.symbol = None;
+        self.selected_at = Instant::now();
         self.path.clear();
         self.compute_insp();
         self.recompute_steps();
@@ -932,6 +983,8 @@ impl CodeMap {
     fn inspect_from(&mut self, from: u32, ix: u32, cx: &mut Context<Self>) {
         self.sel_gen += 1;
         self.selected = Some(ix);
+        self.symbol = None;
+        self.selected_at = Instant::now();
         self.path = if from == ix {
             vec![ix]
         } else {
@@ -980,6 +1033,11 @@ impl CodeMap {
         self.insp_out.clear();
         self.insp_in.clear();
         let (Some(graph), Some(sel)) = (self.graph.clone(), self.selected) else { return };
+        if let Some(symbol) = self.symbol {
+            self.insp_out = self.symbols.files(self.symbols.uses(symbol), sel);
+            self.insp_in = self.symbols.files(self.symbols.used_by(symbol), sel);
+            return;
+        }
         for edge in &graph.edges {
             if edge.from == sel {
                 self.insp_out.push((edge.to, edge.weight));
@@ -992,14 +1050,34 @@ impl CodeMap {
         self.insp_in.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
 
-    /// Centres the camera on one file, keeping the zoom if already closer.
+    /// Flies to one file, with the files its lines lead to in view.
     fn fly_to(&mut self, ix: u32, cx: &mut Context<Self>) {
-        self.fitted_to = None;
-        let Some(node) = self.graph.as_ref().map(|graph| &graph.nodes[ix as usize]) else { return };
-        self.camera.look_at(v3(node.at.x, 0.0, node.at.y));
-        self.camera.zoom.target =
-            (18.0 / node.radius.max(0.02)).clamp(20.0, 700.0).max(self.camera.zoom.value.min(700.0));
+        self.fit_around(ix);
         cx.notify();
+    }
+
+    fn fit_around(&mut self, ix: u32) {
+        /// Links past this many would only push the file itself into the distance.
+        const NEAR: usize = 24;
+        let Some(graph) = &self.graph else { return };
+        let Some(node) = graph.nodes.get(ix as usize) else { return };
+        let linked = self.insp_in.iter().take(NEAR).chain(self.insp_out.iter().take(NEAR)).map(|(ix, _)| *ix);
+        let points: Vec<V3> = linked
+            .filter(|_| self.selected == Some(ix))
+            .chain([ix])
+            .filter_map(|ix| Some((ix, graph.nodes.get(ix as usize)?)))
+            .flat_map(|(ix, node)| {
+                let (at, side) = (node.at, node.radius * SIDE);
+                let roof = side * self.floors_at(ix) as f32;
+                [v3(at.x - side, 0.0, at.y - side), v3(at.x + side, 0.0, at.y + side), v3(at.x, roof, at.y)]
+            })
+            .collect();
+        let most = (18.0 / node.radius.max(0.02)).clamp(20.0, 700.0);
+        // Names stand above the roofs and the search field covers the top.
+        self.camera.fit(points, 64.0);
+        self.camera.zoom.target = self.camera.zoom.target.min(most);
+        self.fitted_to = Some(self.camera.viewport);
+        self.fitted_on = Some(ix);
     }
 
     fn local(&self, at: Point<Pixels>) -> V2 {
@@ -1101,6 +1179,9 @@ impl CodeMap {
         if ks.key == "escape" {
             if self.search_live {
                 return self.clear_search(window, cx);
+            }
+            if self.symbol.is_some() {
+                return self.select(self.selected, cx);
             }
             if self.selected.is_some() {
                 return self.select(None, cx);
@@ -1426,7 +1507,7 @@ impl Render for CodeMap {
             .when(over, |root| {
                 // Occluded, or a click on the panel would also choose the block under it.
                 let panel = div().occlude().absolute().top_0().right_0().h_full();
-                let panel = if self.crowded() { panel.w_full() } else { panel.w(px(220.)) };
+                let panel = if self.crowded() { panel.w_full() } else { panel.w(px(inspector::PANEL)) };
                 root.child(panel.child(self.inspector(p, cx)))
             })
     }
@@ -1525,21 +1606,11 @@ fn inputs_from(directory: &str, files: Vec<GraphFile>, nodes: Vec<GraphNode>, ed
             })
             .collect(),
         edges: merged.into_iter().map(|((from, to), weight)| EdgeInput { from, to, weight: weight.max(1.0) }).collect(),
-        symbols,
+        ids: files.into_iter().map(|file| file.id).collect(),
+        nodes,
+        links: edges,
         root,
     }
-}
-
-/// Symbol counts by graph node index, found through the graph's own paths.
-fn arrange_symbols(graph: &Graph, paths: &[String], symbols: &[u32]) -> Vec<u32> {
-    let mut arranged = vec![0u32; graph.nodes.len()];
-    for (ix, path) in paths.iter().enumerate() {
-        let node = graph.index_of(path).unwrap_or(ix as u32) as usize;
-        if node < arranged.len() {
-            arranged[node] = symbols.get(ix).copied().unwrap_or(0);
-        }
-    }
-    arranged
 }
 
 /// One tool call in the open family, with the agent who made it.
@@ -2029,10 +2100,10 @@ mod tests {
         assert_ne!(base, scene_key_of(3, view, Some(4), 2, None, 1, (true, false, vec![7])));
         assert_ne!(scene_view(cam, 99, false), scene_view(cam, 99, true));
 
-        let idle = overlay_key_of(3, cam, 99, None, 7);
-        let hovering = overlay_key_of(3, cam, 99, Some((4, 10, 20)), 7);
+        let idle = overlay_key_of(3, cam, 99, None, 7, (1, 0));
+        let hovering = overlay_key_of(3, cam, 99, Some((4, 10, 20)), 7, (1, 0));
         assert_ne!(idle, hovering);
-        assert_eq!(idle, overlay_key_of(3, cam, 99, None, 7));
+        assert_eq!(idle, overlay_key_of(3, cam, 99, None, 7, (1, 0)));
     }
 
     #[test]

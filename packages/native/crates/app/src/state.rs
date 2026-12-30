@@ -496,7 +496,12 @@ impl AppState {
 
     /// Mentions a file in the chat input, ready for a question about it.
     pub fn ask(&mut self, path: &str, cx: &mut Context<Self>) {
-        cx.emit(Signal::Ask(format!("@{path} ").into()));
+        self.ask_text(&format!("@{path} "), cx);
+    }
+
+    /// Puts the start of a question in the chat input.
+    pub fn ask_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        cx.emit(Signal::Ask(text.to_owned().into()));
     }
 
     /// Goes back to before the last user message and puts its text back in the message box.
