@@ -18,12 +18,23 @@ pub struct FileInput {
     pub size: f32,
 }
 
+/// Bit for each link kind in a kind mask, in the order imports, calls, tests, then other uses.
+/// The app maps its link kinds onto these positions; this crate stays free of the client types.
+pub const KIND_IMPORT: u8 = 1 << 0;
+pub const KIND_CALL: u8 = 1 << 1;
+pub const KIND_TEST: u8 = 1 << 2;
+pub const KIND_REFERENCE: u8 = 1 << 3;
+/// Every kind counted.
+pub const ALL_KINDS: u8 = KIND_IMPORT | KIND_CALL | KIND_TEST | KIND_REFERENCE;
+
 /// Edge between files by index, already merged; `weight` counts the symbol edges it stands for.
+/// `kinds` holds the same edges split by kind, in the order above.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeInput {
     pub from: u32,
     pub to: u32,
     pub weight: f32,
+    pub kinds: [u32; 4],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +82,15 @@ pub struct Edge {
     pub weight: f32,
     /// Crosses clusters.
     pub bridge: bool,
+    /// Links between the two files split by kind, in the order imports, calls, tests, other uses.
+    pub kinds: [u32; 4],
+}
+
+impl Edge {
+    /// Whether any of the link kinds in `mask` joins these two files.
+    pub fn matches(&self, mask: u8) -> bool {
+        self.kinds.iter().enumerate().any(|(ix, count)| *count > 0 && mask & (1 << ix) != 0)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,8 +106,12 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     pub clusters: Vec<Cluster>,
     pub edges: Vec<Edge>,
-    adj: Vec<Vec<(u32, bool)>>,
-    in_adj: Vec<Vec<u32>>,
+    /// Links of each kind across the whole graph, summed over every edge.
+    pub kind_totals: [u32; 4],
+    /// Neighbours as (file, is incoming, edge index), so a kind mask can be checked without a lookup.
+    adj: Vec<Vec<(u32, bool, u32)>>,
+    /// Incoming neighbours as (file, edge index).
+    in_adj: Vec<Vec<(u32, u32)>>,
     path_map: HashMap<String, u32>,
     path_map_lower: HashMap<String, u32>,
     lower_paths: Vec<String>,
@@ -770,7 +794,12 @@ fn clean_edges(edges: Vec<EdgeInput>, n: usize) -> Vec<EdgeInput> {
     let mut valid: Vec<EdgeInput> = edges
         .into_iter()
         .filter(|edge| edge.from < bound && edge.to < bound && edge.from != edge.to)
-        .map(|edge| EdgeInput { from: edge.from, to: edge.to, weight: sanitize_weight(edge.weight) })
+        .map(|edge| EdgeInput {
+            from: edge.from,
+            to: edge.to,
+            weight: sanitize_weight(edge.weight),
+            kinds: edge.kinds,
+        })
         .collect();
     valid.sort_by_key(|edge| (edge.from, edge.to));
     let mut merged: Vec<EdgeInput> = Vec::with_capacity(valid.len());
@@ -779,6 +808,9 @@ fn clean_edges(edges: Vec<EdgeInput>, n: usize) -> Vec<EdgeInput> {
             Some(last) if last.from == edge.from && last.to == edge.to => {
                 let sum = last.weight + edge.weight;
                 last.weight = if sum.is_finite() { sum } else { f32::MAX };
+                for (total, add) in last.kinds.iter_mut().zip(edge.kinds) {
+                    *total = total.saturating_add(add);
+                }
             }
             _ => merged.push(edge),
         }
@@ -1591,26 +1623,33 @@ impl Graph {
             .max(max_r);
         }
         let cleaned = clean_edges(edges, n);
+        // Degrees and positions always use every link, so switching kinds never moves the city.
         let mut degree_in = vec![0u32; n];
         let mut degree_out = vec![0u32; n];
-        let mut adj: Vec<Vec<(u32, bool)>> = vec![Vec::new(); n];
+        let mut adj: Vec<Vec<(u32, bool, u32)>> = vec![Vec::new(); n];
         let mut out_adj: Vec<Vec<u32>> = vec![Vec::new(); n];
         let mut out_weights: Vec<Vec<f32>> = vec![Vec::new(); n];
-        let mut in_adj: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut in_adj: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
         let mut graph_edges: Vec<Edge> = Vec::with_capacity(cleaned.len());
-        for edge in cleaned.iter() {
+        let mut kind_totals = [0u32; 4];
+        for (at, edge) in cleaned.iter().enumerate() {
+            let at = at as u32;
             degree_out[edge.from as usize] += 1;
             degree_in[edge.to as usize] += 1;
             out_adj[edge.from as usize].push(edge.to);
             out_weights[edge.from as usize].push(edge.weight);
-            in_adj[edge.to as usize].push(edge.from);
-            adj[edge.from as usize].push((edge.to, false));
-            adj[edge.to as usize].push((edge.from, true));
+            in_adj[edge.to as usize].push((edge.from, at));
+            adj[edge.from as usize].push((edge.to, false, at));
+            adj[edge.to as usize].push((edge.from, true, at));
+            for (total, count) in kind_totals.iter_mut().zip(edge.kinds) {
+                *total = total.saturating_add(count);
+            }
             graph_edges.push(Edge {
                 from: edge.from,
                 to: edge.to,
                 weight: edge.weight,
                 bridge: node_cluster[edge.from as usize] != node_cluster[edge.to as usize],
+                kinds: edge.kinds,
             });
         }
         for list in adj.iter_mut() {
@@ -1812,6 +1851,7 @@ impl Graph {
             nodes,
             clusters,
             edges: graph_edges,
+            kind_totals,
             adj,
             in_adj,
             path_map,
@@ -1878,11 +1918,19 @@ impl Graph {
     }
 
     pub fn neighbours(&self, ix: u32) -> impl Iterator<Item = (u32, bool)> {
-        self.adj.get(ix as usize).into_iter().flat_map(|list| list.iter().copied())
+        self.adj
+            .get(ix as usize)
+            .into_iter()
+            .flat_map(|list| list.iter().map(|(next, incoming, _)| (*next, *incoming)))
     }
 
-    /// Files that depend on `ix`, by hop distance up to `hops`.
-    pub fn dependents(&self, ix: u32, hops: u8) -> Vec<(u32, u8)> {
+    /// The edges that count under `mask`: those with at least one link of a kind in the mask.
+    pub fn edges_for(&self, mask: u8) -> Vec<Edge> {
+        self.edges.iter().copied().filter(|edge| edge.matches(mask)).collect()
+    }
+
+    /// Files that depend on `ix` through links of the kinds in `mask`, by hop distance up to `hops`.
+    pub fn dependents_for(&self, ix: u32, hops: u8, mask: u8) -> Vec<(u32, u8)> {
         if ix as usize >= self.nodes.len() || hops == 0 {
             return Vec::new();
         }
@@ -1895,8 +1943,8 @@ impl Graph {
             if dist >= hops {
                 continue;
             }
-            for pred in self.in_adj[node as usize].iter() {
-                if !visited[*pred as usize] {
+            for (pred, at) in self.in_adj[node as usize].iter() {
+                if !visited[*pred as usize] && self.edges[*at as usize].matches(mask) {
                     visited[*pred as usize] = true;
                     out.push((*pred, dist + 1));
                     queue.push_back((*pred, dist + 1));
@@ -1907,8 +1955,13 @@ impl Graph {
         out
     }
 
-    /// Shortest dependency path between two files, either direction.
-    pub fn path_between(&self, a: u32, b: u32) -> Option<Vec<u32>> {
+    /// Files that depend on `ix`, by hop distance up to `hops`.
+    pub fn dependents(&self, ix: u32, hops: u8) -> Vec<(u32, u8)> {
+        self.dependents_for(ix, hops, ALL_KINDS)
+    }
+
+    /// Shortest dependency path between two files through links of the kinds in `mask`, either direction.
+    pub fn path_between_for(&self, a: u32, b: u32, mask: u8) -> Option<Vec<u32>> {
         let count = self.nodes.len();
         if a as usize >= count || b as usize >= count {
             return None;
@@ -1924,8 +1977,8 @@ impl Graph {
             if node == b {
                 break;
             }
-            for (next, _) in self.adj[node as usize].iter() {
-                if parent[*next as usize] == u32::MAX {
+            for (next, _, at) in self.adj[node as usize].iter() {
+                if parent[*next as usize] == u32::MAX && self.edges[*at as usize].matches(mask) {
                     parent[*next as usize] = node;
                     queue.push_back(*next);
                 }
@@ -1942,6 +1995,11 @@ impl Graph {
         }
         path.reverse();
         Some(path)
+    }
+
+    /// Shortest dependency path between two files, either direction.
+    pub fn path_between(&self, a: u32, b: u32) -> Option<Vec<u32>> {
+        self.path_between_for(a, b, ALL_KINDS)
     }
 
     /// Nearest node to a flat point within `reach`, using the spatial grid.

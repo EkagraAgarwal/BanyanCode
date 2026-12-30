@@ -322,7 +322,7 @@ impl CodeMap {
 
         // The faint import lines, before the blocks: the strongest links,
         // culled to what the view can show.
-        if self.imports_on && !asking {
+        if self.lines_on && !asking {
             let edge_color = mix(p.muted, p.bg, 0.25).opacity(0.55);
             for edge in &self.faint_edges {
                 let (a, b) = (city.at(ground(edge.from), 0.0), city.at(ground(edge.to), 0.0));
@@ -416,6 +416,9 @@ impl CodeMap {
                 .iter()
                 .filter_map(|at| {
                     let edge = graph.edges[*at as usize];
+                    if !edge.matches(self.mask_now()) {
+                        return None;
+                    }
                     let step =
                         arc_step(self.steps.get(&edge.from).copied()?, self.steps.get(&edge.to).copied()?, true)?;
                     Some((edge.weight, edge, step))
@@ -515,7 +518,7 @@ impl CodeMap {
         if let Some(hover) = hover
             && self.hover_links.as_ref().is_none_or(|links| links.0 != hover)
         {
-            let linked = graph.edges.iter().filter_map(|edge| match hover {
+            let linked = self.edges_now().iter().filter_map(|edge| match hover {
                 ix if edge.from == ix => Some((edge.to, true)),
                 ix if edge.to == ix => Some((edge.from, false)),
                 _ => None,
