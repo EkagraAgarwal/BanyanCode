@@ -44,16 +44,20 @@ pub struct PlanView {
 }
 
 impl PlanView {
-    pub fn new(state: Entity<AppState>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            cx.subscribe(&state, |this, state, signal, cx| match signal {
+            cx.subscribe_in(&state, window, |this, state, signal, window, cx| match signal {
                 Signal::Active => {
                     this.shown = state.read(cx).active.clone();
                     this.open.clear();
                     this.scroll.set_offset(Default::default());
+                    this.prepare(window, cx);
                     cx.notify();
                 }
-                Signal::Plan(id) if this.shown.as_ref() == Some(id) => cx.notify(),
+                Signal::Plan(id) if this.shown.as_ref() == Some(id) => {
+                    this.prepare(window, cx);
+                    cx.notify();
+                }
                 // The to-do list of a service without plans comes from the transcript.
                 Signal::Store(Change::Transcript(id) | Change::Session(id)) if this.shown.as_ref() == Some(id) => {
                     cx.notify()
@@ -63,7 +67,7 @@ impl PlanView {
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
         ];
         let shown = state.read(cx).active.clone();
-        Self {
+        let mut view = Self {
             state,
             scroll: ScrollHandle::new(),
             narrow: false,
@@ -71,6 +75,15 @@ impl PlanView {
             pictures: Pictures::default(),
             shown,
             _subscriptions: subscriptions,
+        };
+        view.prepare(window, cx);
+        view
+    }
+
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.shown.as_ref().and_then(|id| self.state.read(cx).plan(id));
+        if let Some(plan) = state.as_ref().and_then(|state| state.plan.as_ref()) {
+            self.pictures.prepare(plan, Palette::of(cx), window, cx);
         }
     }
 
@@ -435,7 +448,7 @@ impl Render for PlanView {
             _ => from_chat(),
         };
         let state = state.unwrap_or_default();
-        self.pictures.keep(p);
+        self.pictures.keep(p, cx);
         let body = match &state.plan {
             None if loading => div().p_6().text_sm().text_color(p.muted).child("Loading the plan").into_any_element(),
             None if todos.is_empty() => self.empty(p, cx),

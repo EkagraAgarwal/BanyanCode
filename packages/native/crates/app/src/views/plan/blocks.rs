@@ -1,48 +1,77 @@
 //! Draws the blocks a plan is made of.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use banyan_client::plan::{Block, Card, Cell, Picture, Stop, Tone};
+use banyan_client::plan::{Block, Card, Cell, Picture, Plan, Stop, Tone};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, ElementId, Hsla, Image, ImageFormat, ObjectFit, Role, SharedString, StyleRefinement, div, img,
-    px, relative,
+    AnyElement, App, Context, ElementId, Hsla, Image, ImageFormat, ObjectFit, Role, SharedString, StyleRefinement,
+    Window, div, img, px, relative,
 };
 
 use super::PlanView;
 use crate::theme::{self, Palette};
 
-/// The plan's drawings in the current colours, by element id. Each keeps what it was made from.
+/// The plan's drawings in the current colours. Each keeps what it was made from.
 #[derive(Default)]
 pub struct Pictures {
-    made: HashMap<SharedString, (Picture, Arc<Image>)>,
+    made: Vec<(Picture, Arc<Image>)>,
     palette: Option<Palette>,
 }
 
 impl Pictures {
+    /// Starts on the drawings of a plan before its page is open: the first one waits for every font of the
+    /// computer to be read. Drops the drawings that are no longer in the plan.
+    pub fn prepare(&mut self, plan: &Plan, p: Palette, window: &mut Window, cx: &mut App) {
+        self.keep(p, cx);
+        let mut wanted = Vec::new();
+        for blocks in plan.sections.iter().map(|section| &section.blocks).chain([&plan.summary]) {
+            find(blocks, &mut wanted);
+        }
+        self.made.retain(|(picture, image)| {
+            let keep = wanted.contains(&picture);
+            if !keep {
+                image.clone().remove_asset(cx);
+            }
+            keep
+        });
+        for picture in wanted {
+            self.get(picture, p).get_render_image(window, cx);
+        }
+    }
+
     /// Drops every drawing when the colours have changed.
-    pub fn keep(&mut self, p: Palette) {
+    pub fn keep(&mut self, p: Palette, cx: &mut App) {
         if self.palette != Some(p) {
-            self.made.clear();
+            self.made.drain(..).for_each(|(_, image)| image.remove_asset(cx));
             self.palette = Some(p);
         }
     }
 
-    fn get(&mut self, id: &SharedString, picture: &Picture, p: Palette) -> Arc<Image> {
-        if let Some((from, image)) = self.made.get(id)
-            && from == picture
-        {
+    fn get(&mut self, picture: &Picture, p: Palette) -> Arc<Image> {
+        if let Some((_, image)) = self.made.iter().find(|(from, _)| from == picture) {
             return image.clone();
         }
         let svg = picture.coloured(|name| theme::to_hex(colour(name, p)));
         let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
-        self.made.insert(id.clone(), (picture.clone(), image.clone()));
+        self.made.push((picture.clone(), image.clone()));
         image
+    }
+}
+
+fn find<'a>(blocks: &'a [Block], into: &mut Vec<&'a Picture>) {
+    for block in blocks {
+        match block {
+            Block::Picture(picture) => into.push(picture),
+            Block::Callout(_, blocks) | Block::Details(_, blocks) => find(blocks, into),
+            Block::Cards(cards) => cards.iter().for_each(|card| find(&card.blocks, into)),
+            Block::Prose(_) | Block::Flow(_) | Block::Meters { .. } => {}
+        }
     }
 }
 
@@ -137,7 +166,7 @@ pub fn draw(
                         .into_any_element()
                 }
                 Block::Picture(picture) => {
-                    let image = pictures.get(&id, picture, p);
+                    let image = pictures.get(picture, p);
                     div()
                         .id(id)
                         .role(Role::Image)

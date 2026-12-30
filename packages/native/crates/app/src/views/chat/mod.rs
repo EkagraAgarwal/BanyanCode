@@ -4,7 +4,7 @@ pub mod above;
 mod asks;
 mod composer;
 mod parts;
-mod picture;
+pub mod picture;
 #[allow(dead_code)]
 mod reveal;
 mod transcript;
@@ -126,6 +126,7 @@ impl Chat {
                 let state = state.read(cx);
                 let relevant = match signal {
                     // Only the tint of one card changes, not what the rows say.
+                    Signal::PointedFile => false,
                     Signal::Pointed => {
                         cx.notify();
                         false

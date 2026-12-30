@@ -576,18 +576,18 @@ impl CodeMap {
         let mut cache: HashMap<(String, bool), f32> = HashMap::new();
         let mut labels =
             route.map(|hops| self.route_names(&city, &graph, hops, &mut cache, window)).unwrap_or_default();
-        if let Some(hover) = self.hover.clone()
-            && let Some(node) = graph.nodes.get(hover.ix as usize)
+        if let Some(over) = self.over()
+            && let Some(node) = graph.nodes.get(over as usize)
         {
-            let middle = ground(hover.ix);
-            let half = half(hover.ix);
-            let roofed = self.edited.contains(&hover.ix) && !asking;
-            let h = self.drawn_height(self.floors_at(hover.ix), roofed, half);
+            let middle = ground(over);
+            let half = half(over);
+            let roofed = self.edited.contains(&over) && !asking;
+            let h = self.drawn_height(self.floors_at(over), roofed, half);
             let base = mix(cluster_color(p, &graph.clusters[node.cluster as usize]), p.bg, 0.55);
             // Lighten the block and outline its roof, where the eye is looking.
             city.tower_h(middle, half, 0.0, h, lit(base, 1.30), lit(base, 1.30));
             city.outline_at(middle, half + 2.0 / zoom, 1.8, p.text, h);
-            if self.break_on && self.break_seeds.contains(&hover.ix) {
+            if self.break_on && self.break_seeds.contains(&over) {
                 city.outline_at(middle, half + 5.0 / zoom, 1.8, p.amber, h);
             }
             let at = city.at(middle, h) - v2(0.0, half * zoom * 0.7 + 10.0);

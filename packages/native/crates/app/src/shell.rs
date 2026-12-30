@@ -23,7 +23,7 @@ use crate::state::{AppState, Connection, Signal, Stage};
 use crate::strip::Strip;
 use crate::theme::{self, Palette};
 use crate::views::{
-    chat, context_panel, find, fleet, forest, grove, insight, map, palette, plan, review, sessions, settings,
+    chat, context_panel, find, fleet, forest, grove, insight, look, map, palette, plan, review, sessions, settings,
     spend_panel, terminal, timeline, update,
 };
 
@@ -109,6 +109,7 @@ pub struct Shell {
     spend: Entity<spend_panel::SpendPanel>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
+    look: Entity<look::Look>,
     find: find::Layers,
     _subscriptions: Vec<Subscription>,
 }
@@ -138,7 +139,10 @@ impl Shell {
             // Sees shortcuts too, which never reach a key listener.
             cx.observe_keystrokes(|shell, _, _, cx| Held::end(shell, cx)),
             // A key let go in another window is not seen here.
-            cx.observe_window_activation(window, |shell, _, cx| Held::end(shell, cx)),
+            cx.observe_window_activation(window, |shell, window, cx| {
+                Held::end(shell, cx);
+                shell.look.update(cx, |look, cx| look.follow(window.modifiers(), window, cx));
+            }),
             // Shortcuts start at the focused element, so hiding a panel that had the focus must not lose it.
             cx.on_focus_lost(window, |shell, window, cx| {
                 if !window.has_active_dialog(cx) {
@@ -161,6 +165,7 @@ impl Shell {
         let map = cx.new(|cx| map::CodeMap::new(state.clone(), window, cx));
         let chat = cx.new(|cx| chat::Chat::new(state.clone(), window, cx));
         let shell = Self {
+            look: cx.new(|cx| look::Look::new(state.clone(), window, cx)),
             find: find::Layers::new(state.clone(), chat.clone(), map.clone()),
             focus,
             updates,
@@ -563,8 +568,14 @@ impl Render for Shell {
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
             .text_color(p.text)
-            .on_modifiers_changed(cx.listener(|this, keys: &ModifiersChangedEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.look.update(cx, |look, cx| look.close(cx)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, keys: &ModifiersChangedEvent, window, cx| {
                 Held::follow(this, keys.modifiers, cx);
+                this.look.update(cx, |look, cx| look.follow(keys.modifiers, window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| palette::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| settings::open(this.state.clone(), window, cx)))
@@ -640,7 +651,8 @@ impl Render for Shell {
                     .into_any_element()
             })
             .children(footers)
-            .children(overlays);
+            .children(overlays)
+            .child(self.look.clone());
         self.find.attach(root, window, cx)
     }
 }
