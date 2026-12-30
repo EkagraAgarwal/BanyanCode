@@ -259,7 +259,9 @@ async fn last_line(log: &Path) -> Option<String> {
 fn executable(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
     // npm installs a `.cmd` shim on Windows; the extensionless file next to it is a shell script.
     let names: &[&str] = if cfg!(windows) { &["banyancode.exe", "banyancode.cmd"] } else { &["banyancode"] };
-    dirs.flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|path| path.is_file())
+    // A setup install without a PATH entry still has the program beside the app.
+    let beside = std::env::current_exe().ok().and_then(|app| Some(app.parent()?.to_owned()));
+    dirs.chain(beside).flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|path| path.is_file())
 }
 
 #[cfg(test)]

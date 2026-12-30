@@ -21,4 +21,5 @@ pub mod settings_engine;
 pub mod stats;
 pub mod terminal;
 pub mod timeline;
+pub mod update;
 pub mod worktrees;

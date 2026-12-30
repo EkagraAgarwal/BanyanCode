@@ -19,13 +19,13 @@ export type ResolveOptions = {
   readonly lockTimeoutMs?: number
 }
 
-const defaultBaseUrl = `${repo}/releases/download`
+export const defaultBaseUrl = `${repo}/releases/download`
 
 function cleanVersion(raw: string | undefined) {
   return (raw ?? OPENCODE_VERSION).trim().replace(/^v/, "")
 }
 
-function usableVersion(version: string) {
+export function usableVersion(version: string) {
   return version !== "" && version !== "local" && !version.includes("..") && /^[0-9A-Za-z][0-9A-Za-z._-]*$/.test(version)
 }
 
@@ -82,7 +82,7 @@ async function fetchBytes(url: string) {
   return fetch(url, { signal: AbortSignal.timeout(300_000) })
 }
 
-async function acquireLock(lockDir: string, timeoutMs: number) {
+export async function acquireLock(lockDir: string, timeoutMs: number) {
   await mkdir(path.dirname(lockDir), { recursive: true })
   const deadline = Date.now() + timeoutMs
   while (true) {
@@ -111,7 +111,7 @@ async function acquireLock(lockDir: string, timeoutMs: number) {
 
 // The one text for every download failure that is not a missing build:
 // the user can only retry or point at a binary, so say exactly that.
-function downloadFailed(cause?: unknown) {
+export function downloadFailed(cause?: unknown) {
   return new DesktopError(
     "The desktop app download failed. Check the network connection and try again.",
     cause === undefined ? undefined : { cause },

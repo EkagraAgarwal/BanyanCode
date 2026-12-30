@@ -25,6 +25,7 @@ use crate::settings::Settings;
 use crate::state::AppState;
 use crate::state::{Signal, Stage};
 use crate::theme::Palette;
+use crate::views::settings::{self, Page};
 use card::{Bucket, CardData, Filter};
 use race_view::{LanePlan, LocalRace, MergePreview};
 
@@ -547,6 +548,16 @@ impl Fleet {
                             .disabled(playhead || total.working == 0)
                             .tooltip("Stop every running agent in this session")
                             .on_click(cx.listener(|this, _, window, cx| this.confirm_stop_all(window, cx)))
+                            .into_any_element(),
+                    )
+                    .child(
+                        Button::new("fleet-change-models")
+                            .small()
+                            .label("Change models")
+                            .tooltip("Choose the model of every agent")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                settings::open_page(this.state.clone(), Page::Agents, window, cx)
+                            }))
                             .into_any_element(),
                     )
                     .child(self.race_button(p, playhead, cx)),

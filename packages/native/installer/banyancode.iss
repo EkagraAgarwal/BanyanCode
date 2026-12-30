@@ -55,11 +55,83 @@ Source: "{#SourceDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignore
 
 [Icons]
 Name: "{group}\BanyanCode"; Filename: "{app}\banyancode-desktop.exe"; Comment: "Open the BanyanCode desktop app"
-Name: "{autodesktop}\BanyanCode"; Filename: "{app}\banyancode-desktop.exe"; Tasks: desktopshortcut
+Name: "{autodesktop}\BanyanCode"; Filename: "{app}\banyancode-desktop.exe"; Tasks: desktopshortcut; Check: not InPlace
+
+[UninstallDelete]
+Type: files; Name: "{app}\*.old-*"
 
 [Code]
 var
   TasksPageInitialized: Boolean;
+  FilesInstalled: Boolean;
+  SetAsideSuffix: String;
+
+{ /INPLACE=1 is how BanyanCode updates itself while the app and the service
+  keep running. See SetAside. }
+function InPlace: Boolean;
+begin
+  Result := ExpandConstant('{param:INPLACE|0}') = '1';
+end;
+
+function ProgramFile(Index: Integer): String;
+begin
+  case Index of
+    0: Result := ExpandConstant('{app}\banyancode-desktop.exe');
+    1: Result := ExpandConstant('{app}\banyancode.exe');
+  else
+    Result := ExpandConstant('{app}\banyan-indexer.exe');
+  end;
+end;
+
+{ Copies left by earlier updates. One that still runs cannot be deleted and
+  goes with a later update. }
+procedure DeleteSetAside;
+var
+  Found: TFindRec;
+begin
+  if FindFirst(ExpandConstant('{app}\*.old-*'), Found) then
+  try
+    repeat
+      DeleteFile(ExpandConstant('{app}\') + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+{ Windows cannot overwrite a running program but can rename it, and the
+  running copy goes on from the renamed file. Nothing has to close. }
+function SetAside: String;
+var
+  Index: Integer;
+begin
+  Result := '';
+  DeleteSetAside;
+  SetAsideSuffix := '.old-' + GetDateTimeString('yyyymmddhhnnss', #0, #0);
+  for Index := 0 to 2 do
+    if FileExists(ProgramFile(Index)) and not RenameFile(ProgramFile(Index), ProgramFile(Index) + SetAsideSuffix) then
+    begin
+      Result := 'Could not move ' + ProgramFile(Index) + ' out of the way.';
+      Exit;
+    end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if InPlace then Result := SetAside;
+end;
+
+{ A setup that stopped early must leave the old version usable. }
+procedure DeinitializeSetup;
+var
+  Index: Integer;
+begin
+  if FilesInstalled or (SetAsideSuffix = '') then Exit;
+  for Index := 0 to 2 do
+    if FileExists(ProgramFile(Index) + SetAsideSuffix) and not FileExists(ProgramFile(Index)) then
+      RenameFile(ProgramFile(Index) + SetAsideSuffix, ProgramFile(Index));
+end;
 
 function NormalizePath(Value: String): String;
 var
@@ -298,6 +370,12 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
+    FilesInstalled := True;
+    if InPlace then
+    begin
+      DeleteSetAside;
+      Exit;
+    end;
     if WizardIsTaskSelected('addtopath') then
     begin
       if HasOtherBanyanOnPath then

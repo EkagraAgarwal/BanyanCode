@@ -98,7 +98,7 @@ function resultDetail(result: { code: number; stdout: string; stderr: string }) 
 }
 
 export const setupUpdateMessage =
-  "This copy was installed by the BanyanCode setup program. Download the new setup program to update."
+  "This copy was installed by the BanyanCode setup program. Run banyancode upgrade to update it."
 
 export interface Interface {
   readonly setupInstalled: boolean
@@ -153,7 +153,7 @@ const make = Effect.gen(function* () {
       return Product.cliName
   }).pipe(Effect.orElseSucceed(() => undefined))
   // The Windows setup program puts this marker next to the executable. A setup
-  // install is updated by running the new setup program, never by npm.
+  // install is updated by running the new setup program (see desktop-setup.ts), never by npm.
   const setupInstalled = yield* Effect.gen(function* () {
     const text = yield* fs.readFileString(path.join(path.dirname(executable), "banyancode-setup.json"))
     const data: unknown = JSON.parse(text)

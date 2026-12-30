@@ -111,6 +111,14 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           Flag.withDescription("Print the desktop app path instead of opening it"),
           Flag.withDefault(false),
         ),
+        update: Flag.String("update").pipe(
+          Flag.withDescription("Update the app installed by the Windows setup program: latest, or a version"),
+          Flag.optional,
+        ),
+        check: Flag.Boolean("check").pipe(
+          Flag.withDescription("With --update, only report what is available"),
+          Flag.withDefault(false),
+        ),
       },
     }),
     Spec.make("upgrade", {

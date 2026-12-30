@@ -23,6 +23,7 @@ use crate::theme::{self, Palette, ROLES, SCHEMES};
 use crate::views::find::SHORTCUTS;
 use crate::views::palette::ACTIONS;
 use crate::views::settings_connections::{ConnectionsView, Part as ConnectionsPart};
+use crate::views::update::UpdatesGlobal;
 
 const SYSTEM_FONT: &str = "System font";
 
@@ -187,6 +188,9 @@ impl SettingsView {
             engine: None,
             _subscriptions: subscriptions,
         };
+        if let Some(updates) = cx.try_global::<UpdatesGlobal>().map(|updates| updates.0.clone()) {
+            this._subscriptions.push(cx.observe(&updates, |_, _, cx| cx.notify()));
+        }
         this.ask_service(cx);
         this
     }
@@ -755,6 +759,14 @@ impl SettingsView {
                 |s, on| s.notifications = on,
             ))
             .child(toggle(
+                "auto-update",
+                "Update by itself",
+                "Install new versions while you work, then ask for a restart. For the app from the Windows setup.",
+                settings.auto_update,
+                p,
+                |s, on| s.auto_update = on,
+            ))
+            .child(toggle(
                 "timeline",
                 "Show timeline",
                 "The time machine under the stage.",
@@ -808,6 +820,26 @@ impl SettingsView {
         page()
             .child(labelled("App version", div().text_sm().child(env!("CARGO_PKG_VERSION"))))
             .child(labelled("Service", div().text_sm().min_w_0().child(service)))
+            .children(cx.try_global::<UpdatesGlobal>().map(|updates| updates.0.clone()).map(|updates| {
+                updates.update(cx, |updates, cx| {
+                    labelled(
+                        "Updates",
+                        h_flex()
+                            .gap_3()
+                            .min_w_0()
+                            .child(div().text_sm().min_w_0().child(updates.summary()))
+                            .children(updates.button("about-update", cx))
+                            .when(updates.try_again(), |row| {
+                                row.child(
+                                    Button::new("about-update-again")
+                                        .small()
+                                        .label("Try again")
+                                        .on_click(cx.listener(|updates, _, _, cx| updates.retry(cx))),
+                                )
+                            }),
+                    )
+                })
+            }))
             .child(heading("Settings file", p))
             .child(hint(path.as_ref().map_or_else(|| "No settings folder.".to_owned(), |p| p.display().to_string()), p))
             .children(path.map(|path| {

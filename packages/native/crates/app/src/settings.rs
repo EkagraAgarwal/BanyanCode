@@ -249,6 +249,8 @@ pub struct Settings {
     pub expand_reasoning: bool,
     /// Tell me through the system when an agent finishes or needs me and the window is not in front.
     pub notifications: bool,
+    /// Install new versions while the app runs. Only an app from the Windows setup program can.
+    pub auto_update: bool,
     /// Projects opened here, most recent first.
     pub recent: Vec<String>,
     pub custom_schemes: Vec<CustomScheme>,
@@ -294,6 +296,7 @@ impl Default for Settings {
             chat_width: 440.0,
             expand_reasoning: false,
             notifications: true,
+            auto_update: true,
             recent: Vec::new(),
             custom_schemes: Vec::new(),
             font_size: 14.0,

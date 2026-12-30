@@ -4,6 +4,8 @@ import path from "node:path"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Desktop } from "../../services/desktop"
+import { DesktopSetup } from "../../services/desktop-setup"
+import { Updater } from "../../services/updater"
 
 // One conversion for every step: a rejection becomes a typed failure the
 // chain below can handle. A try/catch around `yield*` cannot be trusted
@@ -17,6 +19,14 @@ export default Runtime.handler(
   Commands.commands.desktop,
   Effect.fn("cli.desktop")(
     function* (input) {
+      if (Option.isSome(input.update)) {
+        const updater = yield* Updater.Service
+        const target = input.update.value === "latest" ? yield* updater.latest("npm") : input.update.value
+        const result = yield* attempt(() => DesktopSetup.update({ target, checkOnly: input.check }))
+        // One line of JSON: the desktop app reads it.
+        process.stdout.write(JSON.stringify(result) + EOL)
+        return
+      }
       const directory = path.resolve(Option.getOrUndefined(input.directory) ?? process.cwd())
       if (!input.path) {
         yield* attempt(() => Desktop.ensureDirectory(directory))

@@ -238,14 +238,27 @@ function verifyBinary() {
   )
 }
 
+/**
+ * Brings the app the Windows setup program installed to this version too. The binary does the work and
+ * answers at once when there is no such app. It must never fail the npm install: the app also updates itself.
+ */
+function updateInstalledApp() {
+  if (platform !== "windows") return
+  childProcess.spawnSync(targetBinary, ["desktop", "--update", packageJson.version], {
+    stdio: "ignore",
+    windowsHide: true,
+    timeout: 180_000,
+  })
+}
+
 function main() {
   const names = packageNames()
   for (const name of names) {
     try {
       copyBinary(resolveBinary(name))
-      if (verifyBinary()) return
+      if (verifyBinary()) return updateInstalledApp()
     } catch {
-      if (installPackage(name) && verifyBinary()) return
+      if (installPackage(name) && verifyBinary()) return updateInstalledApp()
     }
   }
 

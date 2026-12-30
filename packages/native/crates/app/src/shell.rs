@@ -18,6 +18,7 @@ use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
 use crate::views::{
     chat, context_panel, find, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline,
+    update,
 };
 
 actions!(
@@ -71,6 +72,7 @@ pub fn bind_keys(cx: &mut App) {
 pub struct Shell {
     state: Entity<AppState>,
     focus: FocusHandle,
+    updates: Entity<update::Updates>,
     tab_focus: [FocusHandle; Stage::ALL.len()],
     sessions: Entity<sessions::Sessions>,
     grove: Entity<grove::Grove>,
@@ -123,6 +125,9 @@ impl Shell {
             weak.update(cx, |state, cx| state.open(id, cx)).ok();
             handle.update(cx, |_, window, _| window.activate_window()).ok();
         });
+        let updates = cx.new(|cx| update::Updates::new(state.clone(), cx));
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        cx.set_global(update::UpdatesGlobal(updates.clone()));
         let focus = cx.focus_handle();
         own::attach(&state, window, cx);
         let map = cx.new(|cx| map::CodeMap::new(state.clone(), window, cx));
@@ -130,6 +135,7 @@ impl Shell {
         let shell = Self {
             find: find::Layers::new(state.clone(), chat.clone(), map.clone()),
             focus,
+            updates,
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
@@ -212,6 +218,7 @@ impl Shell {
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
                 .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
+                .children(self.updates.update(cx, |updates, cx| updates.button("title-update", cx)).map(clickable))
                 .child(clickable(self.context.clone()))
                 .children(own::titlebars(&self.state, window, cx).into_iter().map(clickable))
                 .child(clickable(
@@ -419,6 +426,7 @@ impl Render for Shell {
             }))
             .child(self.title_bar(p, window, cx))
             .children(self.connection(p, cx))
+            .children(self.updates.update(cx, |updates, cx| updates.mismatch(p, cx)))
             .child(
                 h_flex()
                     .flex_1()
