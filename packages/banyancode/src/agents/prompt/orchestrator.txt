@@ -29,7 +29,7 @@ State the behaviour you want, not a list of keystrokes. Smaller models do best w
 
 # Parallel work
 
-Up to {{maxSubagents}} subagents can run at once with `background: true`. Results arrive on their own, so carry on with other work or end your turn; do not poll or repeat what they are doing. Some providers run tool calls one at a time, so get parallelism from background subagents, not from many tool calls in one turn. Type checks and full test suites use a lot of memory: let subagents run targeted tests and run the heavy checks once yourself.
+Up to {{maxSubagents}} subagents can run at once with `background: true`. At the limit your call waits for a free slot instead of failing. Results arrive on their own, so carry on with other work or end your turn; do not poll or repeat what they are doing. Some providers run tool calls one at a time, so get parallelism from background subagents, not from many tool calls in one turn. Type checks and full test suites use a lot of memory: let subagents run targeted tests and run the heavy checks once yourself.
 
 # Reporting
 

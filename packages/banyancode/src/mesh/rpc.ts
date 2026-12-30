@@ -109,6 +109,20 @@ export const Definition = Rpc.define({
       input: Schema.Struct({ sessionID: Schema.String }),
       output: MeshStatusOutput,
     },
+    queue: {
+      input: Schema.Struct({ sessionID: Schema.String }),
+      output: Schema.Struct({
+        waiting: Schema.Array(
+          Schema.Struct({
+            callID: Schema.String,
+            sessionID: Schema.String,
+            agent: Schema.String,
+            description: Schema.optional(Schema.String),
+            since: Schema.Number,
+          }),
+        ),
+      }),
+    },
     "limits.get": {
       input: Schema.Struct({}),
       output: LimitsOutput,
@@ -154,14 +168,24 @@ export interface HandlerDeps {
   }) => Effect.Effect<void, unknown>
   /** Re-publishes the status tree after a mutation that emits no session event. */
   readonly changed?: (sessionID: string) => Effect.Effect<void>
+  /** Spawns waiting for a free slot in the tree the session belongs to, oldest first. */
+  readonly queue?: (sessionID: string) => Effect.Effect<{
+    readonly waiting: ReadonlyArray<{
+      readonly callID: string
+      readonly sessionID: string
+      readonly agent: string
+      readonly description?: string
+      readonly since: number
+    }>
+  }>
 }
 
 export const handlers = (deps: HandlerDeps): RpcHandlers<typeof Definition> => ({
   status: (input) =>
-    deps.mesh
-      .status(input.sessionID === undefined ? undefined : { sessionID: input.sessionID })
-      .pipe(Effect.orDie),
+    deps.mesh.status(input.sessionID === undefined ? undefined : { sessionID: input.sessionID }).pipe(Effect.orDie),
   sessionStatus: (input) => deps.mesh.status({ sessionID: input.sessionID, scope: "session" }).pipe(Effect.orDie),
+  queue: (input) =>
+    (deps.queue === undefined ? Effect.succeed({ waiting: [] }) : deps.queue(input.sessionID)).pipe(Effect.orDie),
   "limits.get": () => deps.mesh.limits().pipe(Effect.map(limitsOutput), Effect.orDie),
   background: (input) => deps.background(input.sessionID).pipe(Effect.orDie),
   steer: (input) => deps.mesh.steer(input).pipe(Effect.orDie),
@@ -180,9 +204,7 @@ export const handlers = (deps: HandlerDeps): RpcHandlers<typeof Definition> => (
         }
       }
       const patch = {
-        ...(input.maxSubagents === undefined
-          ? {}
-          : { banyancode_max_subagents: input.maxSubagents }),
+        ...(input.maxSubagents === undefined ? {} : { banyancode_max_subagents: input.maxSubagents }),
         ...(input.swarmMode === undefined ? {} : { banyancode_swarm_mode: input.swarmMode }),
       }
       if (deps.persist !== undefined && Object.keys(patch).length > 0) {

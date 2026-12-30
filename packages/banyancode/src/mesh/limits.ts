@@ -1,5 +1,5 @@
 import type { Permission } from "@opencode/schema/permission"
-import { Effect, Ref } from "effect"
+import { Clock, Deferred, Duration, Effect, Ref } from "effect"
 import type { Info as BanyanConfigInfo } from "../config/schema.js"
 import { AGENT, type MeshSessionSnapshot } from "./types.js"
 import { countRunningDescendants, descendantsOf, rootOf, stateOf, type LiveState } from "./status.js"
@@ -72,7 +72,9 @@ export const readLimits = (config: BanyanConfigInfo, state: LimitsState = {}): L
   }
 }
 
-export type MaxValidation = { readonly ok: true; readonly value: number } | { readonly ok: false; readonly error: string }
+export type MaxValidation =
+  | { readonly ok: true; readonly value: number }
+  | { readonly ok: false; readonly error: string }
 
 export const validateMaxSubagents = (value: number): MaxValidation => {
   if (!Number.isInteger(value) || value < 1 || value > MAX_SUBAGENTS_LIMIT) {
@@ -86,7 +88,35 @@ export interface SubagentLimitDecision {
   readonly message?: string
   readonly running: number
   readonly max: number
+  /** A denial that waiting cannot fix (background disabled, nested budget). The wait ends at once. */
+  readonly terminal?: boolean
 }
+
+/** How long a root session waits for a free subagent slot before the spawn is refused. */
+export const SUBAGENT_SLOT_WAIT_MS = 600_000
+/** Waiters recheck on this cadence, so a missed wake or a config-only limit change still lands. */
+export const SUBAGENT_SLOT_POLL_MS = 5_000
+/** Bound reservations older than this are dropped when a fresh reserve sees the child has ended. */
+export const STALE_BOUND_RESERVATION_MS = 60_000
+
+export interface SubagentWaiterInfo {
+  readonly toolCallID: string
+  readonly sessionID: string
+  readonly agent: string
+  readonly description?: string
+  readonly since: number
+}
+
+export type SubagentSlotWait =
+  | { readonly ok: true; readonly waitedMs: number }
+  | {
+      readonly ok: false
+      readonly timedOut: boolean
+      readonly waitedMs: number
+      readonly message: string
+      readonly running: number
+      readonly max: number
+    }
 
 /**
  * `permission.evaluate` decision for action `subagent`. v2's built-in subagent
@@ -114,6 +144,19 @@ export const subagentLimitDecision = (input: {
 export interface SubagentSlotReservation {
   readonly rootSessionID: string
   readonly childSessionID?: string
+  /** The session that made the call. */
+  readonly sessionID?: string
+  readonly at?: number
+}
+
+interface SubagentWaiter extends SubagentWaiterInfo {
+  readonly rootSessionID: string
+  readonly deferred: Deferred.Deferred<void, never>
+}
+
+interface SlotLedgerState {
+  readonly reservations: ReadonlyMap<string, SubagentSlotReservation>
+  readonly queue: readonly SubagentWaiter[]
 }
 
 /**
@@ -127,27 +170,61 @@ export interface SubagentSlotLedger {
   readonly reserve: (input: {
     readonly toolCallID: string
     readonly rootSessionID: string
+    readonly sessionID?: string
     readonly runningSessionIDs: ReadonlySet<string>
     readonly maxSubagents: number
+    readonly now?: number
+    /** Sessions known from fresh session data and no longer running. Only bound entries are dropped by age. */
+    readonly endedSessionIDs?: ReadonlySet<string>
   }) => Effect.Effect<SubagentLimitDecision>
+  /**
+   * Wait for a slot in first come, first served order for the tree. `attempt`
+   * re-decides from fresh data on every wake and poll and reserves atomically;
+   * only a caller whose attempt succeeds leaves the queue with a reservation.
+   */
+  readonly waitForSlot: (input: {
+    readonly toolCallID: string
+    readonly rootSessionID: string
+    readonly sessionID: string
+    readonly agent: string
+    readonly description?: string
+    readonly timeoutMs?: number
+    readonly pollMs?: number
+    readonly attempt: () => Effect.Effect<SubagentLimitDecision>
+  }) => Effect.Effect<SubagentSlotWait>
+  readonly wake: (rootSessionID?: string) => Effect.Effect<void>
+  readonly waitingFor: (rootSessionID: string) => Effect.Effect<readonly SubagentWaiterInfo[]>
+  readonly hasReservation: (toolCallID: string) => Effect.Effect<boolean>
   readonly bind: (toolCallID: string, childSessionID: string) => Effect.Effect<void>
   readonly release: (toolCallID: string) => Effect.Effect<void>
   readonly releaseChild: (childSessionID: string) => Effect.Effect<void>
+  /** Frees what a session reserved for calls that never named a child. For a session that has ended. */
+  readonly releaseUnbound: (sessionID: string) => Effect.Effect<void>
   readonly reservedFor: (rootSessionID: string) => Effect.Effect<number>
   readonly entries: Effect.Effect<ReadonlyMap<string, SubagentSlotReservation>>
 }
 
 export const makeSubagentSlotLedger = (): Effect.Effect<SubagentSlotLedger> =>
   Effect.gen(function* () {
-    const state = yield* Ref.make<ReadonlyMap<string, SubagentSlotReservation>>(new Map())
+    const state = yield* Ref.make<SlotLedgerState>({ reservations: new Map(), queue: [] })
 
     const reservedFor = (rootSessionID: string) =>
       Ref.get(state).pipe(
         Effect.map(
           (current) =>
-            [...current.values()].filter((entry) => entry.rootSessionID === rootSessionID).length,
+            [...current.reservations.values()].filter((entry) => entry.rootSessionID === rootSessionID).length,
         ),
       )
+
+    const wake: SubagentSlotLedger["wake"] = (rootSessionID) =>
+      Effect.gen(function* () {
+        const queue = (yield* Ref.get(state)).queue
+        yield* Effect.forEach(
+          queue.filter((waiter) => rootSessionID === undefined || waiter.rootSessionID === rootSessionID),
+          (waiter) => Deferred.succeed(waiter.deferred, void 0),
+          { discard: true },
+        )
+      })
 
     // A bound reservation's child is usually already in the running set: count it once. It stays counted when the
     // session list hasn't caught up with it yet.
@@ -163,60 +240,209 @@ export const makeSubagentSlotLedger = (): Effect.Effect<SubagentSlotLedger> =>
           (entry.childSessionID === undefined || !runningSessionIDs.has(entry.childSessionID)),
       ).length
 
-    const reserve: SubagentSlotLedger["reserve"] = (input) =>
-      Ref.modify(
-        state,
-        (
-          current,
-        ): readonly [SubagentLimitDecision, ReadonlyMap<string, SubagentSlotReservation>] => {
-          if (current.has(input.toolCallID)) {
-            const running = occupied(current, input.rootSessionID, input.runningSessionIDs)
-            return [{ deny: false, running, max: input.maxSubagents }, current]
-          }
-          const running = occupied(current, input.rootSessionID, input.runningSessionIDs)
-          if (running >= input.maxSubagents) {
-            return [
-              {
-                deny: true,
-                message: `Max ${input.maxSubagents} subagents reached for this orchestration tree (${running} running). Wait for a subagent to finish, increase banyancode_max_subagents, or use /max-subagents to change the limit.`,
-                running,
-                max: input.maxSubagents,
-              },
-              current,
-            ]
-          }
-          const next = new Map(current)
-          next.set(input.toolCallID, { rootSessionID: input.rootSessionID })
-          return [{ deny: false, running, max: input.maxSubagents }, next]
-        },
+    // A leaked bound entry counts until it is older than the stale window and fresh data says the child ended.
+    // Unbound entries are never dropped here: their call may still be starting.
+    const pruned = (current: SlotLedgerState, input: Parameters<SubagentSlotLedger["reserve"]>[0]) => {
+      if (input.endedSessionIDs === undefined) return current
+      const now = input.now ?? Date.now()
+      const reservations = new Map(
+        [...current.reservations].filter(([, entry]) => {
+          if (entry.rootSessionID !== input.rootSessionID) return true
+          if (entry.childSessionID === undefined || entry.at === undefined) return true
+          if (!input.endedSessionIDs?.has(entry.childSessionID)) return true
+          return now - entry.at <= STALE_BOUND_RESERVATION_MS
+        }),
       )
+      return reservations.size === current.reservations.size ? current : { ...current, reservations }
+    }
 
-    const bind: SubagentSlotLedger["bind"] = (toolCallID, childSessionID) =>
+    const reserve: SubagentSlotLedger["reserve"] = (input) =>
+      Ref.modify(state, (current): readonly [SubagentLimitDecision, SlotLedgerState] => {
+        const base = pruned(current, input)
+        const reservations = base.reservations
+        if (reservations.has(input.toolCallID)) {
+          const running = occupied(reservations, input.rootSessionID, input.runningSessionIDs)
+          return [{ deny: false, running, max: input.maxSubagents }, base]
+        }
+        const running = occupied(reservations, input.rootSessionID, input.runningSessionIDs)
+        // First come, first served per tree: while anyone waits, only the head waiter may take a freed slot.
+        const head = base.queue.find((waiter) => waiter.rootSessionID === input.rootSessionID)
+        if ((head !== undefined && head.toolCallID !== input.toolCallID) || running >= input.maxSubagents) {
+          return [
+            {
+              deny: true,
+              message: `Max ${input.maxSubagents} subagents reached for this orchestration tree (${running} running). Wait for a subagent to finish, increase banyancode_max_subagents, or use /max-subagents to change the limit.`,
+              running,
+              max: input.maxSubagents,
+            },
+            base,
+          ]
+        }
+        const next = new Map(reservations)
+        next.set(input.toolCallID, {
+          rootSessionID: input.rootSessionID,
+          sessionID: input.sessionID,
+          at: input.now ?? Date.now(),
+        })
+        return [
+          { deny: false, running, max: input.maxSubagents },
+          {
+            reservations: next,
+            queue: base.queue.filter((waiter) => waiter.toolCallID !== input.toolCallID),
+          },
+        ]
+      })
+
+    const dequeue = (toolCallID: string) =>
+      Ref.update(state, (current) => ({
+        ...current,
+        queue: current.queue.filter((waiter) => waiter.toolCallID !== toolCallID),
+      }))
+
+    const releaseInternal = (toolCallID: string) =>
       Ref.update(state, (current) => {
-        const entry = current.get(toolCallID)
-        if (entry === undefined) return current
-        const next = new Map(current)
-        next.set(toolCallID, { ...entry, childSessionID })
-        return next
+        if (!current.reservations.has(toolCallID)) return current
+        const next = new Map(current.reservations)
+        next.delete(toolCallID)
+        return { ...current, reservations: next }
+      })
+
+    const waitForSlot: SubagentSlotLedger["waitForSlot"] = (input) =>
+      Effect.gen(function* () {
+        const timeoutMs = input.timeoutMs ?? SUBAGENT_SLOT_WAIT_MS
+        const pollMs = input.pollMs ?? SUBAGENT_SLOT_POLL_MS
+        const startedAt = yield* Clock.currentTimeMillis
+        const first = yield* Deferred.make<void, never>()
+        yield* Ref.update(state, (current) =>
+          current.queue.some((waiter) => waiter.toolCallID === input.toolCallID)
+            ? current
+            : {
+                ...current,
+                queue: [
+                  ...current.queue,
+                  {
+                    toolCallID: input.toolCallID,
+                    rootSessionID: input.rootSessionID,
+                    sessionID: input.sessionID,
+                    agent: input.agent,
+                    description: input.description,
+                    since: startedAt,
+                    deferred: first,
+                  },
+                ],
+              },
+        )
+        // Interruption leaves no queue entry and no reservation behind, even if the slot was just taken.
+        const cleanup = Effect.gen(function* () {
+          yield* dequeue(input.toolCallID)
+          yield* releaseInternal(input.toolCallID)
+        })
+        const loop = (): Effect.Effect<SubagentSlotWait> =>
+          Effect.gen(function* () {
+            // Install the wake signal before the attempt, so a wake during the attempt is not missed.
+            const deferred = yield* Deferred.make<void, never>()
+            yield* Ref.update(state, (current) => ({
+              ...current,
+              queue: current.queue.map((waiter) =>
+                waiter.toolCallID === input.toolCallID ? { ...waiter, deferred } : waiter,
+              ),
+            }))
+            const decision = yield* input.attempt()
+            const waitedMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt)
+            if (!decision.deny) return { ok: true, waitedMs } satisfies SubagentSlotWait
+            if (decision.terminal === true) {
+              yield* dequeue(input.toolCallID)
+              return {
+                ok: false,
+                timedOut: false,
+                waitedMs,
+                message: decision.message ?? "Subagent spawn denied.",
+                running: decision.running,
+                max: decision.max,
+              } satisfies SubagentSlotWait
+            }
+            if (waitedMs >= timeoutMs) {
+              yield* dequeue(input.toolCallID)
+              return {
+                ok: false,
+                timedOut: true,
+                waitedMs,
+                message: `${decision.message ?? `Max ${decision.max} subagents reached.`} Waited ${Math.round(waitedMs / 1000)}s for a free slot.`,
+                running: decision.running,
+                max: decision.max,
+              } satisfies SubagentSlotWait
+            }
+            const remaining = timeoutMs - waitedMs
+            yield* Deferred.await(deferred).pipe(Effect.timeoutOption(Duration.millis(Math.min(pollMs, remaining))))
+            return yield* loop()
+          })
+        return yield* loop().pipe(Effect.onInterrupt(() => cleanup))
       })
 
     const release: SubagentSlotLedger["release"] = (toolCallID) =>
-      Ref.update(state, (current) => {
-        if (!current.has(toolCallID)) return current
-        const next = new Map(current)
-        next.delete(toolCallID)
-        return next
+      Effect.gen(function* () {
+        const rootSessionID = (yield* Ref.get(state)).reservations.get(toolCallID)?.rootSessionID
+        yield* releaseInternal(toolCallID)
+        if (rootSessionID !== undefined) yield* wake(rootSessionID)
+      })
+
+    const releaseWhere = (matches: (entry: SubagentSlotReservation) => boolean) =>
+      Effect.gen(function* () {
+        const roots = yield* Ref.modify(state, (current) => {
+          const freed = [...current.reservations.values()].filter(matches)
+          if (freed.length === 0) return [new Set<string>(), current] as const
+          const reservations = new Map([...current.reservations].filter(([, entry]) => !matches(entry)))
+          return [new Set(freed.map((entry) => entry.rootSessionID)), { ...current, reservations }] as const
+        })
+        yield* Effect.forEach(roots, (rootSessionID) => wake(rootSessionID), { discard: true })
       })
 
     const releaseChild: SubagentSlotLedger["releaseChild"] = (childSessionID) =>
+      releaseWhere((entry) => entry.childSessionID === childSessionID)
+
+    const releaseUnbound: SubagentSlotLedger["releaseUnbound"] = (sessionID) =>
+      releaseWhere((entry) => entry.childSessionID === undefined && entry.sessionID === sessionID)
+
+    const bind: SubagentSlotLedger["bind"] = (toolCallID, childSessionID) =>
       Ref.update(state, (current) => {
-        const next = new Map(
-          [...current].filter(([, entry]) => entry.childSessionID !== childSessionID),
-        )
-        return next.size === current.size ? current : next
+        const entry = current.reservations.get(toolCallID)
+        if (entry === undefined) return current
+        const next = new Map(current.reservations)
+        next.set(toolCallID, { ...entry, childSessionID })
+        return { ...current, reservations: next }
       })
 
-    return { reserve, bind, release, releaseChild, reservedFor, entries: Ref.get(state) }
+    const waitingFor: SubagentSlotLedger["waitingFor"] = (rootSessionID) =>
+      Ref.get(state).pipe(
+        Effect.map((current) =>
+          current.queue
+            .filter((waiter) => waiter.rootSessionID === rootSessionID)
+            .map((waiter) => ({
+              toolCallID: waiter.toolCallID,
+              sessionID: waiter.sessionID,
+              agent: waiter.agent,
+              ...(waiter.description === undefined ? {} : { description: waiter.description }),
+              since: waiter.since,
+            })),
+        ),
+      )
+
+    const hasReservation: SubagentSlotLedger["hasReservation"] = (toolCallID) =>
+      Ref.get(state).pipe(Effect.map((current) => current.reservations.has(toolCallID)))
+
+    return {
+      reserve,
+      waitForSlot,
+      wake,
+      waitingFor,
+      hasReservation,
+      bind,
+      release,
+      releaseChild,
+      releaseUnbound,
+      reservedFor,
+      entries: Ref.get(state).pipe(Effect.map((current) => current.reservations)),
+    }
   })
 
 /** Mutates a `permission.evaluate` event; returns the same object for easy testing. */
@@ -231,9 +457,12 @@ export const applySubagentPermissionDecision = (
     readonly sessions: ReadonlyMap<string, MeshSessionSnapshot>
     readonly live?: ReadonlyMap<string, LiveState>
     readonly maxSubagents: number
+    /** The call already holds a slot reservation, so the running count must not deny it again. */
+    readonly hasReservation?: boolean
   },
 ): typeof event => {
   if (event.action !== "subagent" || event.effect === "deny") return event
+  if (input.hasReservation === true) return event
   const decision = subagentLimitDecision({
     sessions: input.sessions,
     live: input.live,
@@ -336,6 +565,8 @@ export const subagentToolGuard = (input: {
   readonly maxSubagents: number
   readonly nestedEntry?: NestedBudgetEntry
   readonly now: number
+  /** Skip the breadth limit: the slot ledger decides it, and a root caller waits for it. */
+  readonly skipLimit?: boolean
 }): ToolGuardDecision => {
   if (input.tool !== "subagent") return { deny: false }
   // Follow-ups continue an existing child; they consume no new slot and carry
@@ -343,13 +574,16 @@ export const subagentToolGuard = (input: {
   if (input.followUpSessionID !== undefined) return { deny: false }
   const backgroundDenial = backgroundSubagentDenial(input.background, input.backgroundEnabled)
   if (backgroundDenial !== undefined) return { deny: true, message: backgroundDenial }
-  const limit = subagentLimitDecision({
-    sessions: input.sessions,
-    live: input.live,
-    sessionID: input.callerSessionID,
-    maxSubagents: input.maxSubagents,
-  })
-  if (limit.deny) return { deny: true, message: limit.message }
+  const limit =
+    input.skipLimit === true
+      ? undefined
+      : subagentLimitDecision({
+          sessions: input.sessions,
+          live: input.live,
+          sessionID: input.callerSessionID,
+          maxSubagents: input.maxSubagents,
+        })
+  if (limit?.deny === true) return { deny: true, message: limit.message }
   if (
     input.callerAgent === AGENT.coder &&
     input.targetAgent === AGENT.explore &&
