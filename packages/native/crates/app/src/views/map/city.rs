@@ -263,6 +263,11 @@ fn place_labels(cands: &[(V2, f32)], reserved: &[(V2, f32)]) -> Vec<usize> {
 
 /// How many lines "What can break" draws at most.
 const ARCS: usize = 40;
+/// Lines drawn each way from one file.
+const LINKS: usize = 300;
+
+/// Past this many links the lines draw thinner.
+const CROWD: usize = 20;
 
 impl CodeMap {
     /// Builds the scene picture. Called only when its key changed, so an idle
@@ -330,7 +335,7 @@ impl CodeMap {
             }
         }
 
-        let hit = self.search_live.then(|| self.hits.get(self.hit_ix).copied()).flatten();
+        let hit = self.search_live.then(|| self.hits.get(self.hit_ix).map(|hit| hit.file)).flatten();
         let named = self.selected.into_iter().chain(hit).chain(self.path.iter().copied());
         let mut drawn: Vec<u32> = detail.nodes.clone();
         let mut known: HashSet<u32> = drawn.iter().copied().collect();
@@ -403,9 +408,8 @@ impl CodeMap {
         }
 
         // Edges over the blocks, by mode. In break mode only edges crossing one
-        // step boundary, and only the strongest. A selection draws its own
-        // lines: what it imports in sky, what imports it in violet, and the path
-        // it was reached by in amber over both.
+        // step boundary, and only the strongest. A selection's own lines grow
+        // out from it, so they are part of the overlay.
         if self.break_on {
             let mut arcs: Vec<(f32, Edge, u8)> = detail
                 .edges
@@ -427,26 +431,6 @@ impl CodeMap {
                     1.4,
                     step_color(p, step).opacity(0.8),
                 ));
-            }
-        } else if let Some(sel) = self.selected {
-            let line = |city: &mut City, from: u32, to: u32, width: f32, color: Hsla| {
-                city.shapes.push(Shape::Line(
-                    city.at(ground(from), height(from) * 0.35),
-                    city.at(ground(to), height(to) * 0.35),
-                    width,
-                    color,
-                ));
-            };
-            for at in &detail.edges {
-                let edge = graph.edges[*at as usize];
-                if edge.from == sel {
-                    line(&mut city, edge.from, edge.to, 2.0, p.sky.opacity(0.95));
-                } else if edge.to == sel {
-                    line(&mut city, edge.from, edge.to, 2.0, p.violet.opacity(0.95));
-                }
-            }
-            for pair in self.path.windows(2) {
-                line(&mut city, pair[0], pair[1], 2.4, p.amber.opacity(0.95));
             }
         }
 
@@ -515,15 +499,67 @@ impl CodeMap {
         calm(0.55, 0.78, 0.60)
     }
 
-    /// Builds the overlay: the hovered block lit with its name, and agents.
-    /// Cheap, and the only picture a hover rebuilds.
-    pub(super) fn build_overlay(&mut self, p: &Palette, window: &Window) {
+    /// The lines of the selection, grown `reach` of the way out: what it
+    /// imports in sky, what imports it in violet, and the path it was reached
+    /// by in amber over both. With nothing selected, the hovered file shows
+    /// its own lines, thinner.
+    fn link_lines(&mut self, city: &mut City, graph: &Graph, p: &Palette, reach: f32) {
+        if self.break_on {
+            return;
+        }
+        let hover = self.hover.as_ref().map(|hover| hover.ix).filter(|_| self.selected.is_none());
+        if let Some(hover) = hover
+            && self.hover_links.as_ref().is_none_or(|links| links.0 != hover)
+        {
+            let linked = graph.edges.iter().filter_map(|edge| match hover {
+                ix if edge.from == ix => Some((edge.to, true)),
+                ix if edge.to == ix => Some((edge.from, false)),
+                _ => None,
+            });
+            self.hover_links = Some((hover, linked.take(LINKS).collect()));
+        }
+        let foot = |city: &City, ix: u32| {
+            let node = &graph.nodes[ix as usize];
+            city.at(v2(node.at.x, node.at.y), node.radius * SIDE * self.floors_at(ix) as f32 * 0.35)
+        };
+        let ray = |city: &mut City, from: u32, to: u32, width: f32, color: Hsla| {
+            let (a, b) = (foot(city, from), foot(city, to));
+            city.shapes.push(Shape::Line(a, a + (b - a) * reach, width, color));
+        };
+        if let Some(sel) = self.selected {
+            // Many lines at full weight turn into a solid fan, so a crowd draws thin.
+            let count = self.insp_in.len() + self.insp_out.len();
+            let (width, strength) = if count > CROWD { (1.1, 0.6) } else { (1.8, 0.95) };
+            // Strongest first, so a file used everywhere keeps the lines that matter.
+            for (ix, _) in self.insp_in.iter().take(LINKS).rev() {
+                ray(city, sel, *ix, width, p.violet.opacity(strength));
+            }
+            for (ix, _) in self.insp_out.iter().take(LINKS).rev() {
+                ray(city, sel, *ix, width, p.sky.opacity(strength));
+            }
+            for pair in self.path.windows(2) {
+                ray(city, pair[0], pair[1], 2.4, p.amber.opacity(0.95));
+            }
+            return;
+        }
+        let Some(hover) = hover else { return };
+        for (ix, imported) in self.hover_links.iter().flat_map(|links| &links.1) {
+            let color = if *imported { p.sky } else { p.violet };
+            let (a, b) = (foot(city, hover), foot(city, *ix));
+            city.shapes.push(Shape::Line(a, b, 1.2, color.opacity(0.7)));
+        }
+    }
+
+    /// Builds the overlay: the links, the hovered block lit with its name, and
+    /// agents. Cheap, and the only picture a hover rebuilds.
+    pub(super) fn build_overlay(&mut self, p: &Palette, reach: f32, window: &Window) {
         let mut city = City::new(&self.built_cam);
         let zoom = self.built_cam.zoom.value;
         let Some(graph) = self.graph.clone() else {
             self.overlay = Rc::default();
             return;
         };
+        self.link_lines(&mut city, &graph, p, reach);
         let ground = |ix: u32| {
             let at = graph.nodes[ix as usize].at;
             v2(at.x, at.y)

@@ -539,3 +539,5 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/plugin/provider/claude-agent/language-model/error.test.ts` | fix | covers the sign-in instruction | — |
 | `packages/core/src/plugin/vcs/git.ts` | fix | Git runs with the repository's own `core.autocrlf` and `core.symlinks`, so a Windows checkout does not list untouched files as changed | — |
 | `packages/core/test/vcs.test.ts` | fix | covers a Windows checkout with a link, an untouched file and a one-line edit | — |
+| `packages/server/src/handlers/vcs.ts` | fix | Git questions wait for the folder's plugins, so the first answer after opening a folder is not "no Git" | — |
+| `packages/server/test/vcs.test.ts` | fix | asks once instead of retrying until the plugins are up | — |

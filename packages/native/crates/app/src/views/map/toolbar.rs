@@ -8,15 +8,21 @@ use gpui_kit::component::{Icon, IconName, Selectable, Sizable, StyledExt, h_flex
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, SharedString, Window, deferred, div, px};
 
-use super::{CodeMap, MAX_HITS};
+use super::{CodeMap, FILE_HITS, Hit, MAX_HITS};
 use crate::theme::Palette;
+use crate::words;
 
 impl CodeMap {
-    /// Files matching the field, first hit highlighted. A quiet recompute
-    /// (when a graph lands) only fills the list.
+    /// Files, then symbols, matching the field, first hit highlighted. A quiet
+    /// recompute (when a graph lands) only fills the list.
     pub(super) fn recompute_hits(&mut self, cx: &mut Context<Self>) {
         let query = self.search_input.read(cx).value().to_string();
-        self.hits = self.graph.as_ref().map_or_else(Vec::new, |graph| graph.search(query.trim(), MAX_HITS));
+        let files = self.graph.as_ref().map_or_else(Vec::new, |graph| graph.search(query.trim(), MAX_HITS));
+        let symbols = self.symbols.search(&query, MAX_HITS - files.len().min(FILE_HITS));
+        let files = files.into_iter().take(MAX_HITS - symbols.len()).map(|file| Hit { file, symbol: None });
+        let symbols =
+            symbols.iter().filter_map(|ix| Some(Hit { file: self.symbols.get(*ix)?.file, symbol: Some(*ix) }));
+        self.hits = files.chain(symbols).collect();
         self.hit_ix = 0;
         cx.notify();
     }
@@ -26,10 +32,7 @@ impl CodeMap {
         let query = self.search_input.read(cx).value().to_string();
         self.search_live = !query.trim().is_empty();
         self.recompute_hits(cx);
-        if let Some(first) = self.hits.first().copied() {
-            self.inspect_from(first, first, cx);
-            self.fly_to(first, cx);
-        }
+        self.show_hit(cx);
         cx.notify();
     }
 
@@ -40,27 +43,33 @@ impl CodeMap {
         }
         let len = self.hits.len() as i32;
         self.hit_ix = (self.hit_ix as i32 + by).rem_euclid(len) as usize;
-        let ix = self.hits[self.hit_ix];
-        self.inspect_from(ix, ix, cx);
-        self.fly_to(ix, cx);
+        self.show_hit(cx);
+    }
+
+    /// Selects the highlighted result and flies to it.
+    fn show_hit(&mut self, cx: &mut Context<Self>) {
+        let Some(hit) = self.hits.get(self.hit_ix).copied() else { return };
+        match hit.symbol {
+            Some(symbol) => self.open_symbol(symbol, cx),
+            None => self.inspect_from(hit.file, hit.file, cx),
+        }
+        self.fly_to(hit.file, cx);
     }
 
     /// Enter: keep the highlighted file and put the results away.
     pub(super) fn confirm_hit(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.hits.get(self.hit_ix).copied() else { return };
+        if self.hits.is_empty() {
+            return;
+        }
         self.search_live = false;
-        self.inspect_from(ix, ix, cx);
-        self.fly_to(ix, cx);
+        self.show_hit(cx);
     }
 
     /// A result row was clicked: select it, fly to it, put the results away.
     fn pick_hit(&mut self, at: usize, cx: &mut Context<Self>) {
         self.hit_ix = at;
         self.search_live = false;
-        if let Some(ix) = self.hits.get(at).copied() {
-            self.inspect_from(ix, ix, cx);
-            self.fly_to(ix, cx);
-        }
+        self.show_hit(cx);
     }
 
     /// Escape in the field: clear the text, put the results away, back to the map.
@@ -141,25 +150,28 @@ impl CodeMap {
                     .py_1()
                     .text_sm()
                     .text_color(p.muted)
-                    .child(format!("No file matches \u{201c}{}\u{201d}.", query.trim())),
+                    .child(format!("Nothing matches \u{201c}{}\u{201d}.", query.trim())),
             );
         }
         for (at, hit) in self.hits.iter().enumerate() {
-            let (name, path) = graph
-                .as_ref()
-                .and_then(|g| g.nodes.get(*hit as usize))
-                .map_or_else(|| (String::new(), String::new()), |node| (node.name.clone(), node.path.clone()));
+            let file = graph.as_ref().and_then(|graph| graph.nodes.get(hit.file as usize));
+            let path = file.map_or_else(String::new, |node| node.path.clone());
+            let symbol = hit.symbol.and_then(|ix| self.symbols.get(ix));
+            let (name, place) = match symbol {
+                Some(symbol) => (symbol.name.clone(), format!("{} in {path}", words::capital(&symbol.kind))),
+                None => (file.map(|node| node.name.clone()).unwrap_or_default().into(), path),
+            };
             let active = at == self.hit_ix;
             rows = rows.child(
                 div()
-                    .id(SharedString::from(format!("map-hit-{hit}")))
+                    .id(SharedString::from(format!("map-hit-{at}")))
                     .px_2()
                     .py_1()
                     .rounded(p.corners.small)
                     .cursor_pointer()
                     .when(active, |row| row.bg(p.lifted))
                     .child(div().text_sm().font_semibold().truncate().child(name))
-                    .child(div().text_xs().text_color(p.faint).truncate().child(path))
+                    .child(div().text_xs().text_color(p.faint).truncate().child(place))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         if this.hit_ix != at {
                             this.hit_ix = at;
