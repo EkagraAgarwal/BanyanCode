@@ -279,6 +279,8 @@ pub struct Settings {
     pub expand_reasoning: bool,
     /// The chat shows only the assistant's words and the turn summaries.
     pub focus_reading: bool,
+    /// The whole chat as a slim strip beside it, in place of the scroll bar.
+    pub chat_strip: bool,
     /// Tell me through the system when an agent finishes or needs me and the window is not in front.
     pub notifications: bool,
     /// Install new versions while the app runs. Only an app from the Windows setup program can.
@@ -333,6 +335,7 @@ impl Default for Settings {
             chat_width: 440.0,
             expand_reasoning: false,
             focus_reading: false,
+            chat_strip: true,
             notifications: true,
             auto_update: true,
             recent: Vec::new(),

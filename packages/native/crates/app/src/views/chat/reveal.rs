@@ -8,6 +8,7 @@ use gpui_kit::{AnyElement, Context, Global, Window, div, px};
 
 use super::Chat;
 use super::transcript::{Item, Kind, Row};
+use crate::settings::Settings;
 use crate::theme::Palette;
 
 /// Long enough to find the row, short enough not to linger while reading.
@@ -71,6 +72,7 @@ impl Chat {
         let marked = cx.try_global::<Marked>().and_then(|marked| marked.key.clone());
         let here = marked.is_some() && self.rows.get(ix).map(|row| &row.key) == marked.as_ref();
         let row = self.row(ix, window, cx);
+        let row = if Settings::get(cx).chat_strip { self.overview.note(ix, row) } else { row };
         if !here {
             return row;
         }

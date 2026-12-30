@@ -751,6 +751,14 @@ impl SettingsView {
                 |s, on| s.expand_reasoning = on,
             ))
             .child(toggle(
+                "chat-strip",
+                "Chat overview strip",
+                "The whole chat beside the messages, one mark for each. Off shows a plain scroll bar.",
+                settings.chat_strip,
+                p,
+                |s, on| s.chat_strip = on,
+            ))
+            .child(toggle(
                 "notifications",
                 "Notifications",
                 "Tell me through the system when an agent finishes or needs me and the window is not in front.",

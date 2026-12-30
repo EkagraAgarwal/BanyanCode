@@ -3,6 +3,7 @@
 pub mod above;
 mod asks;
 mod composer;
+mod overview;
 mod parts;
 pub mod picture;
 #[allow(dead_code)]
@@ -109,6 +110,7 @@ pub struct Chat {
     /// Events arrive faster than frames, so rows are rebuilt once per frame.
     dirty: bool,
     top: Top,
+    overview: overview::Overview,
     tab: Tab,
     /// Focus reading is on for the Chat tab. Computed in sync so rows and their styling agree.
     reading: bool,
@@ -172,6 +174,7 @@ impl Chat {
             whole: FxHashSet::default(),
             dirty: true,
             top: Top::default(),
+            overview: overview::Overview::default(),
             tab: Tab::Chat,
             reading: false,
             pending: 0,
@@ -229,6 +232,7 @@ impl Chat {
         let added = rows.len() - tail - head;
         let fresh = old.is_empty();
         self.rows = rows;
+        self.overview.read(&self.rows);
         let count = self.rows.len();
         self.scroller.update(cx, |scroller, cx| {
             if fresh {
@@ -582,7 +586,7 @@ impl Chat {
         bars
     }
 
-    fn transcript(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn transcript(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
             let state = self.state.read(cx);
             let loading = state
@@ -606,7 +610,9 @@ impl Chat {
             return placeholder.into_any_element();
         }
         let chat = cx.entity().downgrade();
+        let strip = Settings::get(cx).chat_strip;
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .child(
@@ -614,15 +620,21 @@ impl Chat {
                     chat.update(cx, |chat, cx| chat.marked_row(ix, window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 })
-                .with_row_style(StyleRefinement::default().pb(px(10.)).px_4())
+                .with_row_style(StyleRefinement::default().pb(px(10.)).pl_4().pr(px(if strip {
+                    overview::WIDTH + 6.
+                } else {
+                    16.
+                })))
+                .scrollbar(!strip)
                 .with_jump_button_renderer(|button| button.label("Jump to latest")),
             )
+            .when(strip, |area| area.children(self.overview(p, window, cx)))
             .into_any_element()
     }
 }
 
 impl Render for Chat {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
         self.top.frame();
         let p = Palette::of(cx);
@@ -648,7 +660,7 @@ impl Render for Chat {
         let head = if chat { self.head(p, cx) } else { None };
         let tabs = self.tab_row(p, cx);
         self.asks.update(cx, |asks, cx| asks.set_place(if chat { asks::Place::Pinned } else { asks::Place::List }, cx));
-        let middle = if chat { self.transcript(p, cx) } else { self.needs() };
+        let middle = if chat { self.transcript(p, window, cx) } else { self.needs() };
         let bars = self.bars(p, cx);
         let pinned = self.pinned_area(p, cx);
         v_flex()
