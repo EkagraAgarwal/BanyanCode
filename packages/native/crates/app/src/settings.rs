@@ -312,6 +312,7 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub extras: BTreeMap<String, serde_json::Value>,
     /// Saved code map views by project folder, newest last.
+    #[serde(deserialize_with = "lenient_views")]
     pub map_views: BTreeMap<String, Vec<MapView>>,
 }
 
@@ -361,6 +362,37 @@ impl Global for Settings {}
 fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(from)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// The saved views a value holds, and whether it held nothing unreadable: a view that cannot be
+/// read, or has a number too big to use, costs only itself, and so does a folder that is no list.
+fn read_views(value: &Value) -> (BTreeMap<String, Vec<MapView>>, bool) {
+    let mut kept: BTreeMap<String, Vec<MapView>> = BTreeMap::new();
+    let mut clean = true;
+    let Value::Object(folders) = value else { return (kept, false) };
+    for (folder, list) in folders {
+        let Value::Array(list) = list else {
+            clean = false;
+            continue;
+        };
+        let mut views = Vec::new();
+        for view in list {
+            match serde_json::from_value::<MapView>(view.clone()) {
+                Ok(view) if view.finite() => views.push(view),
+                _ => clean = false,
+            }
+        }
+        if !views.is_empty() {
+            kept.insert(folder.clone(), views);
+        }
+    }
+    (kept, clean)
+}
+
+/// The map views in a file, keeping the readable ones: see `read_views`.
+fn lenient_views<'de, D: serde::Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Vec<MapView>>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(read_views(&value).0)
 }
 
 impl Settings {
@@ -424,7 +456,9 @@ impl Settings {
             })
         };
         let chose_motion = value.pointer("/effects/motion").is_some_and(Value::is_boolean);
-        whole &= value.is_object() && value.get("extras").is_none_or(Value::is_object);
+        whole &= value.is_object()
+            && value.get("extras").is_none_or(Value::is_object)
+            && value.get("map_views").is_none_or(|views| read_views(views).1);
         let mut settings = match readable(&value) {
             Some(settings) => settings,
             None => {
