@@ -23,6 +23,10 @@ pub struct Seed {
     pub providers: Vec<ProviderInfo>,
     pub commands: Vec<CommandInfo>,
     pub limits: UsageLimits,
+    /// The open session's spending limit, as the spending plugin tells it.
+    pub spend: Value,
+    /// Agents that wait for a free slot, as the mesh plugin tells them.
+    pub queue: Value,
     /// The session the app opens on.
     pub active: Id,
     pub files: Vec<GraphFile>,
@@ -122,6 +126,14 @@ pub fn seed(now: Millis) -> Seed {
         edges,
         diffs: diffs(),
         plan: plan(now - 29.0 * MINUTE),
+        queue: json!({ "waiting": [{
+            "callID": "call_wait_tester",
+            "sessionID": LEAD,
+            "agent": "coder",
+            "description": "Browser test for the whole passkey sign-in",
+            "since": now,
+        }] }),
+        spend: json!({ "rootSessionID": LEAD, "spent": 0, "limit": 5, "source": "config", "waiting": [] }),
     }
 }
 

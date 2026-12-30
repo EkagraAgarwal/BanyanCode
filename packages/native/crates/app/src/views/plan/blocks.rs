@@ -176,6 +176,9 @@ fn flow(stops: &[Stop], p: Palette) -> AnyElement {
     h_flex()
         .w_full()
         .flex_wrap()
+        // A wrapping row would otherwise keep the height it has at its narrowest.
+        .flex_none()
+        .min_h_0()
         .items_stretch()
         .gap_y_2()
         .children(stops.iter().enumerate().map(|(at, stop)| {
@@ -239,7 +242,7 @@ fn cards(
                 .into_any_element()
         })
         .collect();
-    h_flex().w_full().flex_wrap().items_stretch().gap_2().children(drawn).into_any_element()
+    h_flex().w_full().flex_wrap().flex_none().min_h_0().items_stretch().gap_2().children(drawn).into_any_element()
 }
 
 fn meters(head: &[String], rows: &[Vec<Cell>], p: Palette) -> AnyElement {

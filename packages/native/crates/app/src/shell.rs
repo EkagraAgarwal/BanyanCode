@@ -4,7 +4,10 @@ use banyan_client::{Change, Id, RunState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{HandleEdge, h_resizable, resizable_panel, resize_handle};
-use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ElementExt, Icon, IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Axis, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString,
@@ -15,10 +18,11 @@ use crate::alerts::Alerts;
 use crate::own;
 use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
+use crate::strip::Strip;
 use crate::theme::{self, Palette};
 use crate::views::{
-    chat, context_panel, find, fleet, grove, insight, map, palette, plan, review, sessions, settings, terminal,
-    timeline, update,
+    chat, context_panel, find, fleet, forest, grove, insight, map, palette, plan, review, sessions, settings,
+    spend_panel, terminal, timeline, update,
 };
 
 actions!(
@@ -37,6 +41,7 @@ actions!(
         ShowReview,
         ShowTerminal,
         ShowInsight,
+        ShowForest,
         StopAgent,
         GoLive
     ]
@@ -73,6 +78,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("5"), ShowReview, None),
         KeyBinding::new(main_key!("6"), ShowTerminal, None),
         KeyBinding::new(main_key!("7"), ShowInsight, None),
+        KeyBinding::new(main_key!("0"), ShowForest, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
     ]);
@@ -84,6 +90,9 @@ pub struct Shell {
     focus: FocusHandle,
     updates: Entity<update::Updates>,
     tab_focus: [FocusHandle; Stage::ALL.len()],
+    strip: Strip,
+    /// The overview of all sessions, while it is open.
+    forest: Option<(Entity<forest::Forest>, Subscription)>,
     sessions: Entity<sessions::Sessions>,
     grove: Entity<grove::Grove>,
     plan: Entity<plan::PlanView>,
@@ -94,6 +103,7 @@ pub struct Shell {
     insight: Entity<insight::Desk>,
     chat: Entity<chat::Chat>,
     context: Entity<context_panel::ContextPanel>,
+    spend: Entity<spend_panel::SpendPanel>,
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
     find: find::Layers,
@@ -148,6 +158,8 @@ impl Shell {
             focus,
             updates,
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
+            strip: Strip::default(),
+            forest: None,
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
             plan: cx.new(|cx| plan::PlanView::new(state.clone(), window, cx)),
@@ -158,6 +170,7 @@ impl Shell {
             insight: cx.new(|cx| insight::Desk::new(state.clone(), window, cx)),
             chat,
             context: cx.new(|cx| context_panel::ContextPanel::new(state.clone(), cx)),
+            spend: cx.new(|cx| spend_panel::SpendPanel::new(state.clone(), cx)),
             timeline: cx.new(|cx| timeline::TimelineBar::new(state.clone(), window, cx)),
             state,
             alerts: Alerts::default(),
@@ -191,6 +204,32 @@ impl Shell {
         self.state.update(cx, |state, cx| state.show(stage, cx));
     }
 
+    /// Opens the overview of all sessions, or goes back from it.
+    fn toggle_forest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.forest.is_some() {
+            return self.leave_forest(window, cx);
+        }
+        let forest = cx.new(|cx| forest::Forest::new(self.state.clone(), window, cx));
+        let subscription = cx.subscribe_in(&forest, window, |this, _, left: &forest::Left, window, cx| {
+            if let forest::Left::For(id) = left {
+                this.state.update(cx, |state, cx| {
+                    state.open(id.clone(), cx);
+                    state.show(Stage::Grove, cx);
+                });
+            }
+            this.leave_forest(window, cx);
+        });
+        self.forest = Some((forest, subscription));
+    }
+
+    fn leave_forest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forest = None;
+        self.strip.reveal();
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn title_bar(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = Settings::get(cx).clone();
         let state = self.state.read(cx);
@@ -202,7 +241,6 @@ impl Shell {
         let family = state.family();
         let sessions = || family.iter().filter_map(|id| state.store.session(id));
         let working = sessions().filter(|session| session.run.is_live()).count();
-        let cost: f64 = sessions().map(|session| session.info.cost).sum();
         let run = session.map_or(RunState::Idle, |session| session.run);
         let (note, tone) = match &state.connection {
             Connection::Live | Connection::Demo if working > 0 => (format!("{working} working"), p.lime),
@@ -226,11 +264,20 @@ impl Shell {
                         .tooltip("Sessions")
                         .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
                 ))
+                .child(clickable(
+                    Button::new("open-forest")
+                        .ghost()
+                        .small()
+                        .icon(own::split::icon(Stage::Grove))
+                        .selected(self.forest.is_some())
+                        .tooltip("All sessions")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_forest(window, cx))),
+                ))
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
-                .when(cost > 0.0, |bar| bar.child(div().text_sm().text_color(p.muted).child(format!("${cost:.2}"))))
                 .children(self.updates.update(cx, |updates, cx| updates.button("title-update", cx)).map(clickable))
+                .child(clickable(self.spend.clone()))
                 .child(clickable(self.context.clone()))
                 .children(own::titlebars(&self.state, window, cx).into_iter().map(clickable))
                 .child(clickable(
@@ -297,7 +344,7 @@ impl Shell {
     fn stage(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = own::split::main_stage(self.state.read(cx).stage, cx);
         let insight_on = insight::any_on(cx);
-        let narrow = f32::from(window.viewport_size().width) < 1100.0;
+        let motion = Settings::get(cx).effects.motion;
         let agents = self.state.read(cx).family().len();
         let timeline_room = timeline_height(Settings::get(cx), agents);
         let visible: Vec<usize> = Stage::ALL
@@ -306,6 +353,10 @@ impl Shell {
             .filter(|(_, (stage, _))| *stage != Stage::Insight || insight_on)
             .map(|(ix, _)| ix)
             .collect();
+        // Tabs never wrap or run out of sight: without room for every name, only the open one keeps its own.
+        let room = self.strip.wide();
+        let names = 58.0 * visible.len() as f32;
+        let (narrow, short) = (room > 0.0 && room < names + 60.0, room > 0.0 && room < names);
         let current_visible = visible.iter().any(|&ix| Stage::ALL[ix].0 == current);
         let handles: Vec<FocusHandle> = self.tab_focus.to_vec();
         let tabs = visible.iter().enumerate().map(|(pos, &ix)| {
@@ -318,6 +369,10 @@ impl Shell {
             let handles = handles.clone();
             let visible = visible.clone();
             div()
+                .on_prepaint({
+                    let place = self.strip.tab(ix);
+                    move |bounds, _, _| place(bounds)
+                })
                 .id(label)
                 .test_support()
                 .track_focus(&self.tab_focus[ix])
@@ -333,12 +388,15 @@ impl Shell {
                 .items_center()
                 .text_sm()
                 .cursor_pointer()
-                .border_b_2()
-                .border_color(if active { p.text } else { gpui_kit::transparent_black() })
                 .text_color(if active { p.text } else { p.muted })
                 .hover(|tab| tab.text_color(p.text))
                 .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
-                .child(label)
+                .map(|tab| match short && !active {
+                    true => tab
+                        .child(Icon::new(own::split::icon(stage)).size(px(15.)))
+                        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx)),
+                    false => tab.child(label),
+                })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     let focus = match event.keystroke.key.as_str() {
                         "left" | "up" => Some(visible[(pos + visible.len() - 1) % visible.len()]),
@@ -358,6 +416,8 @@ impl Shell {
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(stage, cx)))
         });
+        let veil = self.strip.veil(current, motion, p);
+        let veil = std::cell::RefCell::new(veil.map(IntoElement::into_any_element));
         let view = |stage| match stage {
             Stage::Grove => panel(&self.grove).into_any_element(),
             Stage::Plan => panel(&self.plan).into_any_element(),
@@ -367,11 +427,16 @@ impl Shell {
             Stage::Terminal => panel(&self.terminal).into_any_element(),
             Stage::Insight => panel(&self.insight).into_any_element(),
         };
-        let row = h_flex()
-            .min_h(px(40.))
-            .px_1()
-            .flex_none()
-            .child(h_flex().id("stage-tabs").role(Role::TabList).min_w_0().flex_wrap().children(tabs));
+        let view = |stage| {
+            let veil = (stage == current).then(|| veil.take()).flatten();
+            div().relative().size_full().child(view(stage)).children(veil)
+        };
+        let view = |stage| view(stage).into_any_element();
+        let active = visible.iter().copied().find(|&ix| Stage::ALL[ix].0 == current);
+        let row = h_flex().relative().w_full().h(px(40.)).px_1().flex_none().overflow_hidden();
+        let row = row
+            .child(h_flex().id("stage-tabs").role(Role::TabList).min_w_0().children(tabs))
+            .child(self.strip.line(active, motion, p));
         let body = own::split::around(&self.state, current, row.into_any_element(), view, window, cx);
         let change = |cx: &mut App, to: f32| {
             Settings::change(cx, |settings| {
@@ -480,7 +545,14 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
-            .on_action(cx.listener(|this, _: &ShowInsight, _, cx| this.show(Stage::Insight, cx)))
+            .on_action(cx.listener(|this, _: &ShowInsight, _, cx| {
+                if insight::any_on(cx) {
+                    return this.show(Stage::Insight, cx);
+                }
+                let hint = "Insight has no lens on. Turn one on in Settings, under Behaviour.";
+                this.state.update(cx, |state, cx| state.notice(hint, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ShowForest, window, cx| this.toggle_forest(window, cx)))
             .on_action(cx.listener(|this, _: &GoLive, _, cx| this.state.update(cx, |state, cx| state.seek(None, cx))))
             .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
                 this.state.update(cx, |state, cx| {
@@ -492,7 +564,9 @@ impl Render for Shell {
             .child(self.title_bar(p, window, cx))
             .children(self.connection(p, cx))
             .children(self.updates.update(cx, |updates, cx| updates.mismatch(p, cx)))
-            .child(
+            .child(if let Some((forest, _)) = &self.forest {
+                div().flex_1().min_h_0().child(forest.clone()).into_any_element()
+            } else {
                 h_flex()
                     .flex_1()
                     .min_h_0()
@@ -529,8 +603,9 @@ impl Render for Shell {
                             .into_any_element()
                     } else {
                         stage
-                    })),
-            )
+                    }))
+                    .into_any_element()
+            })
             .children(footers)
             .children(overlays);
         self.find.attach(root, window, cx)

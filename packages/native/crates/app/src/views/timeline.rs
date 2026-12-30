@@ -687,6 +687,7 @@ impl TimelineBar {
                 self.sync_model(cx, true);
                 cx.notify();
             }
+            Signal::Pointed => cx.notify(),
             Signal::Playhead => {
                 let live = self.state.read(cx).is_live();
                 if live {
@@ -1145,6 +1146,10 @@ impl TimelineBar {
                 if self.hover_at(event.position) {
                     cx.notify();
                 }
+                let lanes = self.model.as_ref().map(|model| &model.timeline.lanes);
+                let lane = lanes.and_then(|lanes| lanes.get(self.lane_at(event.position, lanes.len())?));
+                let agent = lane.map(|lane| Id::from(lane.id.as_str()));
+                self.state.update(cx, |state, cx| state.point_at(agent, cx));
             }
         }
     }
@@ -1243,6 +1248,8 @@ struct PaintSnapshot {
     view: (f32, f32),
     moment: Option<f64>,
     hover_key: Option<String>,
+    /// The lane of the agent under the pointer. The others step back.
+    pointed: Option<usize>,
     palette: Palette,
 }
 
@@ -1284,6 +1291,10 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
     let lanes_h = (h - NOTCH_H).max(1.0);
     let pitch = lanes_h / tl.lanes.len() as f32;
     let mut ops: Vec<Op> = Vec::new();
+    let back = |lane: usize, color: Hsla| match snap.pointed {
+        Some(pointed) if pointed != lane => color.opacity(0.3),
+        _ => color,
+    };
     let quad = |ops: &mut Vec<Op>, x: f32, y: f32, qw: f32, qh: f32, color: Hsla, radius: f32| {
         if qw > 0.0 && qh > 0.0 {
             ops.push(Op::Quad(
@@ -1299,12 +1310,20 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
         let x0 = x_of(tl.scale.to_x(lane.started)).max(ox);
         let end_t = lane.ended.unwrap_or(tl.end);
         let x1 = x_of(tl.scale.to_x(end_t)).min(ox + w);
-        quad(&mut ops, x0, y, x1 - x0, 2.0, p.line, 0.0);
+        quad(&mut ops, x0, y, x1 - x0, 2.0, if snap.pointed == Some(i) { p.line_strong } else { p.line }, 0.0);
         if let Some(ended) = lane.ended {
             let ex = x_of(tl.scale.to_x(ended));
             if ex >= ox && ex <= ox + w {
                 let r = (pitch * 0.45).min(7.0);
-                quad(&mut ops, ex - r / 2.0, lanes_top + i as f32 * pitch + (pitch - r) / 2.0, r, r, p.muted, 0.0);
+                quad(
+                    &mut ops,
+                    ex - r / 2.0,
+                    lanes_top + i as f32 * pitch + (pitch - r) / 2.0,
+                    r,
+                    r,
+                    back(i, p.muted),
+                    0.0,
+                );
             }
         }
     }
@@ -1323,7 +1342,7 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
         if bx1 <= bx0 {
             bx1 = bx0 + 2.0;
         }
-        let mut color = kind_color(bar.kind, p);
+        let mut color = back(bar.lane as usize, kind_color(bar.kind, p));
         if moment.is_some_and(|m| mark.start > m) {
             color = color.opacity(0.35);
         }
@@ -1454,6 +1473,8 @@ impl Render for TimelineBar {
         }
         self.schedule_frame_if_needed(window, cx);
         let model = self.model.as_ref().expect("non-empty model checked above");
+        let pointed = self.state.read(cx).pointed.as_ref().map(AsRef::as_ref);
+        let pointed = pointed.and_then(|id: &str| model.timeline.lanes.iter().position(|lane| *lane.id == *id));
         let view = self.effective_view(live);
         let snapshot = PaintSnapshot {
             timeline: model.timeline.clone(),
@@ -1461,6 +1482,7 @@ impl Render for TimelineBar {
             view: (view.x0, view.x1()),
             moment,
             hover_key: self.hover.as_ref().map(|h| h.key.clone()),
+            pointed,
             palette: p,
         };
         let folded = Settings::get(cx).timeline_folded;
@@ -1532,6 +1554,8 @@ impl Render for TimelineBar {
                             })
                             .cursor_pointer()
                             .hover(|row| row.bg(p.lifted))
+                            .when(pointed == Some(ix), |row| row.bg(p.lifted).text_color(p.text))
+                            .on_hover(super::pointing(&self.state, Id::from(id.as_ref())))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let id = (ix > 0).then(|| Id::from(id.as_ref()));
                                 this.state.update(cx, |state, cx| state.focus_on(id, cx));
@@ -1555,6 +1579,7 @@ impl Render for TimelineBar {
                 if this.hover.take().is_some() {
                     cx.notify();
                 }
+                this.state.update(cx, |state, cx| state.point_at(None, cx));
             }))
             .on_scroll(cx.listener(|this, event, _, cx| this.on_scroll(event, cx)))
             .on_key_down(cx.listener(|this, event, _, cx| this.on_key_down(event, cx)))

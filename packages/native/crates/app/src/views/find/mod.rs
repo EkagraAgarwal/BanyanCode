@@ -159,7 +159,7 @@ mod tests {
         fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
             Settings::load(cx);
             Settings::change(cx, |settings| settings.finding.clear());
-            let state = cx.new(|cx| AppState::new(Source::Demo, cx));
+            let state = cx.new(|cx| AppState::new(Source::Demo(None), cx));
             let chat = cx.new(|cx| Chat::new(state.clone(), window, cx));
             let map = cx.new(|cx| CodeMap::new(state.clone(), window, cx));
             Self { layers: Layers::new(state, chat, map) }

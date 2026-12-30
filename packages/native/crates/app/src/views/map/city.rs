@@ -552,22 +552,26 @@ impl CodeMap {
 
     /// Builds the overlay: the links, the hovered block lit with its name, and
     /// agents. Cheap, and the only picture a hover rebuilds.
-    pub(super) fn build_overlay(&mut self, p: &Palette, reach: f32, window: &Window) {
+    pub(super) fn build_overlay(&mut self, p: &Palette, reach: f32, route: Option<f32>, window: &Window) {
         let mut city = City::new(&self.built_cam);
         let zoom = self.built_cam.zoom.value;
         let Some(graph) = self.graph.clone() else {
             self.overlay = Rc::default();
             return;
         };
-        self.link_lines(&mut city, &graph, p, reach);
+        match route {
+            Some(hops) => self.route_lines(&mut city, &graph, p, hops),
+            None => self.link_lines(&mut city, &graph, p, reach),
+        }
         let ground = |ix: u32| {
             let at = graph.nodes[ix as usize].at;
             v2(at.x, at.y)
         };
         let half = |ix: u32| graph.nodes[ix as usize].radius * SIDE * 0.5;
         let asking = self.selected.is_some() || self.break_on;
-        let mut labels: Vec<Label> = Vec::new();
         let mut cache: HashMap<(String, bool), f32> = HashMap::new();
+        let mut labels =
+            route.map(|hops| self.route_names(&city, &graph, hops, &mut cache, window)).unwrap_or_default();
         if let Some(hover) = self.hover.clone()
             && let Some(node) = graph.nodes.get(hover.ix as usize)
         {
@@ -583,11 +587,12 @@ impl CodeMap {
                 city.outline_at(middle, half + 5.0 / zoom, 1.8, p.amber, h);
             }
             let at = city.at(middle, h) - v2(0.0, half * zoom * 0.7 + 10.0);
-            let text = cut_to(window, &mut cache, &node.name, false, 240.0);
-            let wide = cached_width(window, &mut cache, &text, false);
+            let text = cut_to(window, &mut cache, &node.name, true, 240.0);
+            let wide = cached_width(window, &mut cache, &text, true);
             labels.push(Label { at, text: text.into(), wide, kind: LabelKind::Backed });
         }
-        for agent in &self.agents {
+        let alone = route.and(self.pointed.as_ref()).map(|pointed| pointed.slot);
+        for agent in self.agents.iter().filter(|agent| alone.is_none_or(|slot| slot == agent.slot)) {
             let size = 5.0 / zoom;
             let at = v2(agent.at.x, agent.at.z);
             city.tower(at, size, agent.at.y + size * 2.0, &[agent_color(*p, agent.slot)]);

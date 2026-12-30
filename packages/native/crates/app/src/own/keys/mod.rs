@@ -300,6 +300,7 @@ mod tests {
         ("ShowReview", &["main-5"]),
         ("ShowTerminal", &["main-6"]),
         ("ShowInsight", &["main-7"]),
+        ("ShowForest", &["main-0"]),
         ("StopAgent", &["main-."]),
         ("GoLive", &["main-l"]),
         ("SearchEverything", &["main-shift-f"]),

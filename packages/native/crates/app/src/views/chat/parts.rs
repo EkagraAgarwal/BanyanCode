@@ -544,6 +544,8 @@ impl Chat {
                     .cursor_pointer()
                     .hover(|card| card.bg(p.lifted))
                     .focus_visible(|card| card.bg(p.lifted).border_color(p.lime))
+                    .when(state.pointed.as_ref() == Some(&id), |card| card.bg(p.lifted))
+                    .on_hover(crate::views::pointing(&self.state, id.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let id = id.clone();
                         this.state.update(cx, |state, cx| state.focus_on(Some(id), cx))

@@ -85,7 +85,7 @@ fn label(stage: Stage) -> &'static str {
     Stage::ALL.iter().find(|(known, _)| *known == stage).map_or("", |(_, label)| label)
 }
 
-fn icon(stage: Stage) -> IconName {
+pub fn icon(stage: Stage) -> IconName {
     match stage {
         Stage::Grove => IconName::TreePine,
         Stage::Plan => IconName::ListTodo,

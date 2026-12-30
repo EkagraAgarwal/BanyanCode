@@ -6,15 +6,16 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Hsla, ImageSource, Role, SharedString, Window, div, img, px};
+use gpui_kit::{AnyElement, App, Context, Hsla, ImageSource, Role, SharedString, Window, div, img, px};
 
 use super::card::{self, Bucket, CardData, Step};
-use super::portrait::{self, Look};
+use super::portrait::{self, Look, Whose};
 use super::{Fleet, race};
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::theme::{Palette, SceneColours};
 use crate::views::grove::role_of;
+use crate::views::pointing;
 use crate::views::settings::{self, Page};
 use crate::words;
 
@@ -43,7 +44,12 @@ impl Row {
             true => state.store.context_used(id),
             false => card::context_at(&state.store, transcript, state.moment()),
         };
-        let card = card::build(session, transcript, needs, state.moment(), live, context);
+        let mut card = card::build(session, transcript, needs, state.moment(), live, context);
+        let root = state.active.as_ref().and_then(|root| state.spend(root));
+        if live && root.is_some_and(|spend| spend.waiting.contains(id)) {
+            card.words = "Paused at the spending limit".to_owned();
+            card.bucket = Bucket::NeedsYou;
+        }
         let model = session.info.model.as_ref().map(|model| {
             let name = state.store.model(model).map_or(model.id.as_str(), |known| known.name.as_str());
             (name, model.variant.as_deref())
@@ -111,7 +117,7 @@ fn slots_line(used: usize, slots: u32) -> String {
     if used < slots as usize {
         return line;
     }
-    format!("{line}. The lead can start another agent when one finishes")
+    format!("{line}. The next agent starts when one finishes")
 }
 
 impl Fleet {
@@ -205,6 +211,8 @@ impl Fleet {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut groups = Vec::new();
+        let working = rows.iter().filter(|row| row.card.working && !row.card.is_lead).count();
+        let mut waiting = self.waiting(p, working, cx);
         for group in Group::ALL {
             let own: Vec<&Row> = rows.iter().filter(|row| row.group() == group).collect();
             if own.is_empty() {
@@ -237,6 +245,10 @@ impl Fleet {
             let list = own.into_iter().enumerate().map(|(ix, row)| self.row(p, row, ix == last, window, cx));
             let list: Vec<AnyElement> = if open { list.collect() } else { Vec::new() };
             let edge = if group == Group::NeedsYou { p.amber } else { p.line };
+            // Below those that work, above those that are through.
+            if matches!(group, Group::Stopped | Group::Done | Group::Earlier) {
+                groups.extend(waiting.take());
+            }
             groups.push(
                 v_flex()
                     .pt_5()
@@ -254,13 +266,61 @@ impl Fleet {
                     .into_any_element(),
             );
         }
+        groups.extend(waiting);
         groups
+    }
+
+    /// Agents the lead has asked for that have no slot yet.
+    fn waiting(&self, p: Palette, working: usize, cx: &Context<Self>) -> Option<AnyElement> {
+        let state = self.state.read(cx);
+        let queue = state.queue();
+        // The demo's waiting agent waits only while the demo's slots are full.
+        let full = state.demo.is_none() || self.slots.is_some_and(|slots| working >= slots as usize);
+        if queue.is_empty() || state.playhead.is_some() || !full {
+            return None;
+        }
+        let now = state.moment();
+        let last = queue.len() - 1;
+        let list = queue.iter().enumerate().map(|(ix, waiter)| {
+            let agent = words::capital(&waiter.agent);
+            let first = if ix == 0 { "Starts when an agent finishes" } else { "Starts after the ones above" };
+            h_flex()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .when(ix < last, |row| row.border_b_1().border_color(p.line))
+                .child(
+                    div()
+                        .w(px(portrait::SIZE.0))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(div().size(px(9.)).rounded(px(1.5)).border_1().border_color(p.muted)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(waiter.task.clone().unwrap_or_else(|| agent.clone())))
+                        .child(div().truncate().text_xs().text_color(p.muted).child(format!("{agent}. {first}"))),
+                )
+                .child(div().flex_none().text_xs().text_color(p.muted).child(words::duration(now - waiter.since)))
+        });
+        let title = format!("Waiting for a slot {}", queue.len());
+        Some(
+            v_flex()
+                .pt_5()
+                .child(div().pb_2().text_sm().text_color(p.muted).child(title))
+                .child(v_flex().rounded(p.corners.large).border_1().border_color(p.line).children(list))
+                .into_any_element(),
+        )
     }
 
     fn row(&mut self, p: Palette, row: &Row, last: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let card = &row.card;
         let paused = self.state.read(cx).playhead.is_some();
         let open = self.open_rows.contains(&card.id);
+        let pointed = self.state.read(cx).pointed.as_ref() == Some(&card.id);
         let toggled = card.id.clone();
         let text = v_flex()
             .flex_1()
@@ -279,6 +339,8 @@ impl Fleet {
             .tab_index(0)
             .cursor_pointer()
             .hover(|line| line.bg(p.lifted))
+            .when(pointed, |line| line.bg(p.lifted))
+            .on_hover(pointing(&self.state, card.id.clone()))
             .gap_3()
             .px_3()
             .py_2()
@@ -305,26 +367,15 @@ impl Fleet {
     }
 
     fn portrait(&mut self, p: Palette, card: &CardData, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look {
-            lead: card.is_lead,
-            state: match card.bucket {
-                Bucket::NeedsYou => Growth::Waiting,
-                Bucket::Stopped if card.words.starts_with("Failed") => Growth::Failed,
-                // Finished trees wear a tick, which would leave the tree itself too small here.
-                _ => Growth::Growing,
-            },
-            leaves: card.steps.iter().map(|step| (role_of(step.kind), step.failed)).collect(),
-            colours: SceneColours::for_choice(Settings::get(cx).effects.tree_colours, &p),
-        };
+        let look = look(p, card, cx);
+        let picture = self.portraits.update(cx, |portraits, cx| portraits.of(&card.id, look, cx));
         let resting = matches!(card.bucket, Bucket::Done | Bucket::Stopped) && !card.is_lead;
         div()
             .w(px(portrait::SIZE.0))
             .h(px(portrait::SIZE.1))
             .flex_none()
             .when(resting, |frame| frame.opacity(0.6))
-            .children(
-                self.portraits.of(&card.id, look, cx).map(|picture| img(ImageSource::Render(picture)).size_full()),
-            )
+            .children(picture.map(|picture| img(ImageSource::Render(picture)).size_full()))
             .into_any_element()
     }
 
@@ -468,6 +519,20 @@ impl Fleet {
     }
 }
 
+/// How an agent's tree looks at this moment.
+pub fn look(p: Palette, card: &CardData, cx: &App) -> Look {
+    Look {
+        tree: if card.is_lead { Whose::Lead(0) } else { Whose::Agent(1) },
+        state: match card.bucket {
+            Bucket::NeedsYou => Growth::Waiting,
+            Bucket::Stopped if card.words.starts_with("Failed") => Growth::Failed,
+            _ => Growth::Growing,
+        },
+        leaves: card.steps.iter().map(|step| (role_of(step.kind), step.failed)).collect(),
+        colours: SceneColours::for_choice(Settings::get(cx).effects.tree_colours, &p),
+    }
+}
+
 pub fn tone(p: Palette, card: &CardData) -> Hsla {
     match card.bucket {
         Bucket::Working => p.lime,
@@ -517,7 +582,7 @@ mod tests {
         assert_eq!(heading(1), "Lead and 1 subagent");
         assert_eq!(heading(4), "Lead and 4 subagents");
         assert_eq!(slots_line(1, 5), "1 of 5 slots in use");
-        assert!(slots_line(5, 5).ends_with("when one finishes"));
+        assert!(slots_line(5, 5).ends_with("starts when one finishes"));
         assert_eq!(role(true, Some("build"), Some(("Muse Ember 1.1", Some("high")))), "Lead, Muse Ember 1.1 high");
         assert_eq!(role(false, Some("coder"), None), "Coder");
         assert_eq!(role(false, None, Some(("GPT", None))), "GPT");

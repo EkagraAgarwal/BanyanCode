@@ -34,6 +34,8 @@ const TAG_HEIGHT: f32 = 44.0;
 /// not repaint the whole tree at display rate. Camera moves, growth and the
 /// wind easing run at display rate instead; see `step`.
 const QUIET_STEP: Duration = Duration::from_millis(66);
+/// Shades between full colour and stepped back. Each is a new picture, so there are few.
+const SPOT_STEPS: f32 = 6.0;
 
 pub struct Grove {
     state: Entity<AppState>,
@@ -79,6 +81,8 @@ pub struct Grove {
     counts: [usize; KINDS.len()],
     /// Only the cubes of this kind of step keep their colour.
     only: Option<Role>,
+    /// The agent pointed at in another view, and how far the other trees have stepped back for it.
+    spot: (Option<usize>, Follow),
     /// Agents that finished in earlier turns and left the tree.
     earlier: usize,
     /// The chosen agent, as the panel beside the tree shows it. Read again once a second at most.
@@ -108,6 +112,7 @@ const KINDS: [(Role, &str); 7] = [
 
 struct Picture {
     only: Option<Role>,
+    spot: (Option<usize>, u8),
     bounds: Bounds<Pixels>,
     colours: SceneColours,
     paths: Rc<Vec<(Path, Hsla)>>,
@@ -155,6 +160,7 @@ impl Grove {
             cx.subscribe(&state, |this, _, signal, cx| match signal {
                 Signal::Active => this.replant(cx),
                 Signal::Playhead | Signal::Focus => this.sync(cx),
+                Signal::Pointed => cx.notify(),
                 Signal::Store(Change::Inbox(_) | Change::Catalog) => {}
                 Signal::Store(_) => this.sync(cx),
                 _ => {}
@@ -198,6 +204,7 @@ impl Grove {
             raw_tags: Vec::new(),
             counts: Default::default(),
             only: None,
+            spot: (None, Follow::at(0.0)),
             earlier: 0,
             chosen: None,
             picture: Rc::default(),
@@ -454,6 +461,15 @@ impl Grove {
             self.picture.take();
         }
         moving |= self.growing || self.alive;
+        // Pointing at the tree itself must not dim it under the pointer.
+        let pointed = state.pointed.as_ref().filter(|_| self.hover.is_none() && self.drag.is_none());
+        let pointed = pointed.and_then(|id| self.limbs.iter().position(|limb| limb.id == *id));
+        if pointed.is_some() {
+            self.spot.0 = pointed;
+        }
+        self.spot.1.target = if pointed.is_some() { 1.0 } else { 0.0 };
+        let stepping_back = self.spot.1.step(if effects.motion { dt } else { 10.0 }, 16.0);
+        moving |= stepping_back;
         let focus = state.focus.as_ref().and_then(|id| self.limbs.iter().position(|limb| &limb.id == id));
         let hover = self.hover.as_ref().and_then(|hover| hover.limb);
         self.tags = self.smooth_tags(self.raw_tags.clone(), dt, effects.motion, effects.tree_names, focus, hover);
@@ -462,7 +478,7 @@ impl Grove {
         moving |= calming || turning;
         // Motion nobody can see costs a core for nothing: only animate a visible window.
         if moving && effects.motion && window.is_window_active() {
-            if camera_moving || self.growing || turning {
+            if camera_moving || self.growing || turning || stepping_back {
                 self.quiet = false;
                 self.schedule_next_frame(window, cx);
             } else {
@@ -550,6 +566,8 @@ impl Grove {
         }
         let limb = self.voxels.hit(at).map(|face| if face.limb == u16::MAX { 0 } else { face.limb as usize });
         let hover = self.describe(at, cx).map(|text| Hover { at, text, limb });
+        let agent = hover.as_ref().and_then(|_| Some(self.limbs.get(limb?)?.id.clone()));
+        self.state.update(cx, |state, cx| state.point_at(agent, cx));
         if hover != self.hover {
             self.hover = hover;
             cx.notify();
@@ -614,12 +632,17 @@ impl Grove {
 
     fn tags(&self, p: Palette, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
         let focus = self.state.read(cx).focus.clone();
+        let spot = (self.spot.0, self.spot.1.value);
         let (width, height) = (self.camera.viewport.x, self.camera.viewport.y);
         // A narrow pane has no room beside the islands: only the lead, the chosen and the pointed at are named.
         let narrow = width < 380.0;
         let hover = self.hover.as_ref().and_then(|hover| hover.limb);
         let named = |ix: usize| {
-            !narrow || ix == 0 || Some(ix) == hover || self.limbs.get(ix).map(|limb| &limb.id) == focus.as_ref()
+            !narrow
+                || ix == 0
+                || Some(ix) == hover
+                || Some(ix) == spot.0
+                || self.limbs.get(ix).map(|limb| &limb.id) == focus.as_ref()
         };
         let tag_w = tag_width(width).min((width - 16.0).max(80.0));
         let tag_h = if narrow { 30.0 } else { TAG_HEIGHT };
@@ -654,7 +677,17 @@ impl Grove {
                     .h(px(tag_h))
                     .px_1()
                     .items_center()
-                    .opacity(tag.alpha)
+                    .opacity(if spot.0 == Some(tag.limb) {
+                        tag.alpha.max(spot.1)
+                    } else {
+                        tag.alpha * (1.0 - spot.1 * 0.6)
+                    })
+                    .on_hover(super::pointing(&self.state, limb.id.clone()))
+                    // Coming from its own tree, the tree lets go after the name took over.
+                    .on_mouse_move({
+                        let (state, id) = (self.state.clone(), limb.id.clone());
+                        move |_, _, cx| state.update(cx, |state, cx| state.point_at(Some(id.clone()), cx))
+                    })
                     .cursor_pointer()
                     .child(
                         div()
@@ -970,6 +1003,7 @@ impl Render for Grove {
             colours = colours.at_hour(self.clock_hour);
         }
         let only = self.only;
+        let spot = (self.spot.0, (self.spot.1.value * SPOT_STEPS).round() as u8);
         let foot = self.foot(p, &colours, cx);
         // A narrow pane keeps its room for the tree: the chat beside it says the same.
         let chosen = if window.viewport_size().width > px(1100.) { self.chosen(p, cx) } else { None };
@@ -982,23 +1016,26 @@ impl Render for Grove {
             move |bounds, _, window, cx| {
                 let grove = grove.read(cx);
                 let mut picture = grove.picture.borrow_mut();
-                let kept = picture
-                    .as_ref()
-                    .filter(|kept| kept.bounds == bounds && kept.colours == colours && kept.only == only);
+                let kept = picture.as_ref().filter(|kept| {
+                    kept.bounds == bounds && kept.colours == colours && kept.only == only && kept.spot == spot
+                });
                 let paths = kept.map(|kept| kept.paths.clone()).unwrap_or_else(|| {
                     let mut shapes = Shapes::tree(bounds, &colours);
                     let faces = grove.voxels.drawn().iter();
                     let faces = faces.filter_map(|face| {
                         let tone = shapes.tone(&face.tone)?;
                         let fades = only.is_some_and(|only| face.leaf.is_none() || face.tone.role != only);
-                        Some((face.corners, if fades { mix(tone, p.bg, 0.78) } else { tone }))
+                        let limb = if face.limb == u16::MAX { 0 } else { face.limb as usize };
+                        let back = if spot.0 == Some(limb) { 0.0 } else { spot.1 as f32 / SPOT_STEPS * 0.7 };
+                        let share = if fades { 0.78 } else { back };
+                        Some((face.corners, if share > 0.0 { mix(tone, p.bg, share) } else { tone }))
                     });
                     let faces = faces.collect::<Vec<_>>();
                     let order = by_colour(&faces, v2(bounds.size.width.into(), bounds.size.height.into()));
                     order.into_iter().for_each(|ix| shapes.face(faces[ix].0, faces[ix].1));
                     Rc::new(shapes.build_paths())
                 });
-                *picture = Some(Picture { only, bounds, colours, paths: paths.clone() });
+                *picture = Some(Picture { only, spot, bounds, colours, paths: paths.clone() });
                 Shapes::from_paths(bounds, paths).paint(window);
             },
         )
@@ -1020,6 +1057,16 @@ impl Render for Grove {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if *over {
+                    return;
+                }
+                let Some(hover) = this.hover.take() else { return };
+                if let Some(limb) = hover.limb.and_then(|ix| this.limbs.get(ix)) {
+                    this.state.update(cx, |state, cx| state.point_away(&limb.id, cx));
+                }
+                cx.notify();
+            }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let by = f32::from(event.delta.pixel_delta(px(20.)).y);
                 let at = this.local(event.position);

@@ -10,6 +10,7 @@ mod legend;
 mod paths;
 #[allow(dead_code)]
 mod reveal;
+mod route;
 mod symbol_panel;
 mod symbols;
 mod toolbar;
@@ -23,7 +24,7 @@ use banyan_client::{
     Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
 };
 use banyan_scene::Camera;
-use banyan_scene::anim::frame_dt;
+use banyan_scene::anim::{Follow, frame_dt};
 use banyan_scene::graph::{Cluster, Detail, Edge, EdgeInput, FileInput, Graph};
 use banyan_scene::math::{Rng, V2, V3, v2, v3};
 use gpui_kit::Focusable;
@@ -38,6 +39,7 @@ use gpui_kit::{
 };
 
 use self::city::{City, Shape};
+use self::route::{Pointed, Route};
 use self::symbols::Symbols;
 use crate::paint::{Shapes, mix, turn_to};
 use crate::settings::Settings;
@@ -136,6 +138,12 @@ pub struct CodeMap {
     hover: Option<Hover>,
     /// The files linked to the hovered one, true for those it imports.
     hover_links: Option<(u32, Vec<(u32, bool)>)>,
+    /// The agent under the pointer, here or in another view. Its route shows.
+    pointed: Option<Pointed>,
+    /// How far the rest of the map has stepped back for that route, from 0 to 1.
+    veil: Follow,
+    /// Where each agent went, by session.
+    routes: HashMap<String, Route>,
     selected: Option<u32>,
     /// The symbol of the selected file that is open; the lines then show only its own links.
     symbol: Option<u32>,
@@ -271,6 +279,16 @@ struct OverlayPicture {
     labels: Vec<Label>,
 }
 
+impl OverlayPicture {
+    /// Whether a name of the map is under one of these, where it would only blur it.
+    fn covers(&self, below: &Label) -> bool {
+        self.labels.iter().any(|label| {
+            (label.at.y - below.at.y).abs() < 17.0
+                && (label.at.x - below.at.x).abs() < (label.wide + below.wide) * 0.5 + 8.0
+        })
+    }
+}
+
 /// Everything that can change the scene picture. Hover, the moment and touch
 /// ages are deliberately absent: those live in the overlay.
 #[derive(Clone, Debug, PartialEq)]
@@ -297,7 +315,7 @@ struct OverlayKey {
     hover: Option<(u32, u32, u32)>,
     agents: u64,
     /// The selection, and how far its lines have grown.
-    links: (u64, u32),
+    links: [u64; 3],
 }
 
 fn cam_bits(camera: &Camera) -> [u32; 8] {
@@ -418,7 +436,7 @@ fn overlay_key_of(
     palette: u64,
     hover: Option<(u32, u32, u32)>,
     agents: u64,
-    links: (u64, u32),
+    links: [u64; 3],
 ) -> OverlayKey {
     OverlayKey { graph_gen, cam, palette, hover, agents, links }
 }
@@ -447,6 +465,7 @@ impl CodeMap {
                     this.stale = true;
                     cx.notify();
                 }
+                Signal::Pointed => this.follow_pointer(cx),
                 Signal::Stage => {
                     this.was_map &= this.state.read(cx).stage == Stage::Map;
                     cx.notify();
@@ -510,6 +529,9 @@ impl CodeMap {
             drag: None,
             hover: None,
             hover_links: None,
+            pointed: None,
+            veil: Follow::at(0.0),
+            routes: HashMap::new(),
             selected: None,
             symbol: None,
             list_symbols: false,
@@ -618,6 +640,7 @@ impl CodeMap {
         self.floors_of = Rc::default();
         self.agents.clear();
         self.touches.clear();
+        self.routes.clear();
         self.edited.clear();
         self.read.clear();
         self.notes.clear();
@@ -793,18 +816,28 @@ impl CodeMap {
             self.hover = pick(&self.scene.blocks, at - self.pan_shift).map(|ix| Hover { at, ix });
         }
         let reach = if effects.motion { reach(self.selected_at.elapsed()) } else { 1.0 };
-        let growing = reach < 1.0 && self.selected.is_some() && !self.break_on;
+        let route = self.route_reach(effects.motion).filter(|_| !self.break_on);
+        self.veil.target = if route.is_some() { 1.0 } else { 0.0 };
+        let veiling = self.veil.step(if effects.motion { dt } else { 10.0 }, 14.0);
+        let growing =
+            (reach < 1.0 && self.selected.is_some() && !self.break_on) || route.is_some_and(|route| route.1) || veiling;
+        let hops = route.map(|route| route.0);
+        // No route is not the same as a route that has only its first stop.
+        let route_key = match (&self.pointed, hops) {
+            (Some(pointed), Some(hops)) => (pointed.slot as u64 + 1) << 32 | u64::from(hops.to_bits()),
+            _ => 0,
+        };
         let okey = overlay_key_of(
             self.graph_gen,
             cam,
             pal,
             self.hover.as_ref().map(|hover| (hover.ix, hover.at.x.to_bits(), hover.at.y.to_bits())),
             self.agent_sig(),
-            (self.sel_gen, reach.to_bits()),
+            [self.sel_gen, u64::from(reach.to_bits()), route_key],
         );
         if self.overlay_key != Some(okey.clone()) {
             self.overlay_key = Some(okey);
-            self.build_overlay(&palette, reach, window);
+            self.build_overlay(&palette, reach, hops, window);
         }
         if window.is_window_active() {
             // A shifted or reduced picture also needs a later frame, to rebuild
@@ -955,6 +988,11 @@ impl CodeMap {
             })
             .collect();
         self.touches = activity.touches;
+        // A route that grew needs its new end drawn.
+        if self.routes != activity.routes {
+            self.routes = activity.routes;
+            self.overlay_key = None;
+        }
         if self.edited != activity.edited || self.read != activity.read {
             self.edited_gen += 1;
         }
@@ -964,6 +1002,15 @@ impl CodeMap {
         if self.break_on {
             self.refresh_break();
         }
+    }
+
+    fn follow_pointer(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        self.pointed = state.pointed.clone().map(|id| {
+            let slot = state.family().iter().position(|known| *known == id).unwrap_or_default();
+            Pointed { id, slot, since: Instant::now() }
+        });
+        cx.notify();
     }
 
     /// Selects a file, or clears the selection. A plain pick drops any path:
@@ -1199,9 +1246,8 @@ impl CodeMap {
             }
         }
     }
-    fn names(&self, p: Palette, labels: &[Label]) -> Vec<AnyElement> {
+    fn names<'a>(&self, p: Palette, labels: impl Iterator<Item = &'a Label>) -> Vec<AnyElement> {
         labels
-            .iter()
             .map(move |label| {
                 // The backing of a file name is exactly its text plus 5 px a
                 // side, centred on the text; a district name has no box.
@@ -1432,9 +1478,18 @@ impl Render for CodeMap {
             .h_full()
             .overflow_hidden()
             .child(scene)
+            .when(self.veil.value > 0.0, |area| {
+                area.child(div().absolute().size_full().bg(p.bg.opacity(self.veil.value * 0.66)))
+            })
             .child(overlay_canvas)
-            .children(self.names(p, &self.scene.labels))
-            .children(self.names(p, &self.overlay.labels))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .opacity(1.0 - self.veil.value * 0.65)
+                    .children(self.names(p, self.scene.labels.iter().filter(|label| !self.overlay.covers(label)))),
+            )
+            .children(self.names(p, self.overlay.labels.iter()))
             .child(
                 v_flex()
                     .occlude()
@@ -1628,6 +1683,7 @@ struct Activity {
     read: HashSet<u32>,
     notes: HashMap<u32, Note>,
     last_by_agent: HashMap<String, (u32, Millis)>,
+    routes: HashMap<String, Route>,
 }
 
 /// Folds tool calls into touches, edits, per-file notes and each agent's
@@ -1639,6 +1695,7 @@ fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph, root: &str) 
         read: HashSet::new(),
         notes: HashMap::new(),
         last_by_agent: HashMap::new(),
+        routes: HashMap::new(),
     };
     for input in inputs {
         let kind = ToolKind::of(&input.tool.name);
@@ -1654,9 +1711,11 @@ fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph, root: &str) 
         let mut last = None;
         for node in tool_files(input.tool).iter().filter_map(|path| file_at(graph, path, input.folder, root)) {
             activity.touches.push(Touch { node, at });
-            if kind == ToolKind::Edit && !matches!(input.tool.state, ToolState::Error { .. }) {
+            let edited = kind == ToolKind::Edit && !matches!(input.tool.state, ToolState::Error { .. });
+            if edited {
                 activity.edited.insert(node);
             }
+            activity.routes.entry(input.session.to_owned()).or_default().visit(node, edited);
             if kind == ToolKind::Read {
                 activity.read.insert(node);
             }
@@ -1973,7 +2032,8 @@ fn group_color(p: &Palette, folder: &str) -> Hsla {
     hues[pick as usize % hues.len()]
 }
 
-fn agent_color(p: Palette, slot: usize) -> Hsla {
+/// The colour that stands for one agent, by its place in the family.
+pub fn agent_color(p: Palette, slot: usize) -> Hsla {
     match slot % 8 {
         0 => p.lime,
         1 => p.sky,
@@ -2100,10 +2160,10 @@ mod tests {
         assert_ne!(base, scene_key_of(3, view, Some(4), 2, None, 1, (true, false, vec![7])));
         assert_ne!(scene_view(cam, 99, false), scene_view(cam, 99, true));
 
-        let idle = overlay_key_of(3, cam, 99, None, 7, (1, 0));
-        let hovering = overlay_key_of(3, cam, 99, Some((4, 10, 20)), 7, (1, 0));
+        let idle = overlay_key_of(3, cam, 99, None, 7, [1, 0, 0]);
+        let hovering = overlay_key_of(3, cam, 99, Some((4, 10, 20)), 7, [1, 0, 0]);
         assert_ne!(idle, hovering);
-        assert_eq!(idle, overlay_key_of(3, cam, 99, None, 7, (1, 0)));
+        assert_eq!(idle, overlay_key_of(3, cam, 99, None, 7, [1, 0, 0]));
     }
 
     #[test]

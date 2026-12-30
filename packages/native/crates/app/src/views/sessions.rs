@@ -914,7 +914,7 @@ fn day_label(updated: Millis, now: Millis, offset: Millis) -> &'static str {
 }
 
 /// How long ago, as short as a row wants it: "now", "9m", "3h", "2d".
-fn brief(then: Millis, now: Millis) -> String {
+pub fn brief(then: Millis, now: Millis) -> String {
     let long = relative(then, now);
     long.strip_suffix(" ago").map(str::to_owned).unwrap_or(long)
 }
@@ -929,15 +929,15 @@ fn relative(then: Millis, now: Millis) -> String {
     }
 }
 
-fn folder(directory: &str) -> &str {
+pub fn folder(directory: &str) -> &str {
     directory.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("No folder")
 }
 
-fn title_of(title: Option<&str>) -> &str {
+pub fn title_of(title: Option<&str>) -> &str {
     title.filter(|title| !title.is_empty()).unwrap_or("Untitled session")
 }
 
-fn unread(idle: Option<Millis>, viewed: Option<Millis>, seen: Option<Millis>) -> bool {
+pub fn unread(idle: Option<Millis>, viewed: Option<Millis>, seen: Option<Millis>) -> bool {
     let Some(idle) = idle else { return false };
     idle > viewed.unwrap_or(0.0).max(seen.unwrap_or(0.0))
 }
@@ -953,7 +953,7 @@ fn working(state: &AppState, root: &Id) -> usize {
         .count()
 }
 
-fn needs_you(state: &AppState, root: &Id) -> bool {
+pub fn needs_you(state: &AppState, root: &Id) -> bool {
     let waiting = state
         .store
         .permissions

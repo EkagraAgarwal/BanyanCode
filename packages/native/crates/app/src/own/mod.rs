@@ -7,6 +7,7 @@ pub mod hub;
 // Shared by the scheme features.
 pub mod arrange;
 pub mod keys;
+pub mod mini;
 pub mod split;
 pub mod status;
 pub mod studio;
@@ -91,6 +92,8 @@ pub const FEATURES: &[Feature] = &[
     watch::PULSE,
     // Usage forecast
     watch::FUEL,
+    // Agents in sight
+    mini::FEATURE,
     // Top bar
     // Settings history
     // Settings search
@@ -129,6 +132,12 @@ pub fn attach(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     for start in FEATURES.iter().filter_map(|feature| feature.start) {
         start(state, window, cx);
     }
+}
+
+/// The app's own window, while it is open.
+pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    let window = cx.try_global::<Host>()?.window;
+    cx.windows().contains(&window).then_some(window)
 }
 
 fn run(id: &str, state: &Entity<AppState>, window: &mut Window, cx: &mut App) {

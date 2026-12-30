@@ -125,6 +125,11 @@ impl Chat {
             cx.subscribe(&state, |this: &mut Self, state, signal, cx| {
                 let state = state.read(cx);
                 let relevant = match signal {
+                    // Only the tint of one card changes, not what the rows say.
+                    Signal::Pointed => {
+                        cx.notify();
+                        false
+                    }
                     Signal::Store(Change::Transcript(id) | Change::Message { session: id, .. }) => {
                         // A subagent's steps move the last action on its card.
                         Some(id) == state.shown() || state.family().contains(id)
@@ -139,6 +144,7 @@ impl Chat {
                     | Signal::Notice(_)
                     | Signal::Goal(_)
                     | Signal::Plan(_)
+                    | Signal::Spend(_)
                     | Signal::ClaudeSignIn
                     | Signal::Ask(_) => false,
                 };

@@ -7,7 +7,7 @@ use std::fmt::Write;
 
 use serde_json::{Value, json};
 
-use crate::demo::{self, Builder, Rng, Seed, StepEnd};
+use crate::demo::{self, Beat, Builder, Rng, Seed, StepEnd};
 use crate::events::Event;
 use crate::model::*;
 use crate::store::Store;
@@ -103,6 +103,11 @@ pub fn seed(size: Size, now: Millis) -> Seed {
 /// Every agent of [`seed`] working at once, and a few new ones that start and finish on the way.
 /// Oldest first. Nothing is left running at the end.
 pub fn events(size: Size, now: Millis) -> Vec<Event> {
+    script(size, now).into_iter().map(|beat| beat.event).collect()
+}
+
+/// [`events`] with the time between them, for watching them live.
+pub fn script(size: Size, now: Millis) -> Vec<Beat> {
     let mut rng = Rng(0x2f_ea9b_853c);
     let mut builder = Builder::new(now, "evt_stress".to_owned());
     for agent in 0..size.agents() {
@@ -118,7 +123,7 @@ pub fn events(size: Size, now: Millis) -> Vec<Event> {
         builder.push(at, "session.created", data);
         live(&mut builder, &mut rng, agent, size, at + 200);
     }
-    builder.finish().into_iter().map(|beat| beat.event).collect()
+    builder.finish()
 }
 
 /// A store holding [`seed`], every transcript open.
