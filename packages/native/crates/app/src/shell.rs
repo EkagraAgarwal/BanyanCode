@@ -432,7 +432,7 @@ impl Shell {
                         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx)),
                     false => tab.child(label),
                 })
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                .on_key_down(cx.listener(move |_, event: &KeyDownEvent, window, cx| {
                     let focus = match event.keystroke.key.as_str() {
                         "left" | "up" => Some(visible[(pos + visible.len() - 1) % visible.len()]),
                         "right" | "down" => Some(visible[(pos + 1) % visible.len()]),
@@ -442,10 +442,6 @@ impl Shell {
                     };
                     if let Some(next) = focus {
                         handles[next].focus(window, cx);
-                        cx.stop_propagation();
-                    }
-                    if matches!(event.keystroke.key.as_str(), "enter" | "return" | "space") {
-                        this.show(stage, cx);
                         cx.stop_propagation();
                     }
                 }))
@@ -487,6 +483,7 @@ impl Shell {
             .tab_index(0)
             .role(Role::Splitter)
             .aria_label("Height of the timeline")
+            .focus_visible(|handle| handle.bg(p.lifted))
             .on_drag(TimelineEdge, |_, _, _, cx| cx.new(|_| Empty))
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 let settings = Settings::get(cx);

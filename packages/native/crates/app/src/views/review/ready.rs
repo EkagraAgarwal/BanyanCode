@@ -784,6 +784,7 @@ impl Review {
                     .when(!last, |cell| cell.border_r_1().border_color(p.line))
                     .when(open, |cell| cell.bg(p.lifted))
                     .hover(|cell| cell.bg(p.lifted))
+                    .focus_visible(|cell| cell.bg(p.lifted))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.gate = if this.gate == Some(*gate) { None } else { Some(*gate) };
                         cx.notify();
@@ -832,6 +833,7 @@ impl Review {
                                 .rounded(p.corners.small)
                                 .cursor_pointer()
                                 .hover(|row| row.bg(p.lifted))
+                                .focus_visible(|row| row.bg(p.lifted))
                                 .on_click(cx.listener(move |this, _, _, cx| this.focus_agent(id.clone(), cx)))
                                 .child(Self::dot(row.kind.tone(), p))
                                 .child(div().text_sm().font_semibold().flex_none().child(row.short.clone()))
@@ -877,6 +879,7 @@ impl Review {
                                 .rounded(p.corners.small)
                                 .cursor_pointer()
                                 .hover(|row| row.bg(p.lifted))
+                                .focus_visible(|row| row.bg(p.lifted))
                                 .on_click(cx.listener(move |this, _, _, cx| this.open_file(ix, cx)))
                                 .child(
                                     div()
@@ -928,6 +931,7 @@ impl Review {
                                 .rounded(p.corners.small)
                                 .cursor_pointer()
                                 .hover(|row| row.bg(p.lifted))
+                                .focus_visible(|row| row.bg(p.lifted))
                                 .on_click(cx.listener(move |this, _, _, cx| this.open_file(ix, cx)))
                                 .child(
                                     div()
