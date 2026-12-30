@@ -202,37 +202,6 @@ impl Fleet {
         self.lane_plans = (0..3).map(|_| LanePlan { model: model.clone(), agent: agent.clone() }).collect();
     }
 
-    pub(super) fn cycle_model(&mut self, lane: usize, cx: &mut Context<Self>) {
-        let models = model_refs(&self.state.read(cx).store);
-        if models.is_empty() {
-            return;
-        }
-        {
-            let Some(plan) = self.lane_plans.get_mut(lane) else { return };
-            let at = plan.model.as_ref().and_then(|model| models.iter().position(|candidate| candidate == model));
-            plan.model = Some(models[at.map_or(0, |ix| (ix + 1) % models.len())].clone());
-        }
-        self.refresh_lane_estimates(cx);
-    }
-
-    pub(super) fn cycle_agent(&mut self, lane: usize, cx: &mut Context<Self>) {
-        let agents: Vec<Option<String>> = {
-            let state = self.state.read(cx);
-            let visible: Vec<&AgentInfo> = state.store.agents.iter().filter(|agent| !agent.hidden).collect();
-            let source: Vec<&AgentInfo> =
-                if visible.is_empty() { state.store.agents.iter().collect() } else { visible };
-            let mut options = vec![None];
-            options.extend(source.iter().map(|agent| Some(agent.id.clone())));
-            options
-        };
-        {
-            let Some(plan) = self.lane_plans.get_mut(lane) else { return };
-            let at = agents.iter().position(|agent| agent == &plan.agent).unwrap_or(0);
-            plan.agent = agents[(at + 1) % agents.len()].clone();
-        }
-        self.refresh_lane_estimates(cx);
-    }
-
     pub(super) fn start_race(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.starting || self.state.read(cx).playhead.is_some() {
             return;
@@ -416,18 +385,6 @@ impl Fleet {
             });
         }
     }
-}
-
-fn model_refs(store: &banyan_client::Store) -> Vec<ModelRef> {
-    store
-        .models
-        .iter()
-        .map(|model| ModelRef {
-            id: model.id.clone(),
-            provider: model.provider.clone(),
-            variant: model.variants.first().map(|variant| variant.id.clone()),
-        })
-        .collect()
 }
 
 fn check_line(kind: &str, result: &VerifyResult) -> String {

@@ -9,6 +9,7 @@ mod race_demo;
 mod race_merge;
 mod race_view;
 pub(crate) mod rows;
+mod start;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -47,7 +48,10 @@ pub struct Fleet {
     lane_plans: Vec<LanePlan>,
     /// Likely cost words per lane, worked out when the lanes change so the
     /// panel itself never does the arithmetic while drawing.
-    lane_estimate_lines: Vec<String>,
+    /// The agent whose model is being chosen, and the search for it.
+    lane_picking: Option<usize>,
+    lane_search: Entity<InputState>,
+    lane_estimate_lines: Vec<(String, String)>,
     lane_estimate_total: Option<String>,
     lane_estimate_models: Vec<Option<ModelRef>>,
     lane_estimate_stamp: u64,
@@ -74,7 +78,9 @@ pub struct Fleet {
 
 impl Fleet {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let race_task = cx.new(|cx| InputState::new(window, cx).placeholder("Describe the task for every lane"));
+        let race_task = cx.new(|cx| InputState::new(window, cx).placeholder("The task every agent gets"));
+        let lane_search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a model"));
+        cx.observe(&lane_search, |_, _, cx| cx.notify()).detach();
         let portraits = cx.new(|_| Portraits::default());
         cx.observe(&portraits, |_, _, cx| cx.notify()).detach();
         let subscriptions = vec![cx.subscribe_in(&state, window, |this, _, signal, window, cx| {
@@ -129,6 +135,8 @@ impl Fleet {
             race_task,
             race_panel_open: false,
             lane_plans: Vec::new(),
+            lane_picking: None,
+            lane_search,
             lane_estimate_lines: Vec::new(),
             lane_estimate_total: None,
             lane_estimate_models: Vec::new(),
@@ -430,7 +438,30 @@ impl Render for Fleet {
         let races_view = self.race_views(&cards, cx);
         let mut body = v_flex().px_5().py_4();
         if !rows.is_empty() {
-            body = body.child(self.heading(p, &rows, playhead, cx)).children(self.groups(p, &rows, window, cx));
+            body = body.child(self.heading(p, &rows, playhead, cx));
+        }
+        // Above the agents: a run waits for the user's choice, and the list below can be long.
+        let mut runs = v_flex().gap_4();
+        if self.race_panel_open {
+            runs = runs.child(self.race_panel(p, playhead, cx));
+        }
+        if self.demo_race.is_some() {
+            runs = runs.child(self.demo_board(p, playhead, cx));
+        }
+        for race_view in &races_view {
+            runs = runs.child(self.race_board(p, race_view, playhead, cx));
+            if self.compare_race.as_deref() == Some(race_view.id.as_str()) {
+                runs = runs.child(self.compare_section(p, race_view, cx));
+            }
+        }
+        if let Some(preview) = self.merge_preview.clone() {
+            runs = runs.child(self.merge_preview_view(p, &preview, playhead, cx));
+        }
+        if self.race_panel_open || self.demo_race.is_some() || self.merge_preview.is_some() || !races_view.is_empty() {
+            body = body.child(runs.pt_4());
+        }
+        if !rows.is_empty() {
+            body = body.children(self.groups(p, &rows, window, cx));
         }
         let mut extra = v_flex().pt_5().gap_4();
         if !openable.is_empty() {
@@ -468,21 +499,6 @@ impl Render for Fleet {
             extra = extra.child(div().text_sm().text_color(p.muted).child(
                 "Subagents appear here when the lead starts one. A parallel run gives one task to several agents.",
             ));
-        }
-        if self.race_panel_open {
-            extra = extra.child(self.race_panel(p, playhead, cx));
-        }
-        if self.demo_race.is_some() {
-            extra = extra.child(self.demo_board(p, playhead, cx));
-        }
-        for race_view in &races_view {
-            extra = extra.child(self.race_board(p, race_view, playhead, cx));
-            if self.compare_race.as_deref() == Some(race_view.id.as_str()) {
-                extra = extra.child(self.compare_section(p, race_view, cx));
-            }
-        }
-        if let Some(preview) = self.merge_preview.clone() {
-            extra = extra.child(self.merge_preview_view(p, &preview, playhead, cx));
         }
         body = body.child(extra);
         v_flex()

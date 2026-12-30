@@ -1,10 +1,9 @@
-//! The race board: lane cards, the start panel, compare and merge preview.
+//! The race board: lane cards, what they are likely to cost, compare and merge preview.
 
 use std::hash::{Hash, Hasher};
 
 use banyan_client::model::*;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, div, px};
@@ -13,7 +12,7 @@ use crate::theme::Palette;
 
 use super::compare;
 use super::race;
-use super::race_view::{DemoLaneView, LanePlan, MergePreview, RaceView};
+use super::race_view::{DemoLaneView, MergePreview, RaceView};
 use super::short_model;
 use super::{Fleet, card};
 
@@ -30,14 +29,17 @@ fn agents_label(count: usize) -> String {
     if count == 1 { "1 agent".to_owned() } else { format!("{count} agents") }
 }
 
-fn lane_cost_line(cost: &LaneCost) -> String {
+/// What the panel shows for one agent, and where it comes from.
+fn lane_cost_line(cost: &LaneCost) -> (String, String) {
+    let words = |text: &str, why: &str| (text.to_owned(), why.to_owned());
     match cost {
-        LaneCost::Free => "No cost".to_owned(),
-        LaneCost::Known(range) => {
-            format!("About ${:.2} to ${:.2}, from {} earlier runs", range.low, range.high, range.from)
-        }
-        LaneCost::Rough => "A rough guess from other models".to_owned(),
-        LaneCost::Unknown => "No earlier runs to estimate from".to_owned(),
+        LaneCost::Free => words("Free", "This model costs nothing"),
+        LaneCost::Known(range) => (
+            format!("${:.2} to ${:.2}", range.low, range.high),
+            format!("What {} earlier runs with this model cost", range.from),
+        ),
+        LaneCost::Rough => words("Cost unknown", "Too few earlier runs with this model"),
+        LaneCost::Unknown => words("Cost unknown", "No earlier runs with this model"),
     }
 }
 
@@ -54,7 +56,7 @@ fn lane_cost_total(costs: &[LaneCost]) -> Option<String> {
         return Some(format!("No cost for {}", agents_label(costs.len())));
     }
     if costs.iter().any(|cost| matches!(cost, LaneCost::Rough)) {
-        return Some("A rough guess from other models".to_owned());
+        return Some("Too few earlier runs to say what this costs".to_owned());
     }
     let (mut low, mut high) = (0.0, 0.0);
     for cost in costs {
@@ -150,164 +152,13 @@ impl Fleet {
                 };
                 costs.push(cost);
             }
-            let lines: Vec<String> = costs.iter().map(lane_cost_line).collect();
+            let lines: Vec<(String, String)> = costs.iter().map(lane_cost_line).collect();
             (lines, lane_cost_total(&costs))
         };
         self.lane_estimate_lines = lines;
         self.lane_estimate_total = total;
         self.lane_estimate_models = effective;
         self.lane_estimate_stamp = stamp;
-    }
-
-    pub(super) fn race_panel(&mut self, p: Palette, playhead: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        self.ensure_lane_plans(cx);
-        let count = self.lane_plans.len();
-        let demo = self.is_demo(cx);
-        let default_model = {
-            let state = self.state.read(cx);
-            state
-                .active
-                .as_ref()
-                .and_then(|id| state.store.session(id))
-                .and_then(|known| known.info.model.clone())
-                .map(|model| model.label())
-                .unwrap_or_default()
-        };
-        let mut rows = v_flex().gap_2();
-        for (ix, plan) in self.lane_plans.iter().enumerate() {
-            let model_text =
-                plan.model.as_ref().map(ModelRef::label).filter(|label| !label.is_empty()).unwrap_or_else(|| {
-                    if default_model.is_empty() { "Session model".to_owned() } else { default_model.clone() }
-                });
-            let agent_text = plan.agent.clone().unwrap_or_else(|| "Default agent".to_owned());
-            let estimate_line = self.lane_estimate_lines.get(ix).cloned();
-            let row = h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().w(px(64.)).flex_none().text_sm().text_color(p.muted).child(format!("Lane {}", ix + 1)))
-                .child(
-                    Button::new(format!("fleet-lane-model-{ix}"))
-                        .ghost()
-                        .small()
-                        .label(format!("Model: {}", short_model(&model_text)))
-                        .tooltip(model_text.clone())
-                        .disabled(playhead || demo)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.cycle_model(ix, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                )
-                .child(
-                    Button::new(format!("fleet-lane-agent-{ix}"))
-                        .ghost()
-                        .small()
-                        .label(format!("Agent: {agent_text}"))
-                        .disabled(playhead || demo)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.cycle_agent(ix, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                )
-                .child(div().text_xs().text_color(p.faint).child("new folder"));
-            let mut lane_view = v_flex().gap_1().child(row);
-            if let Some(line) = estimate_line {
-                lane_view = lane_view.child(div().pl(px(72.)).text_xs().text_color(p.muted).child(line));
-            }
-            rows = rows.child(lane_view);
-        }
-        let project = self.active_project(cx);
-        let main_dir = self.main_dir_for(&project, cx);
-        let main_missing = !demo && main_dir.is_none();
-        let main_text = main_dir.clone().unwrap_or_else(|| "Main folder not found for this project.".to_owned());
-        let main_color = if main_dir.is_some() { p.muted } else { p.amber };
-        let mut note = format!("This will start {count} sessions, one in its own folder.");
-        if demo {
-            note.push_str(" Demo mode: the run is a local simulation.");
-        }
-        v_flex()
-            .gap_3()
-            .p_4()
-            .rounded(p.corners.large)
-            .border_1()
-            .border_color(p.line_strong)
-            .bg(p.raised)
-            .child(div().font_medium().child("New parallel run"))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().text_color(p.muted).child("Task"))
-                    .child(Input::new(&self.race_task.clone())),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().text_color(p.muted).child("Main folder"))
-                    .child(div().text_sm().text_color(main_color).truncate().child(main_text)),
-            )
-            .child(rows)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Button::new("fleet-lane-minus")
-                            .ghost()
-                            .small()
-                            .label("Fewer lanes")
-                            .disabled(playhead || count <= 2)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.lane_plans.len() > 2 {
-                                    this.lane_plans.pop();
-                                    this.refresh_lane_estimates(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    )
-                    .child(div().text_sm().child(format!("{count} lanes")))
-                    .child(
-                        Button::new("fleet-lane-plus")
-                            .ghost()
-                            .small()
-                            .label("More lanes")
-                            .disabled(playhead || count >= 5)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.lane_plans.len() < 5 {
-                                    let next = match this.lane_plans.last() {
-                                        Some(plan) => LanePlan { model: plan.model.clone(), agent: plan.agent.clone() },
-                                        None => LanePlan { model: None, agent: None },
-                                    };
-                                    this.lane_plans.push(next);
-                                    this.refresh_lane_estimates(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ),
-            )
-            .child(div().text_sm().text_color(p.muted).child(note))
-            .when_some(self.lane_estimate_total.clone(), |view, total| {
-                view.child(div().text_sm().text_color(p.muted).child(total))
-            })
-            .child(
-                h_flex().gap_2().child(
-                    Button::new("fleet-race-start")
-                        .primary()
-                        .small()
-                        .label(format!("Start with {count} lanes"))
-                        .tooltip(if main_missing {
-                            "Main folder not found for this project"
-                        } else {
-                            "Start one session per lane, each in its own folder"
-                        })
-                        .disabled(playhead || self.starting || main_missing)
-                        .on_click(cx.listener(|this, _, window, cx| this.start_race(window, cx)))
-                        .into_any_element(),
-                ),
-            )
-            .into_any_element()
     }
 
     pub(super) fn race_board(

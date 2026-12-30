@@ -202,7 +202,7 @@ impl Review {
             .shared
             .iter()
             .find(|shared| shared.path == file.path)
-            .map(|shared| format!("Changed by {}", self.editor_line(shared, cx)));
+            .map(|shared| (shared.editors.len(), format!("Changed by {}", self.editor_line(shared, cx))));
         h_flex()
             .id(SharedString::from(format!("file-{}", file.path)))
             .h(px(ROW))
@@ -214,9 +214,6 @@ impl Review {
             .cursor_pointer()
             .when(ix == self.file, |row| row.bg(p.lifted))
             .hover(|row| row.bg(p.raised))
-            .when_some(shared_tip, |row, tip| {
-                row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
             .on_click(cx.listener(move |this, _, _, cx| this.open_file(ix, cx)))
             .child(div().w(px(12.)).flex_none().text_xs().text_color(tone).child(file.status.letter()))
             .when(self.running_edits.contains(&file.path), |row| {
@@ -230,6 +227,21 @@ impl Review {
                     .text_color(if seen { p.muted } else { p.text })
                     .child(SharedString::from(name)),
             )
+            .when_some(shared_tip, |row, (editors, tip)| {
+                row.child(
+                    div()
+                        .id(("shared", ix))
+                        .flex_none()
+                        .px_1()
+                        .rounded(p.corners.small)
+                        .border_1()
+                        .border_color(p.amber)
+                        .text_xs()
+                        .text_color(p.amber)
+                        .child(editors.to_string())
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                )
+            })
             .child(div().flex_none().text_xs().text_color(p.leaf).child(format!("+{}", file.additions)))
             .child(div().flex_none().text_xs().text_color(p.coral).child(format!("−{}", file.deletions)))
             .child(
