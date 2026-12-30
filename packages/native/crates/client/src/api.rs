@@ -633,6 +633,17 @@ impl Api {
         list(self.located(&["api", "vcs", "diff"], dir).query(&params))
     }
 
+    /// What a command an agent runs has printed from byte `cursor` on. Works while it still runs.
+    pub fn shell_output(
+        &self,
+        dir: &str,
+        shell: &str,
+        cursor: u64,
+    ) -> impl Future<Output = Result<ShellPage, ApiError>> + Send + 'static + use<> {
+        let request = self.located(&["api", "shell", shell, "output"], dir);
+        data(request.query(&[("cursor", cursor)]))
+    }
+
     pub fn fs_list(
         &self,
         dir: &str,
@@ -1189,6 +1200,21 @@ mod tests {
         assert!(!error.force_required);
         let body = br#"{"name":"WorktreeError","data":{"message":"contains modified files","forceRequired":true}}"#;
         assert!(ApiError::response(400, body).force_required);
+    }
+
+    #[test]
+    fn output_of_a_running_command_is_read_from_where_it_ended() {
+        let page = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = FakeServer::start(|_, peer| async move {
+                assert!(peer.head().contains("/api/shell/sh_1/output?"), "{}", peer.head());
+                assert!(peer.head().contains("cursor=5"), "{}", peer.head());
+                let body = r#"{"location":{},"data":{"output":"more","cursor":9,"size":12,"truncated":false}}"#;
+                peer.reply("200 OK", "application/json", body).await;
+            })
+            .await;
+            server.api.shell_output("/w", "sh_1", 5).await.unwrap()
+        });
+        assert_eq!((page.output.as_str(), page.cursor, page.size), ("more", 9, 12));
     }
 
     #[test]

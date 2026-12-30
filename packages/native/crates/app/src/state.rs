@@ -68,10 +68,11 @@ pub enum Stage {
     Review,
     Terminal,
     Insight,
+    Follow,
 }
 
 impl Stage {
-    pub const ALL: [(Self, &'static str); 7] = [
+    pub const ALL: [(Self, &'static str); 8] = [
         (Self::Grove, "Grove"),
         (Self::Plan, "Plan"),
         (Self::Map, "Code map"),
@@ -79,6 +80,7 @@ impl Stage {
         (Self::Review, "Review"),
         (Self::Terminal, "Terminal"),
         (Self::Insight, "Insight"),
+        (Self::Follow, "Follow"),
     ];
 }
 

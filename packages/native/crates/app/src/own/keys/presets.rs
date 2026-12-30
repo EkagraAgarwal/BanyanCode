@@ -45,6 +45,7 @@ pub const PRESETS: &[Preset] = &[
             ("ShowMap", &["tool-7"]),
             ("ShowFleet", &["tool-8"]),
             ("ShowReview", &["tool-9", "main-k"]),
+            ("ShowFollow", &["main-shift-8"]),
             ("ShowTerminal", &["alt-f12"]),
             ("StopAgent", &["main-f2"]),
             ("GoLive", &["f9"]),
