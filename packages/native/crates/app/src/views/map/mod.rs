@@ -10,6 +10,7 @@ mod legend;
 mod paths;
 #[allow(dead_code)]
 mod reveal;
+mod rise;
 mod route;
 mod symbol_panel;
 mod symbols;
@@ -21,7 +22,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use banyan_client::{
-    Api, Change, GraphEdge, GraphFile, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
+    Api, Change, FileGraph, GraphEdge, GraphNode, MessageBody, Millis, Part, ToolKind, ToolPart, ToolState,
 };
 use banyan_scene::Camera;
 use banyan_scene::anim::{Follow, frame_dt};
@@ -39,6 +40,7 @@ use gpui_kit::{
 };
 
 use self::city::{City, Shape};
+use self::rise::Rise;
 use self::route::{Pointed, Route};
 use self::symbols::Symbols;
 use crate::paint::{Shapes, mix, turn_to};
@@ -100,6 +102,8 @@ pub struct CodeMap {
     outdated: bool,
     /// The project folder whose files the map shows; they are named from here.
     root: String,
+    /// The blocks growing up when a map first opens.
+    rise: Option<Rise>,
     fitted: bool,
     /// The view the whole map was last fitted to, until the user moves the camera.
     fitted_to: Option<V2>,
@@ -199,8 +203,6 @@ struct Inputs {
     ids: Vec<String>,
     files: Vec<FileInput>,
     edges: Vec<EdgeInput>,
-    nodes: Vec<GraphNode>,
-    links: Vec<GraphEdge>,
 }
 
 /// A search result: a file, or a symbol and the file that defines it.
@@ -506,6 +508,7 @@ impl CodeMap {
             directory: String::new(),
             outdated: false,
             root: String::new(),
+            rise: None,
             fitted: false,
             fitted_to: None,
             fitted_on: None,
@@ -566,23 +569,31 @@ impl CodeMap {
             map.worktree = seed.diffs.iter().map(|diff| diff.file.clone()).collect();
             map.load = Load::Loading;
             map.root = map.state.read(cx).directory.clone();
-            let inputs = inputs_from(&map.root, seed.files.clone(), seed.nodes.clone(), seed.edges.clone());
-            map.task = Some(cx.spawn(async move |this, cx| Self::arrange(this, inputs, cx).await));
+            let directory = map.root.clone();
+            map.task = Some(cx.spawn(async move |this, cx| {
+                let known = seed.clone();
+                let inputs = cx.background_executor().spawn(async move {
+                    inputs_from(&directory, &FileGraph::add_up(known.files.clone(), &known.nodes, &known.edges))
+                });
+                let inputs = inputs.await;
+                let ids = Self::arrange(&this, inputs, cx).await;
+                Self::name_symbols(&this, ids, seed.nodes.clone(), seed.edges.clone(), cx).await;
+            }));
         }
         map
     }
 
-    /// Lays the files out on a background thread and shows them.
-    async fn arrange(this: WeakEntity<Self>, inputs: Inputs, cx: &mut AsyncApp) {
-        let (graph, symbols, root) = cx
+    /// Lays the files out on a background thread and shows them. Gives each file's place by its service id.
+    async fn arrange(this: &WeakEntity<Self>, inputs: Inputs, cx: &mut AsyncApp) -> HashMap<String, u32> {
+        let (graph, ids, root) = cx
             .background_executor()
             .spawn(async move {
                 let paths: Vec<String> = inputs.files.iter().map(|file| file.path.clone()).collect();
                 let graph = Graph::layout_framed(inputs.files, inputs.edges, 2, city_aspect());
-                let file_of =
-                    inputs.ids.into_iter().zip(&paths).filter_map(|(id, path)| Some((id, graph.index_of(path)?)));
-                let symbols = Symbols::new(inputs.nodes, &inputs.links, &file_of.collect(), graph.nodes.len());
-                (graph, symbols, inputs.root)
+                let ids = inputs.ids.into_iter().zip(&paths);
+                let ids: HashMap<String, u32> =
+                    ids.filter_map(|(id, path)| Some((id, graph.index_of(path)?))).collect();
+                (graph, ids, inputs.root)
             })
             .await;
         this.update(cx, |this, cx| {
@@ -595,8 +606,12 @@ impl CodeMap {
             let kept = this.graph.as_ref().zip(this.selected).map(|(old, ix)| old.nodes[ix as usize].path.clone());
             let kept = kept.and_then(|path| graph.index_of(&path));
             this.fitted &= this.graph.is_some();
+            if this.graph.is_none() {
+                let places: Vec<(f32, f32)> = graph.nodes.iter().map(|node| (node.at.x, node.at.y)).collect();
+                this.rise = Rise::new(&places);
+            }
             this.graph = Some(Rc::new(graph));
-            this.symbols = Rc::new(symbols);
+            this.symbols = Rc::default();
             this.root = root;
             this.load = Load::Ready;
             this.graph_gen += 1;
@@ -616,6 +631,25 @@ impl CodeMap {
             this.faint_edges = faint;
             this.select(kept, cx);
             this.recompute_hits(cx);
+        })
+        .ok();
+        ids
+    }
+
+    /// Adds the symbols to files that already show. They are many times the files, so they come after.
+    async fn name_symbols(
+        this: &WeakEntity<Self>,
+        ids: HashMap<String, u32>,
+        nodes: Vec<GraphNode>,
+        edges: Vec<GraphEdge>,
+        cx: &mut AsyncApp,
+    ) {
+        let files = ids.values().max().map_or(0, |last| *last as usize + 1);
+        let symbols = cx.background_executor().spawn(async move { Symbols::new(nodes, &edges, &ids, files) }).await;
+        this.update(cx, |this, cx| {
+            this.symbols = Rc::new(symbols);
+            this.recompute_hits(cx);
+            cx.notify();
         })
         .ok();
     }
@@ -666,7 +700,11 @@ impl CodeMap {
         self.task = Some(cx.spawn(async move |this, cx| {
             let fetched = fetch_inputs(&api, &dir, build, cx).await;
             let failed = match fetched {
-                Ok(inputs) => return Self::arrange(this, inputs, cx).await,
+                Ok(inputs) => {
+                    let ids = Self::arrange(&this, inputs, cx).await;
+                    let (nodes, edges) = api.graph_symbols(&dir).await;
+                    return Self::name_symbols(&this, ids, nodes, edges, cx).await;
+                }
                 Err(Fetch::Empty) => Load::Empty,
                 Err(Fetch::Failed(reason)) => Load::Failed(reason.into()),
             };
@@ -744,6 +782,9 @@ impl CodeMap {
             self.fit_all();
             self.fitted = true;
         }
+        if self.rise.as_mut().is_some_and(|rise| !effects.motion || !effects.three_d || !rise.step(dt)) {
+            self.rise = None;
+        }
         let dt = if (first || resized) && around.is_none() || !effects.motion { 10.0 } else { dt };
         let camera_moving = self.camera.step(dt);
         let mut moving = camera_moving;
@@ -772,6 +813,7 @@ impl CodeMap {
         let turning = self.drag.as_ref().is_some_and(|drag| drag.turns);
         let reduced = !quiet && (camera_moving || turning || zoom_turn_changed);
         let pal = palette_key(&palette);
+        let risen = self.rise.as_ref().map_or(0, Rise::mark).rotate_left(23);
         // Lit windows are part of the scene, so it is drawn again when a file lights up or goes dark.
         let mut lit: Vec<u32> = self
             .touches
@@ -783,7 +825,7 @@ impl CodeMap {
         lit.dedup();
         let mut skey = scene_key_of(
             self.graph_gen,
-            scene_view(cam_bits(&self.built_cam), pal, reduced),
+            scene_view(cam_bits(&self.built_cam), pal, reduced) ^ risen,
             self.selected,
             self.sel_gen,
             hit,
@@ -799,7 +841,7 @@ impl CodeMap {
             self.pan_shift = v2(0.0, 0.0);
             skey = scene_key_of(
                 self.graph_gen,
-                scene_view(cam_bits(&self.built_cam), pal, reduced),
+                scene_view(cam_bits(&self.built_cam), pal, reduced) ^ risen,
                 self.selected,
                 self.sel_gen,
                 hit,
@@ -843,7 +885,7 @@ impl CodeMap {
             // A shifted or reduced picture also needs a later frame, to rebuild
             // it in full once the camera has rested.
             let stale_picture = self.scene_reduced || self.pan_shift.x != 0.0 || self.pan_shift.y != 0.0;
-            if effects.motion && (moving || growing) {
+            if effects.motion && (moving || growing || self.rise.is_some()) {
                 self.schedule_next_frame(window, cx);
             } else if stale_picture && self.drag.is_none() {
                 self.schedule_frame(cx);
@@ -1572,33 +1614,31 @@ enum Fetch {
     Failed(String),
 }
 
-/// Reads files, symbols and symbol edges from the service. An empty folder
-/// of files, or a service that answers status but has no graph yet, both
-/// mean there is nothing to show until the user builds the map.
+/// Reads the file graph from the service. A graph without files, or a service
+/// that answers status but has no graph yet, both mean there is nothing to
+/// show until the user builds the map.
 async fn fetch_inputs(api: &Api, dir: &str, build: bool, cx: &AsyncApp) -> Result<Inputs, Fetch> {
     if build {
         api.graph_build(dir).await.map_err(|error| Fetch::Failed(error.to_string()))?;
         built(api, dir, cx).await?;
     }
-    let mut files = match api.graph_files(dir).await {
-        Ok(files) => files,
+    let mut graph = match api.file_graph(dir).await {
+        Ok(graph) => graph,
         Err(error) => {
             let reached = api.graph_status(dir).await.is_ok();
             return Err(if reached { Fetch::Empty } else { Fetch::Failed(error.to_string()) });
         }
     };
-    if files.is_empty() && !build {
+    if graph.files.is_empty() && !build {
         // The service builds a new folder's graph by itself, so it may be at work already.
         built(api, dir, cx).await.map_err(|_| Fetch::Empty)?;
-        files = api.graph_files(dir).await.unwrap_or_default();
+        graph = api.file_graph(dir).await.map_err(|_| Fetch::Empty)?;
     }
-    if files.is_empty() {
+    if graph.files.is_empty() {
         return Err(Fetch::Empty);
     }
-    let nodes = api.graph_nodes(dir, usize::MAX).await.unwrap_or_default();
-    let edges = api.graph_edges(dir, usize::MAX).await.unwrap_or_default();
     let dir = dir.to_owned();
-    Ok(cx.background_executor().spawn(async move { inputs_from(&dir, files, nodes, edges) }).await)
+    Ok(cx.background_executor().spawn(async move { inputs_from(&dir, &graph) }).await)
 }
 
 /// Waits until the service is done building; it answers a build request before it starts.
@@ -1622,48 +1662,21 @@ fn build_outcome(status: &serde_json::Value) -> Option<Result<(), String>> {
     }
 }
 
-/// Turns wire rows into layout inputs. Symbol edges between the same pair
-/// of files merge into one weighted edge, and each file counts its symbols.
-fn inputs_from(directory: &str, files: Vec<GraphFile>, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Inputs {
-    let mut file_ix: HashMap<&str, u32> = HashMap::new();
-    let mut symbols = vec![0u32; files.len()];
-    for (ix, file) in files.iter().enumerate() {
-        file_ix.insert(file.id.as_str(), ix as u32);
-    }
-    let mut node_file: HashMap<&str, u32> = HashMap::new();
-    for node in &nodes {
-        if let Some(ix) = file_ix.get(node.file.as_str()) {
-            symbols[*ix as usize] += 1;
-            node_file.insert(node.id.as_str(), *ix);
-        }
-    }
-    let mut merged: HashMap<(u32, u32), f32> = HashMap::new();
-    for edge in &edges {
-        let (user, used) = edge.uses();
-        let (Some(from), Some(to)) = (node_file.get(user), node_file.get(used)) else {
-            continue;
-        };
-        if from == to {
-            continue;
-        }
-        *merged.entry((*from, *to)).or_default() += 1.0;
-    }
-    let root = paths::root_of(directory, files.iter().map(|file| file.path.as_str()));
+/// Turns the file graph into layout inputs, with paths from the project folder.
+fn inputs_from(directory: &str, graph: &FileGraph) -> Inputs {
+    let root = paths::root_of(directory, graph.files.iter().map(|file| file.path.as_str()));
+    let files = graph.files.iter().zip(&graph.symbols).map(|(file, symbols)| FileInput {
+        path: paths::within(&file.path, &root).unwrap_or_else(|| file.path.clone()),
+        language: file.language.clone(),
+        symbols: *symbols,
+        size: file.size.unwrap_or(0.0) as f32,
+    });
+    let edges =
+        graph.links.iter().map(|link| EdgeInput { from: link.user, to: link.used, weight: link.weight() as f32 });
     Inputs {
-        files: files
-            .iter()
-            .enumerate()
-            .map(|(ix, file)| FileInput {
-                path: paths::within(&file.path, &root).unwrap_or_else(|| file.path.clone()),
-                language: file.language.clone(),
-                symbols: symbols[ix],
-                size: file.size.unwrap_or(0.0) as f32,
-            })
-            .collect(),
-        edges: merged.into_iter().map(|((from, to), weight)| EdgeInput { from, to, weight: weight.max(1.0) }).collect(),
-        ids: files.into_iter().map(|file| file.id).collect(),
-        nodes,
-        links: edges,
+        files: files.collect(),
+        edges: edges.collect(),
+        ids: graph.files.iter().map(|file| file.id.clone()).collect(),
         root,
     }
 }
@@ -2270,7 +2283,7 @@ mod tests {
                 })
             })
             .collect();
-        let inputs = inputs_from("", files, Vec::new(), Vec::new());
+        let inputs = inputs_from("", &FileGraph::add_up(files, &[], &[]));
         let graph = Graph::layout_framed(inputs.files, inputs.edges, 2, city_aspect());
         assert!(graph.clusters.iter().all(|cluster| cluster.flat), "this check needs rectangle plates");
         for turn in 0..12 {
@@ -2367,10 +2380,10 @@ mod tests {
 
     #[test]
     fn paths_reach_their_own_file_and_no_other() {
-        let file = |path: &str| GraphFile { id: path.into(), path: path.into(), ..Default::default() };
+        let file = |path: &str| banyan_client::GraphFile { id: path.into(), path: path.into(), ..Default::default() };
         let folder = "C:\\work\\harbor";
         let files = ["index.ts", "src\\auth\\session.ts"].map(|path| file(&format!("{folder}\\{path}")));
-        let inputs = inputs_from(folder, files.to_vec(), Vec::new(), Vec::new());
+        let inputs = inputs_from(folder, &FileGraph::add_up(files.to_vec(), &[], &[]));
         let graph = Graph::layout(inputs.files, inputs.edges, 2);
         let name = |path: &str, from: &str| {
             file_at(&graph, path, from, &inputs.root).map(|ix| graph.nodes[ix as usize].path.clone())

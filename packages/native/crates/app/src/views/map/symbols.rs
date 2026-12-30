@@ -108,6 +108,11 @@ impl Symbols {
         }
     }
 
+    /// Whether the symbols have arrived. The files show before them.
+    pub fn known(&self) -> bool {
+        !self.by_file.starts.is_empty()
+    }
+
     pub fn get(&self, ix: u32) -> Option<&Symbol> {
         self.all.get(ix as usize)
     }

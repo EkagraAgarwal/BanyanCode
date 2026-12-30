@@ -22,7 +22,7 @@
 import { isHomeOrAbove, resolveProjectRoot } from "./workspace-identity"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Tool as ToolSchema } from "@opencode/schema/tool"
-import { Effect, Queue, Scope, Stream } from "effect"
+import { Effect, Queue, Ref, Scope, Semaphore, Stream } from "effect"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import type { BanyanConfig } from "../config/index.js"
@@ -35,7 +35,7 @@ import { make as makeIndexer } from "./codegraph-indexer.js"
 import { make as makeReadiness } from "./codegraph-readiness.js"
 import { make as makeWatcher } from "./codegraph-watcher.js"
 import { make as makeRepo } from "./codegraph-repo.js"
-import { Definition } from "./rpc.js"
+import { Definition, type MapOutput } from "./rpc.js"
 import { makeService } from "./search/search.js"
 import { make as makeStructural } from "./structural-queries/structural-queries.js"
 import { appendPolicy } from "./system-policy.js"
@@ -134,6 +134,44 @@ export const makeServices = (ctx: Context, deps: RegisterDeps): Effect.Effect<Se
     }
   })
 
+/**
+ * Answers `map`. The last sum is kept until the graph changes, and requests
+ * wait for each other, so several clients asking at once cost one sum. The
+ * version carries the build time because a removed graph counts from 1 again.
+ * While a build runs its rows change under an unchanged version, so nothing
+ * read then is kept.
+ */
+export const makeMapHandler = (deps: {
+  readonly repo: Services["repo"]
+  readonly buildService: Services["buildService"]
+}): ((input: { readonly version?: string }) => Effect.Effect<MapOutput>) => {
+  const gate = Semaphore.makeUnsafe(1)
+  const kept = Ref.makeUnsafe<MapOutput | undefined>(undefined)
+  const current = Effect.gen(function* () {
+    const meta = yield* deps.repo.getMeta()
+    const build = yield* deps.buildService.status()
+    return {
+      version: meta ? `${meta.graphVersion}.${meta.graphBuiltAt}` : "",
+      settled: meta !== undefined && build.status !== "running",
+    }
+  })
+  return (input) =>
+    gate.withPermits(1)(
+      Effect.gen(function* () {
+        const before = yield* current
+        if (before.settled && input.version === before.version) {
+          return { version: before.version, unchanged: true, files: [], kinds: [], links: [] }
+        }
+        const last = yield* Ref.get(kept)
+        if (before.settled && last?.version === before.version) return last
+        const answer = { version: before.version, unchanged: false, ...(yield* deps.repo.fileMap()) }
+        const after = yield* current
+        if (before.settled && after.settled && after.version === before.version) yield* Ref.set(kept, answer)
+        return answer
+      }),
+    )
+}
+
 export const register = (
   ctx: Context,
   deps: RegisterDeps,
@@ -162,6 +200,7 @@ export const register = (
     }
 
     // ── RPC ─────────────────────────────────────────────────────────────────
+    const map = makeMapHandler({ repo, buildService })
     const rpc = yield* ctx.rpc
       .register(Definition, {
         build: (input) =>
@@ -225,6 +264,7 @@ export const register = (
           }),
         nodes: (input) => repo.listNodesPage({ ...input }),
         edges: (input) => repo.listEdgesPage({ ...input }),
+        map: (input) => map(input),
         files: (input) => repo.listFilesPage({ ...input }),
         staleness: (input) =>
           Effect.gen(function* () {

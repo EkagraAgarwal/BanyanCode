@@ -21,7 +21,7 @@ import { Cause, Effect, Exit, Semaphore } from "effect"
 import { statSync } from "node:fs"
 import type { Storage } from "../storage/index.js"
 import { isTestFilePath } from "./codegraph-paths.js"
-import type { CodegraphEdge, CodegraphFile, CodegraphMeta, CodegraphNode } from "./types.js"
+import type { CodegraphEdge, CodegraphFile, CodegraphFileMap, CodegraphMeta, CodegraphNode } from "./types.js"
 import { isWithinRoot } from "./workspace-identity.js"
 
 export type FTSResult = CodegraphNode & { readonly bm25: number }
@@ -147,6 +147,8 @@ export interface Interface {
   readonly countNodes: () => Effect.Effect<number>
   readonly countEdges: () => Effect.Effect<number>
   readonly countFiles: () => Effect.Effect<number>
+  /** Aggregated code-map view: per-file symbol counts plus file-to-file link totals, summed in JS over paged reads. */
+  readonly fileMap: () => Effect.Effect<CodegraphFileMap>
   readonly countStaleFiles: () => Effect.Effect<number>
   readonly listStaleFiles: (
     limit: number,
@@ -260,6 +262,16 @@ type NodeRow = {
 }
 
 type EdgeRow = { id: string; from_node_id: string; to_node_id: string; kind: string }
+
+/** Rows per page while summing the file map; the loop yields to the event loop between pages. */
+const FILE_MAP_PAGE_SIZE = 20_000
+
+type FileMapFileRow = { id: string; path: string; language: string; size_bytes: number }
+type FileMapNodeRow = { rid: number; id: string; file_id: string }
+type FileMapEdgeRow = { rid: number; from_node_id: string; to_node_id: string; kind: string }
+
+/** Code-unit ordering (what `<` does on strings), so the map answer is byte-for-byte stable. */
+const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
 const rowToFile = (row: FileRow): CodegraphFile => ({
   id: row.id,
@@ -411,6 +423,112 @@ export const make = (storage: Storage.Interface): Interface => {
         cursor = page.nextCursor
       }
       return allFiles
+    })
+
+  // Sum the code map in JS instead of SQL GROUP BY with joins (measured
+  // slower on a real graph): page only the columns needed, yield between
+  // pages so other clients keep being served, and aggregate edges under
+  // numeric keys — never a built string key per edge.
+  const fileMap: Interface["fileMap"] = () =>
+    Effect.gen(function* () {
+      const fileRows: FileMapFileRow[] = []
+      let fileCursor = ""
+      while (true) {
+        const page = yield* all<FileMapFileRow>(
+          "SELECT id, path, language, size_bytes FROM codegraph_files WHERE id > ? ORDER BY id ASC LIMIT ?",
+          [fileCursor, FILE_MAP_PAGE_SIZE],
+        )
+        if (page.length === 0) break
+        fileRows.push(...page)
+        fileCursor = page[page.length - 1]!.id
+        if (page.length < FILE_MAP_PAGE_SIZE) break
+        yield* Effect.yieldNow
+      }
+      fileRows.sort((a, b) => compareCodeUnits(a.path, b.path))
+      const fileCount = fileRows.length
+      const fileIndexByID = new Map<string, number>(fileRows.map((file, index) => [file.id, index]))
+      const symbols = fileRows.map(() => 0)
+      const fileIndexByNodeID = new Map<string, number>()
+      let nodeCursor = 0
+      while (true) {
+        const page = yield* all<FileMapNodeRow>(
+          "SELECT rowid AS rid, id, file_id FROM codegraph_nodes WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
+          [nodeCursor, FILE_MAP_PAGE_SIZE],
+        )
+        if (page.length === 0) break
+        for (const row of page) {
+          const fileIndex = fileIndexByID.get(row.file_id)
+          if (fileIndex === undefined) continue
+          fileIndexByNodeID.set(row.id, fileIndex)
+          symbols[fileIndex] = (symbols[fileIndex] ?? 0) + 1
+        }
+        nodeCursor = page[page.length - 1]!.rid
+        if (page.length < FILE_MAP_PAGE_SIZE) break
+        yield* Effect.yieldNow
+      }
+      // Provisional kind indexes follow encounter order; they are remapped to
+      // sorted order below so the answer does not depend on row order.
+      const provisionalKinds: string[] = []
+      const kindIndexByName = new Map<string, number>()
+      // Pair key (user * fileCount + used) → kind index → symbol-link count.
+      const linkCounts = new Map<number, Map<number, number>>()
+      let edgeCursor = 0
+      while (true) {
+        const page = yield* all<FileMapEdgeRow>(
+          "SELECT rowid AS rid, from_node_id, to_node_id, kind FROM codegraph_edges WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
+          [edgeCursor, FILE_MAP_PAGE_SIZE],
+        )
+        if (page.length === 0) break
+        for (const row of page) {
+          // An edge runs from the user to what it uses, except `tested_by`,
+          // which runs from the code to its test: swap it so the test is the user.
+          const userNodeID = row.kind === "tested_by" ? row.to_node_id : row.from_node_id
+          const usedNodeID = row.kind === "tested_by" ? row.from_node_id : row.to_node_id
+          const user = fileIndexByNodeID.get(userNodeID)
+          const used = fileIndexByNodeID.get(usedNodeID)
+          if (user === undefined || used === undefined || user === used) continue
+          let kindIndex = kindIndexByName.get(row.kind)
+          if (kindIndex === undefined) {
+            kindIndex = provisionalKinds.length
+            provisionalKinds.push(row.kind)
+            kindIndexByName.set(row.kind, kindIndex)
+          }
+          const pairKey = user * fileCount + used
+          const byKind = linkCounts.get(pairKey) ?? new Map<number, number>()
+          linkCounts.set(pairKey, byKind)
+          byKind.set(kindIndex, (byKind.get(kindIndex) ?? 0) + 1)
+        }
+        edgeCursor = page[page.length - 1]!.rid
+        if (page.length < FILE_MAP_PAGE_SIZE) break
+        yield* Effect.yieldNow
+      }
+      const kinds = [...provisionalKinds].sort(compareCodeUnits)
+      const finalKindIndex = provisionalKinds.map(() => 0)
+      for (const [index, kind] of kinds.entries()) finalKindIndex[kindIndexByName.get(kind)!] = index
+      const links: number[] = []
+      const pairKeys = [...linkCounts.keys()].sort((a, b) => a - b)
+      for (const pairKey of pairKeys) {
+        const byKind = [...linkCounts.get(pairKey)!.entries()]
+          .map(([kindIndex, count]) => [finalKindIndex[kindIndex]!, count] as const)
+          .sort((a, b) => a[0] - b[0])
+        for (const [kindIndex, count] of byKind) {
+          links.push(Math.floor(pairKey / fileCount), pairKey % fileCount, kindIndex, count)
+        }
+      }
+      return {
+        files: fileRows.map(
+          (file, index) =>
+            [file.id, file.path, file.language, file.size_bytes, symbols[index] ?? 0] as [
+              string,
+              string,
+              string,
+              number,
+              number,
+            ],
+        ),
+        kinds,
+        links,
+      }
     })
 
   const putNodes: Interface["putNodes"] = (nodes) =>
@@ -1182,6 +1300,7 @@ export const make = (storage: Storage.Interface): Interface => {
     countNodes: () => count("SELECT COUNT(*) AS c FROM codegraph_nodes"),
     countEdges: () => count("SELECT COUNT(*) AS c FROM codegraph_edges"),
     countFiles: () => count("SELECT COUNT(*) AS c FROM codegraph_files"),
+    fileMap,
     countStaleFiles: () => count("SELECT COUNT(*) AS c FROM codegraph_files WHERE mtime_ms > indexed_at"),
     listStaleFiles: (limit) =>
       all<{ path: string; mtime_ms: number; indexed_at: number }>(

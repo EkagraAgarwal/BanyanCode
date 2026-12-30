@@ -373,7 +373,7 @@ impl CodeMap {
             // A changed file wears its change as a roof slab at rest.
             let roofed = self.edited.contains(ix) && !asking;
             let (middle, half) = (ground(*ix), half(*ix));
-            let block_h = self.drawn_height(floors, roofed, half);
+            let block_h = self.drawn_height(floors, roofed, half) * self.rise.as_ref().map_or(1.0, |rise| rise.of(*ix));
             // While turning or zooming, only plates (above) and blocks taller
             // than one floor or at least about 5 px wide are drawn; the full
             // picture returns when the camera rests.
@@ -434,7 +434,11 @@ impl CodeMap {
             }
         }
 
-        let labels = self.name(&city, &graph, hit, &blocks, window);
+        // Names wait until the blocks they stand on have stopped moving.
+        let labels = match self.rise {
+            Some(_) => Vec::new(),
+            None => self.name(&city, &graph, hit, &blocks, window),
+        };
         let batches = batch_shapes(
             std::mem::take(&mut city.shapes),
             v2(-PAN_MARGIN, -PAN_MARGIN),
