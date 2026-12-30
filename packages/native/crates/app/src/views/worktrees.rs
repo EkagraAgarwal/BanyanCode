@@ -19,8 +19,10 @@ enum Loaded {
 
 enum Step {
     Ask,
-    Checking,
-    Dirty { count: usize },
+    /// The service refused, because these uncommitted files would be lost. Zero when it could not say which.
+    Dirty {
+        count: usize,
+    },
     Removing,
     Failed(SharedString),
 }
@@ -210,48 +212,14 @@ impl WorktreesView {
         cx.notify();
     }
 
-    fn check_remove(&mut self, cx: &mut Context<Self>) {
-        let Mode::Confirm { entry, step } = &mut self.mode else { return };
-        if !matches!(step, Step::Ask) {
-            return;
-        }
-        let directory = entry.directory.clone();
-        *step = Step::Checking;
-        cx.notify();
-        let Some(api) = self.state.read(cx).api.clone() else {
-            if let Mode::Confirm { step, .. } = &mut self.mode {
-                *step = Step::Failed("Could not check for uncommitted changes: the service is not connected.".into());
-            }
-            cx.notify();
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let answer = api.vcs_status(&directory).await;
-            this.update(cx, |this, cx| match answer {
-                Ok(files) if files.is_empty() => {
-                    this.remove(cx);
-                }
-                Ok(files) => {
-                    if let Mode::Confirm { step, .. } = &mut this.mode {
-                        *step = Step::Dirty { count: files.len() };
-                    }
-                    cx.notify();
-                }
-                Err(error) => {
-                    if let Mode::Confirm { step, .. } = &mut this.mode {
-                        *step = Step::Failed(format!("Could not check for uncommitted changes: {error}").into());
-                    }
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn remove(&mut self, cx: &mut Context<Self>) {
         let Mode::Confirm { entry, step } = &mut self.mode else { return };
-        let force = matches!(step, Step::Dirty { .. });
+        // Asking for changed files first is not enough: a folder the service has just opened answers with none.
+        let force = match step {
+            Step::Ask => false,
+            Step::Dirty { .. } => true,
+            Step::Removing | Step::Failed(_) => return,
+        };
         let directory = entry.directory.clone();
         *step = Step::Removing;
         cx.notify();
@@ -265,7 +233,15 @@ impl WorktreesView {
         let project = self.project.clone();
         cx.spawn(async move |this, cx| {
             let answer = api.remove_worktree(&project, &directory, force).await;
+            let refused = !force && answer.as_ref().is_err_and(|error| error.force_required);
+            let count = if refused { api.vcs_status(&directory).await.map_or(0, |files| files.len()) } else { 0 };
             this.update(cx, |this, cx| match answer {
+                Err(_) if refused => {
+                    if let Mode::Confirm { step, .. } = &mut this.mode {
+                        *step = Step::Dirty { count };
+                    }
+                    cx.notify();
+                }
                 Ok(()) => {
                     this.mode = Mode::List;
                     this.message = Some(Ok(format!("Removed the worktree {}.", folder_name(&directory)).into()));
@@ -454,7 +430,7 @@ impl Render for WorktreesView {
                                         Button::new("worktree-remove-confirm")
                                             .small()
                                             .label("Remove")
-                                            .on_click(cx.listener(|this, _, _, cx| this.check_remove(cx))),
+                                            .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
                                     )
                                     .child(
                                         Button::new("worktree-remove-cancel")
@@ -464,12 +440,12 @@ impl Render for WorktreesView {
                                     ),
                             );
                     }
-                    Step::Checking => {
-                        column =
-                            column.child(div().text_sm().text_color(p.muted).child("Checking for uncommitted changes"));
-                    }
                     Step::Dirty { count } => {
-                        let files = if *count == 1 { "1 file has".to_owned() } else { format!("{count} files have") };
+                        let files = match count {
+                            0 => "Some files have".to_owned(),
+                            1 => "1 file has".to_owned(),
+                            count => format!("{count} files have"),
+                        };
                         column = column
                             .child(
                                 div()
@@ -499,10 +475,12 @@ impl Render for WorktreesView {
                     }
                     Step::Failed(error) => {
                         column = column.child(div().text_sm().text_color(p.coral).child(error.clone())).child(
-                            Button::new("worktree-remove-back")
-                                .small()
-                                .label("Back")
-                                .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                            h_flex().child(
+                                Button::new("worktree-remove-back")
+                                    .small()
+                                    .label("Back")
+                                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                            ),
                         );
                     }
                 }

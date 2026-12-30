@@ -784,17 +784,29 @@ mod tests {
             status: Some(404),
             kind: "Http".to_owned(),
             message: "Location not found: D:\\gone\\lane".to_owned(),
+            force_required: false,
         };
         assert!(folder_gone(&gone));
-        let tagged = ApiError { status: None, kind: "LocationNotFound".to_owned(), message: "missing".to_owned() };
+        let tagged = ApiError {
+            status: None,
+            kind: "LocationNotFound".to_owned(),
+            message: "missing".to_owned(),
+            force_required: false,
+        };
         assert!(folder_gone(&tagged));
         let other = ApiError {
             status: Some(401),
             kind: "Http".to_owned(),
             message: "The BanyanCode service did not accept the password.".to_owned(),
+            force_required: false,
         };
         assert!(!folder_gone(&other));
-        let network = ApiError { status: None, kind: "Network".to_owned(), message: "Could not reach it.".to_owned() };
+        let network = ApiError {
+            status: None,
+            kind: "Network".to_owned(),
+            message: "Could not reach it.".to_owned(),
+            force_required: false,
+        };
         assert!(!folder_gone(&network));
     }
 
