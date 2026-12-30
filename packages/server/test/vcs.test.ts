@@ -2,7 +2,7 @@ import path from "node:path"
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
-import { Effect, Layer, Schedule } from "effect"
+import { Effect, Layer } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
@@ -38,16 +38,10 @@ it.live(
         expect.objectContaining({ id: refreshed.project.id, vcs: "git" }),
       )
       url.pathname = "/api/vcs"
-      const vcs = yield* Effect.tryPromise({
-        try: async () => {
-          const response = await fetch(url, { headers: server.headers })
-          const body: unknown = await response.json()
-          if (!isRecord(body) || !isRecord(body.data) || body.data.provider !== "git")
-            throw new Error("Git provider not ready")
-          return body
-        },
-        catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
+      const vcs = yield* Effect.promise(async (): Promise<unknown> => {
+        const response = await fetch(url, { headers: server.headers })
+        return response.json()
+      })
       expect(vcs).toMatchObject({ data: { provider: "git" } })
       url.pathname = "/api/vcs/diff"
       url.searchParams.set("mode", "working")
@@ -178,16 +172,10 @@ describeHg("Mercurial initialization", () => {
         expect(initialized.status).toBe(204)
         expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, ".hg", "requires")).exists())).toBe(true)
         url.pathname = "/api/vcs"
-        const info = yield* Effect.tryPromise({
-          try: async () => {
-            const response = await fetch(url, { headers: server.headers })
-            const body: unknown = await response.json()
-            if (!isRecord(body) || !isRecord(body.data) || body.data.provider !== "hg")
-              throw new Error("Mercurial provider not ready")
-            return body
-          },
-          catch: (cause) => cause,
-        }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
+        const info = yield* Effect.promise(async (): Promise<unknown> => {
+          const response = await fetch(url, { headers: server.headers })
+          return response.json()
+        })
         expect(info).toMatchObject({ data: { provider: "hg" } })
         url.pathname = "/api/vcs/diff"
         url.searchParams.set("mode", "working")
@@ -227,15 +215,10 @@ it.live(
       const server = yield* startServer(path.join(tmp.path, "config"))
       const url = new URL("/api/vcs/base", server.base)
       url.searchParams.set("location[directory]", tmp.path)
-      const base = yield* Effect.tryPromise({
-        try: async () => {
-          const response = await fetch(url, { headers: server.headers })
-          const body: unknown = await response.json()
-          if (!isRecord(body) || !isRecord(body.data)) throw new Error("VCS provider not ready")
-          return body
-        },
-        catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
+      const base = yield* Effect.promise(async (): Promise<unknown> => {
+        const response = await fetch(url, { headers: server.headers })
+        return response.json()
+      })
       expect(base).toMatchObject({
         data: { name: "main", ref: "refs/heads/main", source: "reflog" },
       })
@@ -321,11 +304,7 @@ it.live("maps a failing base provider to HTTP 503 instead of null metadata", () 
     )
     const url = new URL("http://opencode.local/api/vcs/base")
     url.searchParams.set("location[directory]", tmp.path)
-    const response = yield* Effect.promise(() => handler(new Request(url))).pipe(
-      Effect.filterOrFail((response) => response.status === 503),
-      Effect.retry(Schedule.spaced("10 millis")),
-      Effect.timeout("2 seconds"),
-    )
+    const response = yield* Effect.promise(() => handler(new Request(url)))
     expect(response.status).toBe(503)
     expect(yield* Effect.promise(() => response.json())).toMatchObject({
       _tag: "ServiceUnavailableError",
@@ -334,7 +313,3 @@ it.live("maps a failing base provider to HTTP 503 instead of null metadata", () 
     })
   }),
 )
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}

@@ -12,6 +12,9 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Api } from "../api"
 import { response } from "../location"
 
+// Git support comes from a plugin. Asked before it is active, Vcs answers as if the folder had no version control.
+const ready = Plugin.awaitActivation.pipe(Effect.timeoutOption("30 seconds"))
+
 export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
   Effect.gen(function* () {
     const project = yield* Project.Service
@@ -57,6 +60,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.get", () =>
         response(
           Effect.gen(function* () {
+            yield* ready
             const vcs = yield* Vcs.Service
             return yield* vcs.info()
           }),
@@ -65,6 +69,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.base", () =>
         response(
           Effect.gen(function* () {
+            yield* ready
             const vcs = yield* Vcs.Service
             return yield* vcs
               .base()
@@ -75,6 +80,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.status", () =>
         response(
           Effect.gen(function* () {
+            yield* ready
             const vcs = yield* Vcs.Service
             return yield* vcs.status()
           }),
@@ -83,6 +89,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.branch.list", (ctx) =>
         response(
           Effect.gen(function* () {
+            yield* ready
             const vcs = yield* Vcs.Service
             return yield* vcs.branches({ search: ctx.query.search, limit: Math.min(ctx.query.limit ?? 50, 100) })
           }),
@@ -91,6 +98,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.diff", (ctx) =>
         response(
           Effect.gen(function* () {
+            yield* ready
             const vcs = yield* Vcs.Service
             return yield* vcs
               .diff(ctx.query.mode, {
