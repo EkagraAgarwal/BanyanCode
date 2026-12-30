@@ -94,6 +94,8 @@ export const TOOL_SEARCH_EAGER_NAMES: ReadonlySet<string> = new Set([
   "change_check",
   "subagent",
   "task",
+  "plan_write",
+  "plan_edit",
   "todowrite",
   "question",
   "webfetch",

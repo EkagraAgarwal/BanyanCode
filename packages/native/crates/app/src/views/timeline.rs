@@ -15,22 +15,33 @@ use std::time::{Duration, Instant};
 use banyan_client::Store;
 use banyan_client::model::{Id, MessageBody, Part, ToolKind, ToolState};
 use banyan_scene::timeline::{LaneInput, MarkInput, MarkKind, Timeline};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Sizable, StyledExt, WindowExt};
+use gpui_kit::component::{Icon, Sizable, StyledExt, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Entity, FocusHandle, Hsla, Pixels, Subscription, Task, Window, canvas, div, fill, point, px,
+    Bounds, Context, Entity, FocusHandle, Hsla, Pixels, ScrollHandle, Subscription, Task, Window, canvas, div, fill,
+    point, px,
 };
 
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
 
-// Rail layout inside the 116 px bar: user notches on top, lanes in the
-// middle, tick labels at the bottom.
+// The transport row, then lanes that scroll when there are more than fit, then
+// a fixed row of times. User messages are notches above the first lane.
+const BAR_H: f32 = 42.0;
 const NOTCH_H: f32 = 8.0;
-const TICKS_H: f32 = 16.0;
-const MAX_LANES: usize = 4;
+const LANE_H: f32 = 22.0;
+const TICKS_H: f32 = 20.0;
+
+/// How tall the timeline is with a lane for each agent.
+pub fn natural_height(agents: usize) -> f32 {
+    BAR_H + NOTCH_H + LANE_H * agents.min(MAX_LANES) as f32 + TICKS_H + 8.0
+}
+/// Agents beyond this share the last lane.
+const MAX_LANES: usize = 24;
+const LABELS_W: f32 = 132.0;
 const SPEEDS: [f64; 3] = [1.0, 4.0, 16.0];
 const SEEK_FRAME: Duration = Duration::from_millis(16);
 const JUMP_FRAME: Duration = Duration::from_millis(150);
@@ -604,6 +615,7 @@ pub struct TimelineBar {
     last_frame_at: Instant,
     last_jump_at: Instant,
     _live_tick: Task<()>,
+    lanes_scroll: ScrollHandle,
 }
 
 impl TimelineBar {
@@ -652,6 +664,7 @@ impl TimelineBar {
             last_seek_at: Instant::now() - SEEK_FRAME,
             last_frame_at: Instant::now(),
             last_jump_at: Instant::now() - JUMP_FRAME,
+            lanes_scroll: ScrollHandle::new(),
             _live_tick: live_tick,
         };
         view._subs.push(cx.subscribe(&state, |this, _state, signal, cx| this.on_signal(signal, cx)));
@@ -963,10 +976,10 @@ impl TimelineBar {
             return None;
         }
         let y = f32::from(pos.y) - oy;
-        if y < NOTCH_H || y > h - TICKS_H {
+        if y < NOTCH_H || y > h {
             return None;
         }
-        let pitch = (h - NOTCH_H - TICKS_H) / lane_count as f32;
+        let pitch = (h - NOTCH_H) / lane_count as f32;
         if pitch <= 0.0 {
             return None;
         }
@@ -1031,8 +1044,8 @@ impl TimelineBar {
             return self.hover.take().is_some();
         };
         let lane_rows = model.timeline.lanes.get(lane).map_or(1, |l| l.rows.max(1)) as f32;
-        let pitch = (h - NOTCH_H - TICKS_H) / model.timeline.lanes.len().max(1) as f32;
-        let bar_h = (pitch / lane_rows - 3.0).clamp(2.0, 7.0);
+        let pitch = (h - NOTCH_H) / model.timeline.lanes.len().max(1) as f32;
+        let bar_h = (pitch / lane_rows - 3.0).clamp(2.0, 10.0);
         let row_top = oy + NOTCH_H + lane as f32 * pitch + mark.row as f32 * (pitch / lane_rows);
         let y = row_top - oy + (pitch / lane_rows - bar_h) / 2.0;
         let x_of = |g: f32| -> f32 { ((g - view.x0) / view.span.max(0.0001)) * w };
@@ -1171,6 +1184,11 @@ impl TimelineBar {
         if dy == 0.0 {
             return;
         }
+        // With more agents than fit, the plain wheel belongs to the list of lanes.
+        let overflows = self.lanes_scroll.max_offset().y > px(1.0);
+        if overflows && !event.modifiers.shift && !event.modifiers.secondary(cx) {
+            return;
+        }
         let live = self.state.read(cx).is_live();
         let view = self.effective_view(live);
         if event.modifiers.shift {
@@ -1263,7 +1281,7 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
     }
     let x_of = |g: f32| -> f32 { ox + ((g - vx0) / span) * w };
     let lanes_top = oy + NOTCH_H;
-    let lanes_h = (h - NOTCH_H - TICKS_H).max(1.0);
+    let lanes_h = (h - NOTCH_H).max(1.0);
     let pitch = lanes_h / tl.lanes.len() as f32;
     let mut ops: Vec<Op> = Vec::new();
     let quad = |ops: &mut Vec<Op>, x: f32, y: f32, qw: f32, qh: f32, color: Hsla, radius: f32| {
@@ -1298,7 +1316,7 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
         }
         let Some(mark) = tl.marks.get(bar.mark as usize) else { continue };
         let rows = tl.lanes.get(bar.lane as usize).map_or(1, |l| l.rows.max(1)) as f32;
-        let bar_h = ((pitch / rows) - 3.0).clamp(2.0, 7.0);
+        let bar_h = ((pitch / rows) - 3.0).clamp(2.0, 10.0);
         let y = lanes_top + bar.lane as f32 * pitch + bar.row as f32 * (pitch / rows) + ((pitch / rows) - bar_h) / 2.0;
         let bx0 = x_of(bar.x0);
         let mut bx1 = x_of(bar.x1);
@@ -1345,31 +1363,45 @@ fn build_ops(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
         }
         quad(&mut ops, x_of(gx) - 1.0, oy + 1.0, 2.0, NOTCH_H - 2.0, color, 0.0);
     }
-    // Baseline and time ticks.
-    let base_y = oy + h - TICKS_H;
-    quad(&mut ops, ox, base_y, w, 1.0, p.line_strong, 0.0);
-    for tick in tl.ticks(vx0, vx1, w) {
-        let tx = x_of(tick.x);
-        quad(&mut ops, tx, base_y + 1.0, 1.0, 4.0, p.line_strong, 0.0);
-        let text_w = tick.label.chars().count() as f32 * 5.8;
-        let lx = (tx - text_w / 2.0).clamp(ox, (ox + w - text_w).max(ox));
-        ops.push(Op::Text(tick.label, point(px(lx), px(base_y + 5.0)), p.faint, 9.5));
-    }
-    // Playhead: a vertical line with a small time label.
-    let (head_gx, head_t) = match moment {
-        Some(m) => (tl.scale.to_x(m), m),
-        None => (1.0, tl.end),
-    };
+    // Playhead. The transport row says what time it is.
+    let head_gx = moment.map_or(1.0, |moment| tl.scale.to_x(moment));
     if head_gx >= vx0 - 0.001 && head_gx <= vx1 + 0.001 {
         let hx = x_of(head_gx).clamp(ox, ox + w - 2.0);
-        quad(&mut ops, hx, oy, 2.0, h - TICKS_H, p.lime, 0.0);
-        let label = elapsed(head_t - tl.start);
-        let text_w = label.chars().count() as f32 * 6.2;
-        let box_w = text_w + 10.0;
-        let bx = (hx + 2.0 - box_w / 2.0).clamp(ox, (ox + w - box_w).max(ox));
-        quad(&mut ops, bx, oy + 1.0, box_w, 15.0, p.lifted, (p.corners.normal / px(1.0)).min(7.0));
-        ops.push(Op::Text(label, point(px(bx + 5.0), px(oy + 3.5)), p.text, 10.0));
+        quad(&mut ops, hx, oy, 2.0, h, p.text, 0.0);
     }
+    ops
+}
+
+/// The row of times below the lanes.
+fn build_ticks(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
+    let (from, to) = snap.view;
+    let (w, ox, oy) = (f32::from(bounds.size.width), f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    if w <= 0.0 {
+        return Vec::new();
+    }
+    let ticks = snap.timeline.ticks(from, to, w).into_iter().map(|tick| {
+        let text_w = tick.label.chars().count() as f32 * 6.2;
+        let x = ox + ((tick.x - from) / (to - from).max(0.0001)) * w - text_w / 2.0;
+        let at = point(px(x.clamp(ox, (ox + w - text_w).max(ox))), px(oy + 3.0));
+        Op::Text(tick.label, at, snap.palette.faint, 10.5)
+    });
+    ticks.collect()
+}
+
+/// Every step in one row, for the folded timeline.
+fn build_brief(snap: &PaintSnapshot, bounds: Bounds<Pixels>) -> Vec<Op> {
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let quad = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
+        Op::Quad(Bounds { origin: point(px(x), px(y)), size: gpui_kit::size(px(w), px(h)) }, color, 0.0)
+    };
+    let mut ops = vec![quad(ox, oy + h / 2.0 - 1.0, w, 2.0, snap.palette.line)];
+    for bar in snap.timeline.visible(0.0, 1.0, w).into_iter().filter(|bar| bar.kind != MarkKind::Prompt) {
+        let wide = ((bar.x1 - bar.x0) * w).max(2.0);
+        ops.push(quad(ox + bar.x0 * w, oy + h / 2.0 - 4.0, wide, 8.0, kind_color(bar.kind, &snap.palette)));
+    }
+    let head = snap.moment.map_or(1.0, |moment| snap.timeline.scale.to_x(moment)).clamp(0.0, 1.0);
+    ops.push(quad(ox + head * (w - 2.0), oy, 2.0, h, snap.palette.text));
     ops
 }
 
@@ -1431,172 +1463,87 @@ impl Render for TimelineBar {
             hover_key: self.hover.as_ref().map(|h| h.key.clone()),
             palette: p,
         };
-        let cell = self.rail_bounds.clone();
-        let rail = canvas(
-            move |bounds, _window, _cx| {
-                cell.set(bounds);
-                build_ops(&snapshot, bounds)
-            },
-            |bounds, ops, window, cx| paint_ops(ops, bounds, window, cx),
-        )
-        .w_full()
-        .h_full();
-        let hover_card = self.hover_card(&p);
-        // Narrow windows stack the transport and drop the lane labels
-        // so the rail itself keeps a usable width.
-        let compact = f32::from(window.viewport_size().width) < 1150.0;
-        let stacked = f32::from(window.viewport_size().width) < 1050.0;
-        let lanes_col = if compact {
-            div().flex_shrink_0()
-        } else {
-            let mut col = div().w(px(84.0)).flex_shrink_0().flex().flex_col();
-            col = col.child(div().h(px(NOTCH_H)));
-            let mut list = div().flex_1().min_h_0().flex().flex_col();
-            for (i, lane) in model.timeline.lanes.iter().enumerate() {
-                let color = if i == 0 {
-                    p.text
-                } else if lane.id == "merged" {
-                    p.faint
-                } else {
-                    p.muted
-                };
-                list = list.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .child(div().truncate().text_xs().text_color(color).child(lane.title.clone())),
-                );
-            }
-            col = col.child(list).child(div().h(px(TICKS_H)));
-            col
-        };
-        let speed = SPEEDS[self.speed_index];
-        let left = if compact {
-            div()
-                .w(px(88.0))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(
-                            Button::new("timeline-prev")
-                                .ghost()
-                                .small()
-                                .w(px(42.0))
-                                .label("Prev")
-                                .tooltip("Previous event")
-                                .on_click(cx.listener(|this, _, _, cx| this.step(-1, false, cx))),
-                        )
-                        .child(
-                            Button::new("timeline-next")
-                                .ghost()
-                                .small()
-                                .w(px(42.0))
-                                .label("Next")
-                                .tooltip("Next event")
-                                .on_click(cx.listener(|this, _, _, cx| this.step(1, false, cx))),
-                        ),
-                )
-                .child(
-                    Button::new("timeline-play")
-                        .ghost()
-                        .small()
-                        .w(px(88.0))
-                        .label(if self.playing { "Pause" } else { "Play" })
-                        .tooltip("Play from here")
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_play(window, cx))),
-                )
-                .child(
-                    Button::new("timeline-speed")
-                        .ghost()
-                        .small()
-                        .w(px(88.0))
-                        .label(format!("{}\u{00d7}", speed as i32))
-                        .tooltip("Playback speed")
-                        .on_click(cx.listener(|this, _, _, cx| this.cycle_speed(cx))),
-                )
-        } else {
-            div()
-                .w(px(152.0))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(
-                            Button::new("timeline-prev")
-                                .ghost()
-                                .small()
-                                .label("Prev")
-                                .tooltip("Previous event")
-                                .on_click(cx.listener(|this, _, _, cx| this.step(-1, false, cx))),
-                        )
-                        .child(
-                            Button::new("timeline-play")
-                                .ghost()
-                                .small()
-                                .label(if self.playing { "Pause" } else { "Play" })
-                                .tooltip("Play from here")
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle_play(window, cx))),
-                        )
-                        .child(
-                            Button::new("timeline-next")
-                                .ghost()
-                                .small()
-                                .label("Next")
-                                .tooltip("Next event")
-                                .on_click(cx.listener(|this, _, _, cx| this.step(1, false, cx))),
-                        ),
-                )
-                .child(
-                    Button::new("timeline-speed")
-                        .ghost()
-                        .small()
-                        .label(format!("{}\u{00d7}", speed as i32))
-                        .tooltip("Playback speed")
-                        .on_click(cx.listener(|this, _, _, cx| this.cycle_speed(cx))),
-                )
-                .child(div().text_xs().text_color(p.faint).child("Arrow keys step. Shift steps between messages."))
-        };
+        let folded = Settings::get(cx).timeline_folded;
         let can_restore = moment.is_some()
             && root_key
                 .as_deref()
                 .is_some_and(|root| model.users.iter().any(|u| u.session == root && u.start <= moment.unwrap_or(0.0)));
-        let mut right =
-            div().w(px(if compact { 104.0 } else { 124.0 })).flex_shrink_0().flex().flex_col().justify_center().gap_2();
-        right = right.child(
-            Button::new("timeline-live")
-                .when(live, |b| b.ghost())
-                .when(!live, |b| b.primary())
-                .small()
-                .label("Live")
-                .tooltip("Go to the latest moment")
-                .on_click(cx.listener(|this, _, _, cx| this.go_live(cx))),
-        );
-        if can_restore {
-            right = right.child(
-                Button::new("timeline-restore")
-                    .ghost()
-                    .small()
-                    .label("Restore files")
-                    .tooltip("Restore files to the moment shown")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_restore(window, cx))),
-            );
+        let (start, end) = (model.timeline.start, model.timeline.end);
+        let lanes: Vec<_> = model.timeline.lanes.iter().map(|lane| (lane.id.clone(), lane.title.clone())).collect();
+        let snapshot = Rc::new(snapshot);
+        let transport = self.transport(folded.then(|| snapshot.clone()), (start, moment, end), can_restore, p, cx);
+        let bar = div()
+            .size_full()
+            .overflow_hidden()
+            .bg(p.raised)
+            .flex()
+            .flex_col()
+            .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
+            .child(transport);
+        if folded {
+            return bar;
         }
+        let cell = self.rail_bounds.clone();
+        let drawn = snapshot.clone();
+        let rail = canvas(
+            move |bounds, _window, _cx| {
+                cell.set(bounds);
+                build_ops(&drawn, bounds)
+            },
+            |bounds, ops, window, cx| paint_ops(ops, bounds, window, cx),
+        )
+        .size_full();
+        let ticks = canvas(
+            move |bounds, _window, _cx| build_ticks(&snapshot, bounds),
+            |bounds, ops, window, cx| paint_ops(ops, bounds, window, cx),
+        )
+        .size_full();
+        let hover_card = self.hover_card(&p);
+        // Narrow windows drop the agents' names so the rail keeps a usable width.
+        let named = f32::from(window.viewport_size().width) >= 960.0;
+        let lanes_h = NOTCH_H + LANE_H * lanes.len() as f32;
+        let names = div().w(px(LABELS_W)).flex_none().pt(px(NOTCH_H)).children(lanes.into_iter().enumerate().map(
+            |(ix, (id, title))| {
+                let state = self.state.read(cx);
+                let session = state.store.session(&id);
+                let known = session.is_some();
+                let color = session.map_or(p.faint, |session| p.run(session.run));
+                let picked = state.shown().is_some_and(|shown| **shown == *id);
+                // Four agents called "coder" tell nothing apart. Their task does.
+                let task = session.and_then(|session| session.info.title.clone()).filter(|title| !title.is_empty());
+                let title = if ix == 0 { "Lead".to_owned() } else { task.unwrap_or(title) };
+                let tip = gpui_kit::SharedString::from(title.clone());
+                div()
+                    .id(gpui_kit::SharedString::from(format!("timeline-lane-{id}")))
+                    .h(px(LANE_H))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(p.corners.small)
+                    .text_size(px(12.5))
+                    .text_color(if picked { p.text } else { p.muted })
+                    .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
+                    .child(div().min_w_0().truncate().child(title))
+                    .when(known, |row| {
+                        row.role(gpui_kit::Role::Button)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                            })
+                            .cursor_pointer()
+                            .hover(|row| row.bg(p.lifted))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let id = (ix > 0).then(|| Id::from(id.as_ref()));
+                                this.state.update(cx, |state, cx| state.focus_on(id, cx));
+                            }))
+                    })
+            },
+        ));
         let rail_div = div()
             .id("timeline-rail")
             .relative()
+            .h(px(lanes_h))
+            .min_h_full()
             .flex_1()
             .min_w_0()
             .track_focus(&self.focus_handle)
@@ -1611,94 +1558,129 @@ impl Render for TimelineBar {
             }))
             .on_scroll(cx.listener(|this, event, _, cx| this.on_scroll(event, cx)))
             .on_key_down(cx.listener(|this, event, _, cx| this.on_key_down(event, cx)))
-            .child(rail)
-            .when_some(hover_card, |rail, card| rail.child(card));
-        if stacked {
-            // At this width the side columns would squeeze the rail away,
-            // so the transport sits on one row and the rail spans the bar.
-            let top = div()
+            .child(div().h(px(lanes_h)).child(rail))
+            .when_some(hover_card, |rail, card| rail.child(gpui_kit::deferred(card)));
+        bar.child(
+            div()
+                .id("timeline-lanes")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.lanes_scroll)
+                .pl_3()
+                .pr_4()
+                .child(div().flex().min_h_full().gap_2().when(named, |row| row.child(names)).child(rail_div)),
+        )
+        .child(
+            div()
+                .h(px(TICKS_H))
+                .flex_none()
+                .pl_3()
+                .pr_4()
                 .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    Button::new("timeline-prev")
-                        .ghost()
-                        .small()
-                        .label("Prev")
-                        .tooltip("Previous event")
-                        .on_click(cx.listener(|this, _, _, cx| this.step(-1, false, cx))),
-                )
-                .child(
-                    Button::new("timeline-play")
-                        .ghost()
-                        .small()
-                        .label(if self.playing { "Pause" } else { "Play" })
-                        .tooltip("Play from here")
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_play(window, cx))),
-                )
-                .child(
-                    Button::new("timeline-next")
-                        .ghost()
-                        .small()
-                        .label("Next")
-                        .tooltip("Next event")
-                        .on_click(cx.listener(|this, _, _, cx| this.step(1, false, cx))),
-                )
-                .child(
-                    Button::new("timeline-speed")
-                        .ghost()
-                        .small()
-                        .label(format!("{}\u{00d7}", speed as i32))
-                        .tooltip("Playback speed")
-                        .on_click(cx.listener(|this, _, _, cx| this.cycle_speed(cx))),
-                )
-                .child(div().flex_1())
-                .when(can_restore, |row| {
-                    row.child(
-                        Button::new("timeline-restore")
-                            .ghost()
-                            .small()
-                            .label("Restore files")
-                            .tooltip("Restore files to the moment shown")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_restore(window, cx))),
-                    )
-                })
-                .child(
-                    Button::new("timeline-live")
-                        .when(live, |b| b.ghost())
-                        .when(!live, |b| b.primary())
-                        .small()
-                        .label("Live")
-                        .tooltip("Go to the latest moment")
-                        .on_click(cx.listener(|this, _, _, cx| this.go_live(cx))),
-                );
-            return div()
-                .size_full()
-                .bg(p.raised)
-                .border_t_1()
-                .border_color(p.line)
-                .px_3()
-                .py_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
-                .child(top)
-                .child(div().flex().flex_col().flex_1().min_h_0().child(rail_div));
-        }
-        div()
-            .size_full()
-            .bg(p.raised)
-            .border_t_1()
-            .border_color(p.line)
-            .px_3()
-            .py_2()
-            .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
-            .child(div().size_full().flex().gap_3().child(left).child(lanes_col).child(rail_div).child(right))
+                .gap_2()
+                .when(named, |row| row.child(div().w(px(LABELS_W)).flex_none()))
+                .child(div().flex_1().min_w_0().child(ticks)),
+        )
     }
 }
 
 impl TimelineBar {
+    /// Step, play and speed on the left, what time it is, then live and fold. Folded, the steps show in between.
+    fn transport(
+        &self,
+        brief: Option<Rc<PaintSnapshot>>,
+        (start, moment, end): (f64, Option<f64>, f64),
+        can_restore: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let live = moment.is_none();
+        let folded = brief.is_some();
+        let button = |id: &'static str, icon: IconName, tip: &'static str| {
+            Button::new(id).ghost().small().icon(Icon::new(icon)).tooltip(tip)
+        };
+        div()
+            .h(px(BAR_H))
+            .flex_none()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                button("timeline-prev", IconName::SkipBack, "Previous step")
+                    .on_click(cx.listener(|this, _, _, cx| this.step(-1, false, cx))),
+            )
+            .child(
+                if self.playing {
+                    button("timeline-play", IconName::Pause, "Pause")
+                } else {
+                    button("timeline-play", IconName::Play, "Play from here")
+                }
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_play(window, cx))),
+            )
+            .child(
+                button("timeline-next", IconName::SkipForward, "Next step")
+                    .on_click(cx.listener(|this, _, _, cx| this.step(1, false, cx))),
+            )
+            .child(
+                Button::new("timeline-speed")
+                    .ghost()
+                    .small()
+                    .label(format!("{}x", SPEEDS[self.speed_index] as i32))
+                    .tooltip("Playback speed")
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_speed(cx))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .flex()
+                    .gap_1()
+                    .text_sm()
+                    .child(elapsed(moment.unwrap_or(end) - start))
+                    .child(div().text_color(p.muted).child(format!("of {}", elapsed(end - start)))),
+            )
+            .child(match brief {
+                Some(snapshot) => div().flex_1().min_w_0().h(px(18.)).px_2().child(
+                    canvas(
+                        move |bounds, _window, _cx| build_brief(&snapshot, bounds),
+                        |bounds, ops, window, cx| paint_ops(ops, bounds, window, cx),
+                    )
+                    .size_full(),
+                ),
+                None => div().flex_1(),
+            })
+            .when(can_restore, |row| {
+                row.child(
+                    Button::new("timeline-restore")
+                        .ghost()
+                        .small()
+                        .label("Restore files")
+                        .tooltip("Restore files to the moment shown")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_restore(window, cx))),
+                )
+            })
+            .child(
+                Button::new("timeline-live")
+                    .when(live, |button| button.ghost())
+                    .small()
+                    .label(if live { "Live" } else { "Back to live" })
+                    .tooltip("Go to the latest moment")
+                    .on_click(cx.listener(|this, _, _, cx| this.go_live(cx))),
+            )
+            .child(
+                button(
+                    "timeline-fold",
+                    if folded { IconName::ChevronUp } else { IconName::ChevronDown },
+                    if folded { "Unfold the timeline" } else { "Fold the timeline" },
+                )
+                .on_click(|_, _, cx| {
+                    Settings::change(cx, |settings| settings.timeline_folded = !settings.timeline_folded)
+                }),
+            )
+    }
+
     fn schedule_frame_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Live running advances on the one-second timer in `new`, not per frame.
         let needed = self.playing || self.pending_seek.is_some();

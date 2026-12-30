@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use banyan_client::demo::{self, Beat, Seed};
+use banyan_client::plan::PlanState;
 use banyan_client::{FileDiff, MessageBody, Outcome, Part, Store, ToolState};
 
 const NOW: f64 = 1_767_225_600_000.0;
@@ -68,6 +69,12 @@ fn apply_beats(store: &mut Store, beats: &[Beat], label: &str) -> u64 {
         let before = snapshot(store);
         let changes = store.apply(&beat.event);
         assert!(!changes.is_empty(), "{label}: store ignored {} ({})", beat.event.kind, beat.event.id);
+        // Plans are kept beside the store, by the window that shows them.
+        if beat.event.kind == "rpc.banyancode.plan.changed" {
+            let state = PlanState::parse(beat.event.data.get("state").expect("plan state"));
+            assert!(state.plan.is_some_and(|plan| !plan.sections.is_empty()), "{label}: {} has no plan", beat.event.id);
+            continue;
+        }
         if snapshot(store) == before {
             // The store replaces the accumulated text with the same full text
             // on these two ended events, so the state is equal by design.

@@ -7,6 +7,7 @@
 //! * [`events`]: the reconnecting server event stream.
 //! * [`link`]: a place as a link, and back.
 //! * [`place`]: somewhere in the app to go back to.
+//! * [`plan`]: the session's plan, with its HTML read into blocks to draw.
 //! * [`pty`]: terminal sessions over WebSocket.
 //! * [`seen`]: what happened in a session while the user was away.
 //! * [`demo`]: a scripted session that needs no server and no model.
@@ -29,6 +30,7 @@ pub mod insight;
 pub mod link;
 pub mod model;
 pub mod place;
+pub mod plan;
 pub mod pty;
 pub mod runtime;
 pub mod seen;

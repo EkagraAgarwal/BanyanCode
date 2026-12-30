@@ -10,6 +10,7 @@ It never edits session data itself.
 ## What it shows
 
 - **Grove:** the open session as a voxel tree. The lead agent is the trunk and every subagent is a limb.
+- **Plan:** the plan the agent wrote, with its to-do list beside it. Steps tick off as the work goes on, sections that changed since you approved are marked, and you can comment on one section, ask for changes or approve. The same plan opens as a page in the browser.
 - **Code map:** every file as a block on the plate of its folder. A block grows with the number of files that use it. It lights up as agents read and edit, and "What can break" marks everything that depends on a change.
 - **Agents:** every agent of the session, with stop and steer. A race gives one task to several models, each in its own worktree, and merges the one you pick.
 - **Review:** the changes piece by piece, with keep, undo and comments, checks, commit, push and pull request.

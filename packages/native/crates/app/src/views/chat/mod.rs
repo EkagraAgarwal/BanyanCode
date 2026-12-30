@@ -89,6 +89,7 @@ impl Chat {
                     | Signal::Done(_)
                     | Signal::Notice(_)
                     | Signal::Goal(_)
+                    | Signal::Plan(_)
                     | Signal::ClaudeSignIn
                     | Signal::Ask(_) => false,
                 };

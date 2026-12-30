@@ -244,6 +244,9 @@ pub struct Settings {
     pub show_sessions: bool,
     pub show_chat: bool,
     pub show_timeline: bool,
+    /// Height of the open timeline. Folding it keeps this for when it opens again.
+    pub timeline_height: f32,
+    pub timeline_folded: bool,
     pub chat_width: f32,
     /// Reasoning is folded unless the user wants to read along.
     pub expand_reasoning: bool,
@@ -293,6 +296,8 @@ impl Default for Settings {
             show_sessions: true,
             show_chat: true,
             show_timeline: true,
+            timeline_height: 166.0,
+            timeline_folded: false,
             chat_width: 440.0,
             expand_reasoning: false,
             notifications: true,
@@ -599,6 +604,7 @@ fn readable(value: &Value) -> Option<Settings> {
     let numbers = [
         settings.window.translucency,
         settings.chat_width,
+        settings.timeline_height,
         settings.font_size,
         settings.code_font_size,
         settings.radius,

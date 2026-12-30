@@ -17,6 +17,7 @@ use super::picture::Preview;
 use super::transcript::{Call, Delegation, Item, Kind, Tone, diff_lines, diff_text, group_label, ran_later};
 use super::{Chat, MEASURE};
 use crate::settings::Settings;
+use crate::state::Stage;
 use crate::theme::Palette;
 use crate::words;
 
@@ -315,7 +316,19 @@ impl Chat {
                     .text_color(if call.failed.is_some() { p.coral } else { p.muted })
                     .child(call.verb.clone()),
             )
-            .child(mono(div(), cx).min_w_0().truncate().child(call.target.clone()))
+            .child(if call.plans { div() } else { mono(div(), cx) }.min_w_0().truncate().child(call.target.clone()))
+            .when(call.plans && call.failed.is_none(), |line| {
+                line.child(div().flex_1()).child(
+                    Button::new(SharedString::from(format!("{key}:open-plan")))
+                        .ghost()
+                        .xsmall()
+                        .label("Open")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.state.update(cx, |state, cx| state.show(Stage::Plan, cx))
+                        })),
+                )
+            })
             .when_some(call.stats, |line, (added, removed)| {
                 line.child(mono(div(), cx).flex_none().text_color(p.leaf).child(format!("+{added}")))
                     .child(mono(div(), cx).flex_none().text_color(p.coral).child(format!("-{removed}")))

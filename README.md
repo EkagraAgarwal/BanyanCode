@@ -279,6 +279,7 @@ BanyanCode is its **own product** — it uses `banyancode.json`, never `opencode
 | `banyancode_max_subagents` | `5` | Cap concurrent subagents (1–20). |
 | `banyancode_yolo_mode` | `false` | Auto-approve all permissions (including dangerous). |
 | `banyancode_disable_websearch` | `false` | Turn off the free DuckDuckGo web search. |
+| `banyancode_plans` | `true` | Let agents write an HTML plan with a linked to-do list, shown on the desktop app's Plan tab and saved as a page for the browser. |
 | `banyancode_board` | `true` | Share presence, file claims and notes with other coding agents in this git repo on this machine. |
 | `banyancode_team` | `true` | Show teammates' recently pushed branches and warn on edits to files they also change. Runs `git fetch` of the existing remote at most every 5 minutes, into private refs that leave your `origin/*` branches alone. |
 | `banyancode_notify` | off | Message your phone when a long run ends or a question waits. See below. |

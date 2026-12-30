@@ -3,12 +3,12 @@
 use banyan_client::{Change, Id, RunState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::resizable::{HandleEdge, h_resizable, resizable_panel, resize_handle};
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString, StyleRefinement,
-    Subscription, SystemNotification, TestSupportExt, Window, actions, div, px,
+    App, Axis, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString,
+    StyleRefinement, Subscription, SystemNotification, TestSupportExt, Window, actions, div, px, relative,
 };
 
 use crate::alerts::Alerts;
@@ -17,8 +17,8 @@ use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::theme::{self, Palette};
 use crate::views::{
-    chat, context_panel, find, fleet, grove, insight, map, palette, review, sessions, settings, terminal, timeline,
-    update,
+    chat, context_panel, find, fleet, grove, insight, map, palette, plan, review, sessions, settings, terminal,
+    timeline, update,
 };
 
 actions!(
@@ -31,6 +31,7 @@ actions!(
         ToggleChat,
         ToggleTimeline,
         ShowGrove,
+        ShowPlan,
         ShowMap,
         ShowFleet,
         ShowReview,
@@ -40,6 +41,14 @@ actions!(
         GoLive
     ]
 );
+
+/// The top edge of the timeline while it is dragged.
+#[derive(Clone)]
+struct TimelineEdge;
+
+const TIMELINE_ROW: f32 = 44.0;
+const TIMELINE_LEAST: f32 = 108.0;
+const TIMELINE_MOST: f32 = 520.0;
 
 /// A shortcut with the platform's main key: cmd on a Mac, ctrl elsewhere.
 macro_rules! main_key {
@@ -58,11 +67,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("j"), ToggleChat, None),
         KeyBinding::new(main_key!("shift-t"), ToggleTimeline, None),
         KeyBinding::new(main_key!("1"), ShowGrove, None),
-        KeyBinding::new(main_key!("2"), ShowMap, None),
-        KeyBinding::new(main_key!("3"), ShowFleet, None),
-        KeyBinding::new(main_key!("4"), ShowReview, None),
-        KeyBinding::new(main_key!("5"), ShowTerminal, None),
-        KeyBinding::new(main_key!("6"), ShowInsight, None),
+        KeyBinding::new(main_key!("2"), ShowPlan, None),
+        KeyBinding::new(main_key!("3"), ShowMap, None),
+        KeyBinding::new(main_key!("4"), ShowFleet, None),
+        KeyBinding::new(main_key!("5"), ShowReview, None),
+        KeyBinding::new(main_key!("6"), ShowTerminal, None),
+        KeyBinding::new(main_key!("7"), ShowInsight, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
     ]);
@@ -76,6 +86,7 @@ pub struct Shell {
     tab_focus: [FocusHandle; Stage::ALL.len()],
     sessions: Entity<sessions::Sessions>,
     grove: Entity<grove::Grove>,
+    plan: Entity<plan::PlanView>,
     map: Entity<map::CodeMap>,
     fleet: Entity<fleet::Fleet>,
     review: Entity<review::Review>,
@@ -139,6 +150,7 @@ impl Shell {
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
+            plan: cx.new(|cx| plan::PlanView::new(state.clone(), window, cx)),
             map,
             fleet: cx.new(|cx| fleet::Fleet::new(state.clone(), window, cx)),
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
@@ -285,6 +297,9 @@ impl Shell {
     fn stage(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = own::split::main_stage(self.state.read(cx).stage, cx);
         let insight_on = insight::any_on(cx);
+        let narrow = f32::from(window.viewport_size().width) < 1100.0;
+        let agents = self.state.read(cx).family().len();
+        let timeline_room = timeline_height(Settings::get(cx), agents);
         let visible: Vec<usize> = Stage::ALL
             .iter()
             .enumerate()
@@ -311,16 +326,16 @@ impl Shell {
                 .aria_selected(active)
                 .aria_position_in_set(pos + 1)
                 .aria_size_of_set(visible.len())
-                .px_3()
-                .h(px(30.))
+                .px(px(if narrow { 6. } else { 11. }))
+                .h(px(40.))
                 .flex()
                 .flex_none()
                 .items_center()
-                .rounded(p.corners.large)
                 .text_sm()
                 .cursor_pointer()
+                .border_b_2()
+                .border_color(if active { p.text } else { gpui_kit::transparent_black() })
                 .text_color(if active { p.text } else { p.muted })
-                .when(active, |tab| tab.bg(p.bg))
                 .hover(|tab| tab.text_color(p.text))
                 .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
                 .child(label)
@@ -345,44 +360,93 @@ impl Shell {
         });
         let view = |stage| match stage {
             Stage::Grove => panel(&self.grove).into_any_element(),
+            Stage::Plan => panel(&self.plan).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
             Stage::Review => panel(&self.review).into_any_element(),
             Stage::Terminal => panel(&self.terminal).into_any_element(),
             Stage::Insight => panel(&self.insight).into_any_element(),
         };
-        let row = h_flex().min_h(px(48.)).py(px(5.)).px_3().flex_none().child(
-            h_flex()
-                .id("stage-tabs")
-                .role(Role::TabList)
-                .min_w_0()
-                .flex_wrap()
-                .p(px(3.))
-                .gap(px(2.))
-                .rounded(p.corners.large)
-                .bg(Palette::sheer(p.lifted, cx))
-                .border_1()
-                .border_color(p.line_strong)
-                .children(tabs),
-        );
+        let row = h_flex()
+            .min_h(px(40.))
+            .px_1()
+            .flex_none()
+            .child(h_flex().id("stage-tabs").role(Role::TabList).min_w_0().flex_wrap().children(tabs));
         let body = own::split::around(&self.state, current, row.into_any_element(), view, window, cx);
+        let change = |cx: &mut App, to: f32| {
+            Settings::change(cx, |settings| {
+                // Dragged below the least height it folds, and dragged up from there it opens again.
+                settings.timeline_folded = to < TIMELINE_LEAST * 0.8;
+                if !settings.timeline_folded {
+                    settings.timeline_height = to.clamp(TIMELINE_LEAST, TIMELINE_MOST).round();
+                }
+            });
+        };
+        let handle = resize_handle::<TimelineEdge, Empty>("timeline-edge", Axis::Vertical)
+            .inside(HandleEdge::Leading)
+            .tab_index(0)
+            .role(Role::Splitter)
+            .aria_label("Height of the timeline")
+            .on_drag(TimelineEdge, |_, _, _, cx| cx.new(|_| Empty))
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                let settings = Settings::get(cx);
+                let now = timeline_height(settings, agents);
+                let to = match event.keystroke.key.as_str() {
+                    "up" if settings.timeline_folded => TIMELINE_LEAST,
+                    "up" => now + 24.0,
+                    "down" if now <= TIMELINE_LEAST => 0.0,
+                    "down" => (now - 24.0).max(TIMELINE_LEAST),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                change(cx, to);
+            })
+            .on_click(|event, _, cx| {
+                if event.click_count() == 2 {
+                    Settings::change(cx, |settings| settings.timeline_folded = !settings.timeline_folded);
+                }
+            });
         v_flex()
+            .id("stage")
             .size_full()
             .min_w_0()
+            .on_drag_move(move |event: &DragMoveEvent<TimelineEdge>, _, cx| {
+                let bounds = event.bounds;
+                let most = f32::from(bounds.size.height) * 0.6;
+                let to = f32::from(bounds.bottom() - event.event.position.y).min(most.max(TIMELINE_LEAST));
+                if to.is_finite() {
+                    change(cx, to);
+                }
+            })
             .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
             .child(div().flex_1().min_h_0().child(body))
-            .when(Settings::get(cx).show_timeline, |stage| {
+            .when(timeline_room > 0.0, |stage| {
                 stage.child(
                     div()
-                        .h(px(116.))
+                        .h(px(timeline_room))
+                        .max_h(relative(0.6))
                         .flex_none()
+                        .relative()
                         .border_t_1()
                         .border_color(p.line)
                         .bg(Palette::sheer(p.raised, cx))
-                        .child(panel(&self.timeline)),
+                        .child(panel(&self.timeline))
+                        .child(handle),
                 )
             })
     }
+}
+
+/// The room the timeline takes: nothing while hidden or with no agent to show,
+/// one row while folded, and never more than its lanes fill.
+pub fn timeline_height(settings: &Settings, agents: usize) -> f32 {
+    if !settings.show_timeline || agents == 0 {
+        return 0.0;
+    }
+    if settings.timeline_folded {
+        return TIMELINE_ROW;
+    }
+    settings.timeline_height.clamp(TIMELINE_LEAST, TIMELINE_MOST).min(timeline::natural_height(agents))
 }
 
 /// A panel that keeps its last picture until something it shows changes, so the
@@ -411,6 +475,7 @@ impl Render for Shell {
             .on_action(|_: &ToggleChat, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat))
             .on_action(|_: &ToggleTimeline, _, cx| Settings::change(cx, |s| s.show_timeline = !s.show_timeline))
             .on_action(cx.listener(|this, _: &ShowGrove, _, cx| this.show(Stage::Grove, cx)))
+            .on_action(cx.listener(|this, _: &ShowPlan, _, cx| this.show(Stage::Plan, cx)))
             .on_action(cx.listener(|this, _: &ShowMap, _, cx| this.show(Stage::Map, cx)))
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
@@ -476,4 +541,21 @@ impl Render for Shell {
 /// window move, so without this a click never reaches the control.
 fn clickable(control: impl IntoElement) -> Div {
     div().flex_none().occlude().child(control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timeline_takes_only_the_room_its_lanes_fill() {
+        let tall = Settings { timeline_height: 400.0, ..Settings::default() };
+        assert_eq!(timeline_height(&tall, 0), 0.0);
+        assert!(timeline_height(&tall, 1) < timeline_height(&tall, 4));
+        assert_eq!(timeline_height(&tall, 40), 400.0);
+        let folded = Settings { timeline_folded: true, ..Settings::default() };
+        assert_eq!(timeline_height(&folded, 40), TIMELINE_ROW);
+        let hidden = Settings { show_timeline: false, ..Settings::default() };
+        assert_eq!(timeline_height(&hidden, 40), 0.0);
+    }
 }

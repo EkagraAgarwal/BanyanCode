@@ -34,6 +34,13 @@ pub fn describe(name: &str, input: Option<&Value>, live: bool) -> (String, Strin
         text.trim().lines().next().unwrap_or_default().to_owned()
     };
     let path = || field(&["path", "filePath", "file_path", "file"]);
+    match name {
+        "plan_write" => return (pick("Wrote", "Writing"), named("the plan", &field(&["title"]))),
+        "plan_edit" => return (pick("Changed", "Changing"), named("the plan", &field(&["note"]))),
+        "plan_read" => return (pick("Read", "Reading"), "the plan".into()),
+        "todowrite" => return (pick("Updated", "Updating"), "the to-do list".into()),
+        _ => {}
+    }
     match ToolKind::of(name) {
         ToolKind::Read => (pick("Read", "Reading"), path()),
         ToolKind::Search => (pick("Searched for", "Searching for"), field(&["pattern", "query", "symbol", "name"])),
@@ -51,6 +58,10 @@ pub fn describe(name: &str, input: Option<&Value>, live: bool) -> (String, Strin
             (pick("Used", "Using"), format!("{} {detail}", name.replace('_', " ")).trim_end().to_owned())
         }
     }
+}
+
+fn named(what: &str, detail: &str) -> String {
+    if detail.is_empty() { what.to_owned() } else { format!("{what}: {detail}") }
 }
 
 pub fn changed(metadata: Option<&Value>) -> String {
