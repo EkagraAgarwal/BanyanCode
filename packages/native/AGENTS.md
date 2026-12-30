@@ -37,6 +37,21 @@ cargo clippy --workspace -- -D warnings
 cargo run -p banyan-app -- --demo       # scripted session: no server, no model
 ```
 
+## Speed
+
+The scene and client timing examples take a budgets file. Limits live in `budgets/scene.json` and `budgets/client.json`, in microseconds per bench.
+
+```sh
+cargo run --release --locked -p banyan-scene --example timings -- --budget budgets/scene.json
+cargo run --release --locked -p banyan-client --example timings -- --budget budgets/client.json
+```
+
+Each run prints one budget line per bench: its median, its limit, and the share of the limit used. The run exits with code 1 if a median is over its limit. It also exits with code 1 if a budgeted bench did not run, so a renamed bench cannot pass silently. CI runs both commands in the Windows job after the tests.
+
+A limit is the plan target when there is one and it is at least 4 times the measured median. Otherwise the limit is 4 times the measured median, rounded up to a clean number. Medians are measured in release mode, best of three runs, with nothing else heavy running. Limits are never tighter than 4 times the median because CI machines are slower and noisy.
+
+Change a limit when the plan target changes, or when a bench is renamed or replaced. Rename the bench in the budgets file in the same change. Raise a limit only after a budgeted run fails and the slower number is confirmed as the new best of three on a quiet machine. Do not raise a limit to hide a regression.
+
 ## Working on a view
 
 - `AppState` (`state.rs`) is the only shared state. Read it with `state.read(cx)`, change it through its methods, subscribe to `Signal` and ignore what you do not show.

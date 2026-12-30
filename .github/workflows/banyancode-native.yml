@@ -69,6 +69,13 @@ jobs:
       - name: Test (all crates)
         run: cargo test --locked --workspace -j 4
 
+      - name: Speed budgets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --release --locked -j 4 -p banyan-scene --example timings -- --budget budgets/scene.json
+          cargo run --release --locked -j 4 -p banyan-client --example timings -- --budget budgets/client.json
+
       - name: Save cargo build cache
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
