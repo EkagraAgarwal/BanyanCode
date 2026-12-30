@@ -533,3 +533,5 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/src/plugin/provider/claude-agent/language-model/claude-agent-error.ts` | fix | a refused Claude login says how to sign in again | — |
 | `packages/core/test/plugin/provider/claude-agent/claude/sessions.test.ts` | fix | covers the refused login | — |
 | `packages/core/test/plugin/provider/claude-agent/language-model/error.test.ts` | fix | covers the sign-in instruction | — |
+| `packages/core/src/plugin/vcs/git.ts` | fix | Git runs with the repository's own `core.autocrlf` and `core.symlinks`, so a Windows checkout does not list untouched files as changed | — |
+| `packages/core/test/vcs.test.ts` | fix | covers a Windows checkout with a link, an untouched file and a one-line edit | — |

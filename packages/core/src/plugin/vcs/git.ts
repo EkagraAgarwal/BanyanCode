@@ -165,16 +165,14 @@ interface Ctx {
 
 type GitOps = ReturnType<typeof makeGit>
 
+// `core.autocrlf` and `core.symlinks` stay as the repository has them: they describe how its files were checked out.
+// Overriding either one on Windows reports untouched files as changed.
 const cfg = [
   "--no-optional-locks",
-  "-c",
-  "core.autocrlf=false",
   "-c",
   "core.fsmonitor=false",
   "-c",
   "core.longpaths=true",
-  "-c",
-  "core.symlinks=true",
   "-c",
   "core.quotepath=false",
 ] as const

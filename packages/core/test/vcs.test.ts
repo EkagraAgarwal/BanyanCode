@@ -836,6 +836,32 @@ describe("Vcs", () => {
     ),
   )
 
+  // Git for Windows sets both options this way, so a checkout has CRLF text and links as plain files.
+  it.live("leaves files of a Windows checkout unchanged until their content changes", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.appendFile(path.join(directory, ".git", "config"), "[core]\n\tautocrlf = true\n\tsymlinks = false\n")
+          await fs.writeFile(path.join(directory, "edited.txt"), "one\r\ntwo\r\nthree\r\n")
+          await fs.writeFile(path.join(directory, "untouched.txt"), "one\r\ntwo\r\n")
+          await fs.writeFile(path.join(directory, "link"), "edited.txt")
+          const blob = (await $`git hash-object -w link`.cwd(directory).text()).trim()
+          await $`git add edited.txt untouched.txt`.cwd(directory).quiet()
+          await $`git update-index --add --cacheinfo ${`120000,${blob},link`}`.cwd(directory).quiet()
+          await $`git commit -m base`.cwd(directory).quiet()
+          await fs.writeFile(path.join(directory, "edited.txt"), "one\r\nTWO\r\nthree\r\n")
+          // A new timestamp makes Git compare the content instead of trusting its index.
+          await fs.utimes(path.join(directory, "untouched.txt"), 1, 1)
+        })
+        const vcs = yield* Vcs.Service
+        expect(yield* vcs.status()).toEqual([{ file: "edited.txt", additions: 1, deletions: 1, status: "modified" }])
+        const diff = yield* vcs.diff("working")
+        expect(diff).toMatchObject([{ file: "edited.txt", additions: 1, deletions: 1, status: "modified" }])
+        expect(diff[0]?.patch).toContain("\n one\n-two\n+TWO\n three\n")
+      }),
+    ),
+  )
+
   it.live("respects the context option", () =>
     withGit((directory) =>
       Effect.gen(function* () {
