@@ -568,11 +568,6 @@ impl Render for Shell {
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
             .text_color(p.text)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.look.update(cx, |look, cx| look.close(cx)) {
-                    cx.stop_propagation();
-                }
-            }))
             .on_modifiers_changed(cx.listener(|this, keys: &ModifiersChangedEvent, window, cx| {
                 Held::follow(this, keys.modifiers, cx);
                 this.look.update(cx, |look, cx| look.follow(keys.modifiers, window, cx));

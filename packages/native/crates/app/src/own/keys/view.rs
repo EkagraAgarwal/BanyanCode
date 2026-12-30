@@ -760,7 +760,7 @@ impl Render for ShortcutsView {
                 None => matches(&told.row, &query),
             })
             .collect();
-        let count = shown.len();
+        let mut count = shown.len();
         let mut lines: Vec<AnyElement> = Vec::new();
         for (own, title) in [(false, "The app"), (true, "Your extras")] {
             let section: Vec<AnyElement> =
@@ -781,6 +781,22 @@ impl Render for ShortcutsView {
                     .into_any_element(),
             );
             lines.extend(section);
+        }
+        // These are held while the pointer does the work, so there is nothing to change.
+        let held = [
+            ("Look inside a file", if MAC { "Hold option and point at it" } else { "Hold alt and point at it" }),
+            ("Turn the code map", "Hold shift and drag"),
+        ];
+        if matches!(self.filter, Filter::All) && self.pressed.is_none() {
+            let found = held.iter().filter(|(label, keys)| {
+                let query = query.to_lowercase();
+                label.to_lowercase().contains(&query) || keys.to_lowercase().contains(&query)
+            });
+            for (label, keys) in found {
+                count += 1;
+                let row = h_flex().flex_none().px_2().h(px(30.)).gap_2().text_sm().child(div().flex_1().child(*label));
+                lines.push(row.child(div().text_xs().text_color(p.muted).child(*keys)).into_any_element());
+            }
         }
         let elsewhere = self.elsewhere(&fixed, count, p);
         let empty = (count == 0 && elsewhere.is_none()).then(|| {

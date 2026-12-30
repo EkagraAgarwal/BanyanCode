@@ -91,6 +91,12 @@ Most lenses take you to the moment they describe when you open one of their rows
 While you look back in time, nothing newer than that moment shows.
 The one item you opened stays marked as the current moment.
 
+## Looking inside a file
+
+Hold alt and point at a file in the chat, in Review or on the code map. A panel shows what is
+in it, with the lines the agent read or changed marked. Move onto the panel to keep it open
+for scrolling and copying. The code map also lights up the file you point at in another view.
+
 ## Finding things
 
 Five finding features are off by default. Turn them on in Settings, on the Make it yours

@@ -704,12 +704,20 @@ pub(super) fn clock(at: Millis) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::capped;
+    use super::{capped, changed_lines};
 
     #[test]
     fn long_output_is_cut_by_lines_and_length() {
         assert_eq!(capped("a\nb\nc", 2), ("a\nb".to_owned(), true));
         assert_eq!(capped("a\nb\n", 5), ("a\nb\n".to_owned(), false));
         assert!(capped(&"é".repeat(4_000), 5).1);
+    }
+
+    #[test]
+    fn an_edit_points_at_the_lines_it_added() {
+        let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -10,4 +12,5 @@ fn x()\n one\n two\n-old\n+new\n+newer\n three\n@@ -40 +44 @@\n+z";
+        assert_eq!(changed_lines(diff), Some((14, 15)));
+        assert_eq!(changed_lines("@@ -3,3 +3,2 @@\n a\n-b\n c"), Some((4, 4)), "only removed");
+        assert_eq!(changed_lines("@@\n-a\n+b"), None);
     }
 }

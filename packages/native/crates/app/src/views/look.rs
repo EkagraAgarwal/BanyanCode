@@ -45,7 +45,7 @@ pub struct Look {
     over: bool,
     open: Option<Open>,
     scroll: UniformListScrollHandle,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 struct Open {
@@ -76,12 +76,22 @@ struct Line {
 
 impl Look {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.subscribe_in(&state, window, |this, _, signal, window, cx| match signal {
+        let pointed = cx.subscribe_in(&state, window, |this, _, signal, window, cx| match signal {
             Signal::PointedFile => this.show(window, cx),
             Signal::Active => {
                 this.close(cx);
             }
             _ => {}
+        });
+        // Escape means something in most views, so it is taken before any of them sees it.
+        let (this, here) = (cx.weak_entity(), window.window_handle());
+        let escape = cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key == "escape"
+                && window.window_handle() == here
+                && this.update(cx, |this, cx| this.close(cx)).is_ok_and(|closed| closed)
+            {
+                cx.stop_propagation();
+            }
         });
         Self {
             state,
@@ -89,7 +99,7 @@ impl Look {
             over: false,
             open: None,
             scroll: UniformListScrollHandle::new(),
-            _subscription: subscription,
+            _subscriptions: [pointed, escape],
         }
     }
 
@@ -489,5 +499,55 @@ mod tests {
                 assert!(at.x < corner.x || at.x > corner.x + panel.width, "{at:?} is under the panel");
             }
         }
+    }
+}
+
+// Needs the toolkit's headless windows, which come with the driver feature.
+#[cfg(all(test, feature = "driver"))]
+mod window_tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::state::Source;
+
+    #[gpui_kit::test]
+    fn alt_opens_the_file_under_the_pointer_and_letting_go_closes_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Settings::load(cx);
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(Source::Demo(None), cx)));
+        let (look, cx) = cx.add_window_view(|window, cx| Look::new(state.clone(), window, cx));
+        let hold = |cx: &mut gpui_kit::VisualTestContext, keys: Modifiers| {
+            cx.simulate_modifiers_change(keys);
+            cx.update(|window, cx| look.update(cx, |look, cx| look.follow(keys, window, cx)));
+        };
+        let point = |cx: &mut gpui_kit::VisualTestContext, path: Option<&str>| {
+            let file = path.map(|path| PointedFile { folder: String::new(), path: path.to_owned(), lines: None });
+            state.update(cx, |state, cx| state.point_at_file(file, cx));
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| look.read(cx).open.as_ref().map(|open| open.file.path.clone()))
+        };
+
+        point(cx, Some("src/a.ts"));
+        assert_eq!(shown(cx), None, "pointing alone opens nothing");
+        hold(cx, Modifiers::alt());
+        assert_eq!(shown(cx).as_deref(), Some("src/a.ts"));
+        point(cx, Some("src/b.ts"));
+        assert_eq!(shown(cx).as_deref(), Some("src/b.ts"), "it follows the pointer");
+        point(cx, None);
+        assert_eq!(shown(cx).as_deref(), Some("src/b.ts"), "and stays on the way to the panel");
+        hold(cx, Modifiers::none());
+        assert_eq!(shown(cx), None);
+
+        // Alt with another key is a shortcut, not a look.
+        point(cx, Some("src/a.ts"));
+        hold(cx, Modifiers { shift: true, ..Modifiers::alt() });
+        assert_eq!(shown(cx), None);
+        hold(cx, Modifiers::alt());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(cx), None);
     }
 }

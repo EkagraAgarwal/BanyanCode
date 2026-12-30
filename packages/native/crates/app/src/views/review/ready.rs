@@ -7,10 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 
-use banyan_client::Id;
-use banyan_client::model::{
-    GraphEdge, GraphFile, GraphNode, MessageBody, Outcome, Part, ToolKind, ToolPart, ToolState,
-};
+use banyan_client::model::{GraphFile, MessageBody, Outcome, Part, ToolKind, ToolPart, ToolState};
+use banyan_client::{FileGraph, Id};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
@@ -259,36 +257,16 @@ fn find_file(graph_paths: &[String], changed: &str) -> Option<usize> {
     graph_paths.iter().position(|path| suffix_match(path, &want))
 }
 
-/// The file-level uses in the graph: the files at each index, and the
-/// files that use them. An edge from A to B means A uses B.
-fn graph_uses(
-    files: &[GraphFile],
-    nodes: &[GraphNode],
-    edges: &[GraphEdge],
-) -> (Vec<HashSet<usize>>, Vec<HashSet<usize>>) {
-    let mut file_ix: HashMap<&str, usize> = HashMap::new();
-    for (ix, file) in files.iter().enumerate() {
-        file_ix.insert(file.id.as_str(), ix);
-    }
-    let mut file_of_node: HashMap<&str, usize> = HashMap::new();
-    for node in nodes {
-        if let Some(&ix) = file_ix.get(node.file.as_str()) {
-            file_of_node.insert(node.id.as_str(), ix);
+/// The file-level uses in the graph: the files each one uses, and the files that use it.
+fn graph_uses(graph: &FileGraph) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let mut uses = vec![Vec::new(); graph.files.len()];
+    let mut used_by = uses.clone();
+    for link in &graph.links {
+        let (user, used) = (link.user as usize, link.used as usize);
+        if user < uses.len() && used < uses.len() {
+            uses[user].push(used);
+            used_by[used].push(user);
         }
-    }
-    let mut uses: Vec<HashSet<usize>> = vec![HashSet::new(); files.len()];
-    let mut used_by: Vec<HashSet<usize>> = vec![HashSet::new(); files.len()];
-    let mut seen_edges: HashSet<(usize, usize)> = HashSet::new();
-    for edge in edges {
-        let (user, used) = edge.uses();
-        let (Some(&from), Some(&to)) = (file_of_node.get(user), file_of_node.get(used)) else {
-            continue;
-        };
-        if from == to || !seen_edges.insert((from, to)) {
-            continue;
-        }
-        uses[from].insert(to);
-        used_by[to].insert(from);
     }
     (uses, used_by)
 }
@@ -311,13 +289,9 @@ fn changed_graph_ix(graph_paths: &[String], changed: &[String]) -> Vec<Option<us
 /// The break count (the files that use the changed files, how many of those
 /// are tests, and which users no test reaches) and the (user, used) pairs
 /// between the changed files, worked out in one pass over the graph answer.
-fn break_and_pairs(
-    files: &[GraphFile],
-    nodes: &[GraphNode],
-    edges: &[GraphEdge],
-    changed: &[String],
-) -> (BreakInfo, Vec<(usize, usize)>) {
-    let (uses, used_by) = graph_uses(files, nodes, edges);
+fn break_and_pairs(graph: &FileGraph, changed: &[String]) -> (BreakInfo, Vec<(usize, usize)>) {
+    let files = &graph.files;
+    let (uses, used_by) = graph_uses(graph);
     let graph_paths: Vec<String> = files.iter().map(|file| norm_path(&file.path)).collect();
     let mapped = changed_graph_ix(&graph_paths, changed);
     let seeds: HashSet<usize> = mapped.iter().copied().flatten().collect();
@@ -348,8 +322,8 @@ fn break_and_pairs(
 
 fn break_info_from(
     files: &[GraphFile],
-    uses: &[HashSet<usize>],
-    used_by: &[HashSet<usize>],
+    uses: &[Vec<usize>],
+    used_by: &[Vec<usize>],
     seeds: &HashSet<usize>,
 ) -> BreakInfo {
     let mut dependents: HashSet<usize> = HashSet::new();
@@ -565,19 +539,17 @@ impl Review {
         let state = self.state.read(cx);
         type Fetch = Pin<Box<dyn Future<Output = Option<(BreakInfo, Vec<(usize, usize)>)>> + Send>>;
         let fetch: Fetch = if let Some(seed) = &state.demo {
-            let (files, nodes, edges) = (seed.files.clone(), seed.nodes.clone(), seed.edges.clone());
-            Box::pin(async move { Some(break_and_pairs(&files, &nodes, &edges, &key)) })
+            let seed = seed.clone();
+            Box::pin(async move {
+                let graph = FileGraph::add_up(seed.files.clone(), &seed.nodes, &seed.edges);
+                Some(break_and_pairs(&graph, &key))
+            })
         } else if let Some(api) = &state.api {
             let api = api.clone();
             let dir = state.directory.clone();
             Box::pin(async move {
-                let files = api.graph_files(&dir).await.ok()?;
-                if files.is_empty() {
-                    return None;
-                }
-                let nodes = api.graph_nodes(&dir, usize::MAX).await.unwrap_or_default();
-                let edges = api.graph_edges(&dir, usize::MAX).await.unwrap_or_default();
-                Some(break_and_pairs(&files, &nodes, &edges, &key))
+                let graph = api.file_graph(&dir).await.ok()?;
+                (!graph.files.is_empty()).then(|| break_and_pairs(&graph, &key))
             })
         } else {
             Box::pin(async move { None })
@@ -1030,6 +1002,8 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
+    use banyan_client::model::{GraphEdge, GraphNode};
+
     use super::*;
 
     fn graph_file(id: &str, path: &str) -> GraphFile {
@@ -1156,7 +1130,7 @@ mod tests {
             graph_edge("e4", "nu", "na"),
             graph_edge("e5", "nb", "na"),
         ];
-        let info = break_and_pairs(&files, &nodes, &edges, &["src/a.ts".to_owned()]).0;
+        let info = break_and_pairs(&FileGraph::add_up(files.to_vec(), &nodes, &edges), &["src/a.ts".to_owned()]).0;
         assert_eq!(info.users, 4);
         assert_eq!(info.tests, 1);
         assert_eq!(info.unreached, ["src/unused.ts"]);
@@ -1207,7 +1181,7 @@ mod tests {
             graph_edge("e5", "na", "nx"),
         ];
         let changed = ["src/a.ts".to_owned(), "src/b.ts".to_owned(), "src/c.ts".to_owned()];
-        assert_eq!(break_and_pairs(&files, &nodes, &edges, &changed).1, [(1, 0), (2, 1)]);
+        assert_eq!(break_and_pairs(&FileGraph::add_up(files.to_vec(), &nodes, &edges), &changed).1, [(1, 0), (2, 1)]);
     }
 
     #[test]
