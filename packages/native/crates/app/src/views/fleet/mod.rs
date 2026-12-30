@@ -2,37 +2,44 @@
 
 pub(crate) mod card;
 mod compare;
+mod portrait;
 mod race;
 mod race_board;
 mod race_demo;
 mod race_merge;
 mod race_view;
+pub(crate) mod rows;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use banyan_client::model::*;
-use banyan_client::{ApiError, Id, Store};
+use banyan_client::{ApiError, Id, Store, engine};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{Disableable, Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{Sizable, StyledExt, WindowExt, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Subscription, Task, Window, div, px};
-use serde_json::Value;
 
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::state::{Signal, Stage};
 use crate::theme::Palette;
-use crate::views::settings::{self, Page};
-use card::{Bucket, CardData, Filter};
+use card::CardData;
+use portrait::Portraits;
 use race_view::{LanePlan, LocalRace, MergePreview};
+use rows::Row;
 
 pub struct Fleet {
     state: Entity<AppState>,
-    filter: Filter,
-    steer_open: HashSet<Id>,
+    open_rows: HashSet<Id>,
+    earlier_open: bool,
+    portraits: Portraits,
+    /// Too little room for the columns on the right of a row.
+    narrow: bool,
+    /// How many subagents may work at once. Unknown until the engine answers.
+    slots: Option<u32>,
     steer_inputs: HashMap<Id, Entity<InputState>>,
     steer_subs: Vec<Subscription>,
     race_task: Entity<InputState>,
@@ -48,8 +55,7 @@ pub struct Fleet {
     /// Sessions whose folder the service can no longer find. Their cards say so
     /// instead of raising a toast on every load.
     gone: HashSet<Id>,
-    stats_for: Option<Id>,
-    stats_note: Option<String>,
+    slots_for: Option<Id>,
     checks: HashMap<Id, String>,
     checks_running: HashSet<Id>,
     compare_race: Option<String>,
@@ -100,8 +106,11 @@ impl Fleet {
         });
         Self {
             state,
-            filter: Filter::All,
-            steer_open: HashSet::new(),
+            open_rows: HashSet::new(),
+            earlier_open: false,
+            portraits: Portraits::default(),
+            narrow: false,
+            slots: None,
             steer_inputs: HashMap::new(),
             steer_subs: Vec::new(),
             race_task,
@@ -113,8 +122,7 @@ impl Fleet {
             diff_requested: HashSet::new(),
             diff_marks: HashMap::new(),
             gone: HashSet::new(),
-            stats_for: None,
-            stats_note: None,
+            slots_for: None,
             checks: HashMap::new(),
             checks_running: HashSet::new(),
             compare_race: None,
@@ -163,28 +171,60 @@ impl Fleet {
             }
             self.fetch_diff(id, cx);
         }
-        if self.stats_for.as_ref() == Some(&active) {
+        if self.slots_for.as_ref() == Some(&active) {
             return;
         }
-        self.stats_for = Some(active);
-        let stats_fleet = cx.weak_entity();
-        self.state.update(cx, |state, cx| {
-            state.call_then(
-                "read session totals",
-                cx,
-                |api| api.session_stats(),
-                move |_, value, cx| {
-                    if let Some(note) = stats_note(&value) {
-                        stats_fleet
-                            .update(cx, |fleet, cx| {
-                                fleet.stats_note = Some(note);
-                                cx.notify();
-                            })
-                            .ok();
+        let state = self.state.read(cx);
+        let Some(api) = state.api.clone() else { return };
+        let request = api.mesh_limits(&state.directory);
+        self.slots_for = Some(active);
+        // An engine without this answer only means the page shows no slots.
+        cx.spawn(async move |this, cx| {
+            let Ok(answer) = request.await else { return };
+            this.update(cx, |fleet, cx| {
+                fleet.slots = Some(engine::parse_limits(&answer).max_subagents);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_slots(&mut self, slots: u32, cx: &mut Context<Self>) {
+        let slots = slots.clamp(1, 20);
+        let before = self.slots.replace(slots);
+        cx.notify();
+        if self.is_demo(cx) {
+            return;
+        }
+        let state = self.state.read(cx);
+        let Some(api) = state.api.clone() else {
+            self.slots = before;
+            return;
+        };
+        let request = api.mesh_limits_set(&state.directory, slots);
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |fleet, cx| {
+                let failed = match answer {
+                    Ok(value) => {
+                        let parsed = engine::parse_limits_set(&value);
+                        (!parsed.ok).then(|| parsed.error.unwrap_or_else(|| "the service refused".to_owned()))
                     }
-                },
-            );
-        });
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(reason) = failed {
+                    // A newer press may have moved it on. Only this one is taken back.
+                    if fleet.slots == Some(slots) {
+                        fleet.slots = before;
+                    }
+                    fleet.notice(format!("Could not change the number of slots: {reason}"), cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn fetch_diff(&mut self, id: Id, cx: &mut Context<Self>) {
@@ -239,23 +279,27 @@ impl Fleet {
         if let Some(input) = self.steer_inputs.get(id) {
             return input.clone();
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Tell this agent what to change"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Tell it something while it works"));
         let target = id.clone();
-        let sub = cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
+        let sub = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
-                let text = input.read(cx).value().trim().to_owned();
-                if text.is_empty() {
-                    return;
-                }
-                // Clear through the window the event arrived on: the weak
-                // entity form looks the window up by entity and misses.
-                input.update(cx, |state, icx| state.set_value("", window, icx));
-                this.send_steer(&target, text, cx);
+                this.send_input(&target, window, cx);
             }
         });
         self.steer_subs.push(sub);
         self.steer_inputs.insert(id.clone(), input.clone());
         input
+    }
+
+    /// Sends what is typed in an agent's field and clears it.
+    fn send_input(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.steer_inputs.get(id).cloned() else { return };
+        let text = input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.send_steer(id, text, cx);
     }
 
     fn open_chat(&self, id: &Id, cx: &mut Context<Self>) {
@@ -321,63 +365,24 @@ impl Fleet {
     }
 }
 
-fn stats_note(value: &Value) -> Option<String> {
-    let cost = value.get("totalCost").or_else(|| value.get("cost")).and_then(Value::as_f64).filter(|cost| *cost > 0.0);
-    let count = value
-        .get("sessionCount")
-        .or_else(|| value.get("totalSessions"))
-        .or_else(|| value.get("sessions"))
-        .and_then(Value::as_f64)
-        .filter(|count| *count > 0.0);
-    match (cost, count) {
-        (Some(cost), Some(count)) => Some(format!("All sessions: {} \u{b7} {}", count as i64, card::money(cost))),
-        (Some(cost), None) => Some(format!("All sessions: {}", card::money(cost))),
-        (None, Some(count)) => Some(format!("All sessions: {}", count as i64)),
-        (None, None) => None,
-    }
-}
-
 impl Render for Fleet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_races(cx);
         let p = Palette::of(cx);
-        let narrow = window.viewport_size().width < px(950.0);
-        let (cards, total, subagents, playhead, openable) = {
+        // The rows' own width: the window without the side columns the settings show.
+        let settings = Settings::get(cx);
+        let beside = if settings.show_chat { settings.chat_width } else { 0.0 }
+            + if settings.show_sessions { 250.0 } else { 0.0 };
+        self.narrow = window.viewport_size().width < px(620.0 + beside);
+        if self.slots.is_none() && self.is_demo(cx) {
+            self.slots = Some(5);
+        }
+        let (rows, playhead, openable) = {
             let state = self.state.read(cx);
-            let moment = state.moment();
             let live = state.playhead.is_none();
-            let family = state.family();
-            let depth_of = |id: &Id| {
-                let mut depth = 0usize;
-                let mut seen = HashSet::new();
-                let mut current = state.store.session(id).and_then(|known| known.info.parent.clone());
-                while let Some(parent) = current {
-                    if !seen.insert(parent.clone()) {
-                        break;
-                    }
-                    depth += 1;
-                    current = state.store.session(&parent).and_then(|known| known.info.parent.clone());
-                }
-                depth
-            };
-            let mut built: Vec<CardData> = Vec::new();
-            for id in &family {
-                let Some(session) = state.store.session(id) else { continue };
-                let transcript = state.store.transcript(id);
-                let needs = live
-                    && (state.store.permissions.iter().any(|request| &request.session == id)
-                        || state.store.forms.iter().any(|form| &form.session == id));
-                let context = if live {
-                    state.store.context_used(id)
-                } else {
-                    card::context_at(&state.store, transcript, moment)
-                };
-                let mut data = card::build(session, transcript, needs, moment, live, context);
-                data.depth = depth_of(id);
-                built.push(data);
-            }
-            let total = card::totals(&built);
-            let subagents = built.iter().filter(|data| !data.is_lead).count();
+            let earlier = state.earlier();
+            let rows: Vec<Row> =
+                state.family().iter().filter_map(|id| Row::of(state, id, earlier.contains(id))).collect();
             // No session picker exists in the shell yet, so when nothing is
             // open the Agents view offers the known top-level sessions.
             let openable: Vec<(Id, String)> = if state.active.is_none() && live {
@@ -399,12 +404,17 @@ impl Render for Fleet {
             } else {
                 Vec::new()
             };
-            (built, total, subagents, state.playhead.is_some(), openable)
+            (rows, state.playhead.is_some(), openable)
         };
+        self.portraits.keep(&rows.iter().map(|row| row.card.id.clone()).collect::<Vec<_>>(), cx);
+        let subagents = rows.iter().filter(|row| !row.card.is_lead).count();
+        let cards: Vec<CardData> = rows.iter().map(|row| row.card.clone()).collect();
         let races_view = self.race_views(&cards, cx);
-        let header = self.header(p, &total, subagents, playhead, cx);
-        let cards_row = self.cards(p, &cards, narrow, window, cx);
-        let mut body = v_flex().gap_4().p_4();
+        let mut body = v_flex().px_5().py_4();
+        if !rows.is_empty() {
+            body = body.child(self.heading(p, &rows, playhead, cx)).children(self.groups(p, &rows, window, cx));
+        }
+        let mut extra = v_flex().pt_5().gap_4();
         if !openable.is_empty() {
             let mut list = v_flex()
                 .gap_2()
@@ -418,7 +428,7 @@ impl Render for Fleet {
                     div()
                         .text_sm()
                         .text_color(p.muted)
-                        .child("No session is open. Open one to see its agents, or start a race from it."),
+                        .child("No session is open. Open one to see its agents, or start a parallel run from it."),
                 );
             for (id, title) in openable {
                 let target = id.clone();
@@ -434,43 +444,33 @@ impl Render for Fleet {
                         .into_any_element(),
                 );
             }
-            body = body.child(list);
+            extra = extra.child(list);
         }
-        body = body.child(cards_row);
-        if subagents == 0 {
-            body = body.child(
-                v_flex()
-                    .gap_2()
-                    .p_4()
-                    .rounded(p.corners.large)
-                    .border_1()
-                    .border_color(p.line)
-                    .bg(p.raised)
-                    .child(div().font_medium().child("No subagents yet"))
-                    .child(div().text_sm().text_color(p.muted).child("Subagents appear here when the lead agent starts one. You can also race several agents on one task."))
-                    .child(self.race_button(p, playhead, cx)),
-            );
+        if subagents == 0 && !rows.is_empty() {
+            extra = extra.child(div().text_sm().text_color(p.muted).child(
+                "Subagents appear here when the lead starts one. A parallel run gives one task to several agents.",
+            ));
         }
         if self.race_panel_open {
-            body = body.child(self.race_panel(p, playhead, cx));
+            extra = extra.child(self.race_panel(p, playhead, cx));
         }
         if self.demo_race.is_some() {
-            body = body.child(self.demo_board(p, playhead, cx));
+            extra = extra.child(self.demo_board(p, playhead, cx));
         }
         for race_view in &races_view {
-            body = body.child(self.race_board(p, race_view, playhead, cx));
+            extra = extra.child(self.race_board(p, race_view, playhead, cx));
             if self.compare_race.as_deref() == Some(race_view.id.as_str()) {
-                body = body.child(self.compare_section(p, race_view, cx));
+                extra = extra.child(self.compare_section(p, race_view, cx));
             }
         }
         if let Some(preview) = self.merge_preview.clone() {
-            body = body.child(self.merge_preview_view(p, &preview, playhead, cx));
+            extra = extra.child(self.merge_preview_view(p, &preview, playhead, cx));
         }
+        body = body.child(extra);
         v_flex()
             .size_full()
             .min_w_0()
             .text_color(p.text)
-            .child(header)
             .when(playhead, |view| {
                 view.child(
                     div()
@@ -484,250 +484,6 @@ impl Render for Fleet {
                 )
             })
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body))
-    }
-}
-
-impl Fleet {
-    fn header(
-        &mut self,
-        p: Palette,
-        total: &card::Totals,
-        subagents: usize,
-        playhead: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
-        let mut line = format!(
-            "{} working \u{b7} {} waiting for you \u{b7} {} done \u{b7} {} \u{b7} {} tokens",
-            total.working,
-            total.needs_you,
-            total.done,
-            card::money(total.cost),
-            card::compact(total.tokens)
-        );
-        if subagents > 0 {
-            line.push_str(&format!(" \u{b7} {subagents} subagents"));
-        }
-        if let Some(note) = &self.stats_note {
-            line.push_str(&format!(" \u{b7} {note}"));
-        }
-        let chips = Filter::ALL.map(|(filter, label)| {
-            Button::new(format!("fleet-filter-{}", label.to_lowercase().replace(' ', "-")))
-                .ghost()
-                .small()
-                .label(label)
-                .selected(self.filter == filter)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.filter = filter;
-                    cx.notify();
-                }))
-                .into_any_element()
-        });
-        // Title and actions on one line, filters on the next: at narrow
-        // widths a single row squeezes the title to one letter per line.
-        v_flex()
-            .gap_2()
-            .px_4()
-            .pt_3()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(div().text_lg().font_semibold().child("Agents"))
-                            .child(div().text_sm().text_color(p.muted).truncate().child(line)),
-                    )
-                    .child(
-                        Button::new("fleet-stop-all")
-                            .danger()
-                            .small()
-                            .label("Stop all")
-                            .disabled(playhead || total.working == 0)
-                            .tooltip("Stop every running agent in this session")
-                            .on_click(cx.listener(|this, _, window, cx| this.confirm_stop_all(window, cx)))
-                            .into_any_element(),
-                    )
-                    .child(
-                        Button::new("fleet-change-models")
-                            .small()
-                            .label("Change models")
-                            .tooltip("Choose the model of every agent")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                settings::open_page(this.state.clone(), Page::Agents, window, cx)
-                            }))
-                            .into_any_element(),
-                    )
-                    .child(self.race_button(p, playhead, cx)),
-            )
-            .child(h_flex().flex_wrap().gap_2().children(chips))
-            .into_any_element()
-    }
-
-    fn cards(
-        &mut self,
-        p: Palette,
-        cards: &[CardData],
-        narrow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
-        let titles: HashMap<Id, String> = cards.iter().map(|data| (data.id.clone(), data.title.clone())).collect();
-        let visible: Vec<&CardData> = cards.iter().filter(|data| self.filter.passes(data.bucket)).collect();
-        if visible.is_empty() {
-            return div().text_sm().text_color(p.muted).child("No agents match this filter.").into_any_element();
-        }
-        let items: Vec<gpui_kit::AnyElement> = visible
-            .iter()
-            .map(|data| {
-                let parent_title = data.parent.as_ref().and_then(|parent| titles.get(parent)).cloned();
-                self.card(p, data, parent_title, narrow, window, cx)
-            })
-            .collect();
-        if narrow {
-            v_flex().gap_3().children(items).into_any_element()
-        } else {
-            h_flex().flex_wrap().items_start().gap_3().children(items).into_any_element()
-        }
-    }
-
-    fn card(
-        &mut self,
-        p: Palette,
-        data: &CardData,
-        parent_title: Option<String>,
-        narrow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
-        let paused = self.state.read(cx).playhead.is_some();
-        let tone = if data.words.starts_with("Failed") {
-            p.coral
-        } else {
-            match data.bucket {
-                Bucket::Working => p.lime,
-                Bucket::NeedsYou => p.amber,
-                Bucket::Done => p.moss,
-            }
-        };
-        let folder_is_gone = self.gone.contains(&data.id);
-        let mut meta = format!("{} \u{b7} {}", card::duration(data.elapsed_ms), card::money(data.cost));
-        meta.push_str(&format!(" \u{b7} {} tokens", card::compact(data.tokens)));
-        if let Some(context) = data.context {
-            meta.push_str(&format!(" \u{b7} {:.0}% of context", context * 100.0));
-        }
-        let id = data.id.clone();
-        let open_id = id.clone();
-        let steer_id = id.clone();
-        let stop_id = id.clone();
-        let changes_id = id.clone();
-        let steer_open = self.steer_open.contains(&id);
-        let mut inner = v_flex().gap_2().child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().size(px(8.)).rounded_full().bg(tone))
-                .child(div().flex_1().min_w_0().truncate().font_medium().child(data.title.clone())),
-        );
-        if data.depth > 0 {
-            let under = match &parent_title {
-                Some(title) => format!("Under {title}"),
-                None => "Under its parent agent".to_owned(),
-            };
-            inner = inner.child(div().text_xs().text_color(p.faint).child(under));
-        }
-        if !data.task.is_empty() {
-            inner = inner.child(div().text_sm().text_color(p.muted).truncate().child(data.task.clone()));
-        }
-        let mut byline = data.words.clone();
-        if !data.model_label.is_empty() {
-            byline.push_str(&format!(" \u{b7} {}", short_model(&data.model_label)));
-        } else if let Some(agent) = &data.agent {
-            byline.push_str(&format!(" \u{b7} {agent}"));
-        }
-        inner = inner.child(div().text_sm().text_color(tone).truncate().child(byline));
-        inner = inner.child(div().text_xs().text_color(p.muted).child(meta));
-        if folder_is_gone {
-            inner = inner.child(div().text_xs().text_color(p.amber).child("Its folder is gone"));
-        }
-        if data.tools.is_empty() {
-            inner = inner.child(div().text_xs().text_color(p.faint).child("No tool calls yet"));
-        } else {
-            let strip = data.tools.iter().map(|kind| {
-                div().w(px(10.)).h(px(4.)).rounded(p.corners.small).flex_none().bg(p.tool(*kind)).into_any_element()
-            });
-            inner = inner.child(h_flex().gap(px(2.)).children(strip));
-        }
-        let label = changes_label(self.diffs.get(&data.id).map(|diffs| diffs.as_slice()));
-        let stop_running = data.working || data.bucket == Bucket::Working;
-        inner = inner.child(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    Button::new(format!("fleet-open-{id}"))
-                        .small()
-                        .label("Open chat")
-                        .disabled(paused)
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_chat(&open_id, cx)))
-                        .into_any_element(),
-                )
-                .child(
-                    Button::new(format!("fleet-steer-{id}"))
-                        .ghost()
-                        .small()
-                        .label("Steer")
-                        .selected(steer_open)
-                        .disabled(paused)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.steer_open.contains(&steer_id) {
-                                this.steer_open.remove(&steer_id);
-                            } else {
-                                this.steer_open.insert(steer_id.clone());
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                )
-                .child(
-                    Button::new(format!("fleet-stop-{id}"))
-                        .danger()
-                        .small()
-                        .label("Stop")
-                        .disabled(paused || !stop_running)
-                        .on_click(cx.listener(move |this, _, _, cx| this.stop_one(&stop_id, cx)))
-                        .into_any_element(),
-                )
-                .child(
-                    Button::new(format!("fleet-changes-{id}"))
-                        .ghost()
-                        .small()
-                        .label(label)
-                        .disabled(paused)
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_changes(&changes_id, cx)))
-                        .into_any_element(),
-                ),
-        );
-        if steer_open && !paused {
-            let input = self.steer_input(&id, window, cx);
-            inner = inner.child(
-                v_flex()
-                    .gap_1()
-                    .child(Input::new(&input))
-                    .child(div().text_xs().text_color(p.faint).child("Enter sends the steer")),
-            );
-        }
-        let mut outer = div()
-            .rounded(p.corners.large)
-            .border_1()
-            .border_color(if data.bucket == Bucket::NeedsYou { p.amber } else { p.line })
-            .bg(p.raised)
-            .p_3()
-            .child(inner);
-        outer = if narrow { outer.w_full() } else { outer.w(px(340.)).flex_none() };
-        outer.into_any_element()
     }
 }
 
@@ -756,19 +512,6 @@ fn folder_gone(error: &ApiError) -> bool {
     error.kind.contains("Location") || error.message.contains("Location not found")
 }
 
-/// The Changes button label: counts only when a non-empty answer is stored.
-/// Unknown, failed and genuinely empty answers all read plain "Changes"
-/// rather than claiming +0 -0.
-fn changes_label(diffs: Option<&[FileDiff]>) -> String {
-    match diffs {
-        Some(diffs) if !diffs.is_empty() => {
-            let (additions, deletions) = race::diff_totals(diffs);
-            format!("Changes +{additions} -{deletions}")
-        }
-        _ => "Changes".to_owned(),
-    }
-}
-
 fn short_model(label: &str) -> String {
     label.rsplit('/').next().unwrap_or(label).to_owned()
 }
@@ -776,18 +519,6 @@ fn short_model(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn diff(additions: u32, deletions: u32) -> FileDiff {
-        FileDiff { additions, deletions, ..Default::default() }
-    }
-
-    #[test]
-    fn changes_label_shows_counts_only_when_known() {
-        assert_eq!(changes_label(None), "Changes");
-        assert_eq!(changes_label(Some(&[])), "Changes");
-        assert_eq!(changes_label(Some(&[diff(3, 1)])), "Changes +3 -1");
-        assert_eq!(changes_label(Some(&[diff(2, 0), diff(1, 4)])), "Changes +3 -4");
-    }
 
     #[test]
     fn folder_gone_matches_only_location_failures() {

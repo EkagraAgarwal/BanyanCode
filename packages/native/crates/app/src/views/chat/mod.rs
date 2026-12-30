@@ -10,17 +10,21 @@ mod reveal;
 mod transcript;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_kit::component::{IconName, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, SharedString, StyleRefinement, Subscription, Window, div, px};
+use gpui_kit::{
+    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, Role, SharedString, StyleRefinement, Subscription,
+    TestSupportExt, Window, div, px,
+};
 use rustc_hash::FxHashSet;
 
-use banyan_client::{Change, Id};
+use banyan_client::{Change, Id, RunState};
 
 use self::asks::Asks;
 use self::composer::Composer;
-use self::transcript::{Builder, Row};
+use self::transcript::{Builder, Item, Kind, Row, Tone};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal};
 use crate::theme::Palette;
@@ -51,6 +55,45 @@ impl Top {
     }
 }
 
+/// Which part of the chat column the user picked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Chat,
+    NeedsYou,
+}
+
+impl Tab {
+    fn ix(self) -> usize {
+        match self {
+            Tab::Chat => 0,
+            Tab::NeedsYou => 1,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Chat => "Chat",
+            Tab::NeedsYou => "Needs you",
+        }
+    }
+}
+
+/// Whether a row stays in focus reading: what people and agents wrote, failed work and errors.
+/// Only tool rows that worked, thoughts and other notes go.
+fn readable(row: &Row) -> bool {
+    match &row.kind {
+        Kind::One(item) => match &**item {
+            Item::Tool(call) => call.failed.is_some(),
+            Item::Thought { .. } => false,
+            Item::Note { tone, .. } => *tone == Tone::Error,
+            _ => true,
+        },
+        Kind::End { .. } => true,
+        Kind::Group(_) => false,
+    }
+}
+
 pub struct Chat {
     state: Entity<AppState>,
     scroller: Entity<MessageScrollerState>,
@@ -66,6 +109,11 @@ pub struct Chat {
     /// Events arrive faster than frames, so rows are rebuilt once per frame.
     dirty: bool,
     top: Top,
+    tab: Tab,
+    /// Focus reading is on for the Chat tab. Computed in sync so rows and their styling agree.
+    reading: bool,
+    pending: usize,
+    tab_focus: [FocusHandle; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -82,6 +130,7 @@ impl Chat {
                         Some(id) == state.shown() || state.family().contains(id)
                     }
                     Signal::Store(Change::Session(_) | Change::Sessions | Change::Catalog) => true,
+                    Signal::Store(Change::Permissions | Change::Forms) => true,
                     Signal::Active | Signal::Focus | Signal::Playhead => true,
                     Signal::Store(_)
                     | Signal::Stage
@@ -99,6 +148,7 @@ impl Chat {
                 }
             }),
             cx.observe_global::<Settings>(|this, cx| {
+                this.dirty = true;
                 this.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
                 cx.notify();
             }),
@@ -115,6 +165,10 @@ impl Chat {
             whole: FxHashSet::default(),
             dirty: true,
             top: Top::default(),
+            tab: Tab::Chat,
+            reading: false,
+            pending: 0,
+            tab_focus: [cx.focus_handle(), cx.focus_handle()],
             _subscriptions: subscriptions,
         }
     }
@@ -133,10 +187,14 @@ impl Chat {
             self.toggled.clear();
             self.whole.clear();
             self.top = Top::default();
+            self.tab = Tab::Chat;
             self.scroller.update(cx, |scroller, cx| scroller.reset(0, cx));
         }
         let state = self.state.read(cx);
-        let rows = match shown.as_deref().and_then(|id| state.store.transcript(id)) {
+        self.pending = if state.is_live() { asks::pending(state) } else { 0 };
+        self.reading = self.tab == Tab::Chat && Settings::get(cx).focus_reading;
+        let reading = self.reading;
+        let mut rows = match shown.as_deref().and_then(|id| state.store.transcript(id)) {
             Some(known) => {
                 let revert = shown
                     .as_deref()
@@ -147,6 +205,9 @@ impl Chat {
             }
             None => Vec::new(),
         };
+        if reading {
+            rows.retain(readable);
+        }
         let old = &self.rows;
         let head = old.iter().zip(&rows).take_while(|(a, b)| a.key == b.key).count();
         let room = old.len().min(rows.len()) - head;
@@ -196,38 +257,270 @@ impl Chat {
         cx.notify();
     }
 
-    fn header(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn focus_agent(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.focus_on(Some(id), cx));
+    }
+
+    /// The shown agent, its model, and a menu of the whole family. At a moment in the past the
+    /// dot is moss: a run now is newer than the moment.
+    fn head(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.state.read(cx);
-        let session = state.store.session(state.focus.as_ref()?)?;
-        let agent = session.info.agent.clone().unwrap_or_else(|| "agent".into());
-        let title = session.info.title.clone().unwrap_or_default();
+        let shown = state.shown()?.clone();
+        let session = state.store.session(&shown)?;
+        let run = if state.playhead.is_none() { Some(session.run) } else { None };
+        let name = asks::agent_name(state, &shown);
+        let items: Vec<(Id, String, String, RunState, bool)> = state
+            .family()
+            .iter()
+            .map(|id| {
+                let run = state.store.session(id).map_or(RunState::Idle, |session| {
+                    if state.playhead.is_none() { session.run } else { RunState::Idle }
+                });
+                let last = state.store.transcript(id).map_or_else(
+                    || "No steps yet".to_owned(),
+                    |known| parts::last_action(&known.messages, state.playhead),
+                );
+                (id.clone(), asks::agent_name(state, id), last, run, *id == shown)
+            })
+            .collect();
+        let model = state.model_in_use();
+        let model_name = match (model.as_ref(), model.as_ref().and_then(|model| state.store.model(model))) {
+            (_, Some(known)) => known.name.clone(),
+            (Some(model), None) => model.id.clone(),
+            (None, None) => "Default model".to_owned(),
+        };
+        let away = state.active.as_ref() != Some(&shown);
+        let view = cx.entity().downgrade();
         Some(
             h_flex()
                 .flex_none()
+                .items_center()
                 .gap_2()
                 .px_3()
-                .h(px(44.))
-                .border_b_1()
-                .border_color(p.line)
+                .h(px(40.))
+                .when(away, |row| {
+                    row.child(
+                        Button::new("back-to-lead")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowLeft)
+                            .tooltip("Back to the lead agent")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |state, cx| state.focus_on(None, cx))
+                            })),
+                    )
+                })
                 .child(
-                    Button::new("back-to-lead")
+                    Button::new("agent-menu")
                         .ghost()
                         .small()
-                        .icon(IconName::ArrowLeft)
-                        .label("Lead")
-                        .tooltip("Back to the lead agent")
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.state.update(cx, |state, cx| state.focus_on(None, cx))),
-                        ),
+                        .accessibility_label("Switch agent")
+                        .dropdown_caret(true)
+                        .child(div().size(px(8.)).flex_none().rounded_full().bg(run.map_or(p.moss, |run| p.run(run))))
+                        .child(div().max_w(px(220.)).truncate().text_sm().font_semibold().child(name))
+                        .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                            for (id, who, doing, run_state, here) in &items {
+                                let (view, id) = (view.clone(), id.clone());
+                                let (who, doing) = (who.clone(), doing.clone());
+                                let (run_state, here) = (*run_state, *here);
+                                menu = menu.item(
+                                    PopupMenuItem::element(move |_, cx| {
+                                        let p = Palette::of(cx);
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .w(px(300.))
+                                            .px_1()
+                                            .py_1()
+                                            .child(div().size(px(8.)).flex_none().rounded_full().bg(p.run(run_state)))
+                                            .child(div().flex_none().text_sm().font_semibold().child(who.clone()))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .text_color(p.muted)
+                                                    .child(doing.clone()),
+                                            )
+                                    })
+                                    .checked(here)
+                                    .on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| this.focus_agent(id.clone(), cx)).ok();
+                                    }),
+                                );
+                            }
+                            menu
+                        }),
                 )
-                .child(div().size(px(8.)).flex_none().rounded_full().bg(p.run(session.run)))
-                .child(div().flex_none().text_sm().font_semibold().child(agent))
-                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(title))
+                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(model_name))
                 .into_any_element(),
         )
     }
 
-    /// The bars that sit between the transcript and the asks.
+    fn choose(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// Chat and Needs you, with the focus reading switch at the right end.
+    fn tab_row(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = [Tab::Chat, Tab::NeedsYou];
+        let reading = Settings::get(cx).focus_reading;
+        let handles = self.tab_focus.clone();
+        let rows: Vec<AnyElement> = tabs
+            .iter()
+            .enumerate()
+            .map(|(pos, &tab)| {
+                let label = tab.label();
+                let active = tab == self.tab;
+                // One tab stop for the list, on the tab that is showing. Arrows move between tabs.
+                self.tab_focus[tab.ix()].clone().tab_stop(active);
+                let move_to = handles.clone();
+                let keys = tabs;
+                let pending = self.pending;
+                div()
+                    .id(label)
+                    .test_support()
+                    .track_focus(&self.tab_focus[tab.ix()])
+                    .role(Role::Tab)
+                    .aria_label(label)
+                    .aria_selected(active)
+                    .px_2()
+                    .h(px(40.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .text_sm()
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(if active { p.text } else { gpui_kit::transparent_black() })
+                    .text_color(if active { p.text } else { p.muted })
+                    .hover(|tab| tab.text_color(p.text))
+                    .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
+                    .when(active, |tab| tab.font_semibold())
+                    .child(label)
+                    .when(tab == Tab::NeedsYou && pending > 0, |tab| {
+                        tab.child(
+                            div()
+                                .flex_none()
+                                .min_w(px(16.))
+                                .px_1()
+                                .rounded(px(3.))
+                                .bg(p.amber)
+                                .text_color(p.bg)
+                                .text_xs()
+                                .font_semibold()
+                                .text_center()
+                                .child(pending.to_string()),
+                        )
+                    })
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        let next = match event.keystroke.key.as_str() {
+                            "left" | "up" => Some(keys[(pos + keys.len() - 1) % keys.len()]),
+                            "right" | "down" => Some(keys[(pos + 1) % keys.len()]),
+                            "home" => keys.first().copied(),
+                            "end" => keys.last().copied(),
+                            _ => None,
+                        };
+                        if let Some(next) = next {
+                            move_to[next.ix()].focus(window, cx);
+                            cx.stop_propagation();
+                        }
+                        if matches!(event.keystroke.key.as_str(), "enter" | "return" | "space") {
+                            this.choose(tab, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose(tab, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        h_flex()
+            .flex_none()
+            .items_center()
+            .px_2()
+            .border_b_1()
+            .border_color(p.line)
+            .child(h_flex().id("chat-tabs").role(Role::TabList).min_w_0().children(rows))
+            .child(div().flex_1())
+            .child(
+                Button::new("focus-reading")
+                    .ghost()
+                    .small()
+                    .icon(IconName::BookOpen)
+                    .selected(reading)
+                    .tooltip("Focus reading")
+                    .on_click(cx.listener(|_, _, _, cx| Settings::change(cx, |s| s.focus_reading = !s.focus_reading))),
+            )
+            .into_any_element()
+    }
+
+    /// Above the composer: the shown agent's ask, or one line naming another agent that waits.
+    fn pinned_area(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tab != Tab::Chat {
+            return None;
+        }
+        let state = self.state.read(cx);
+        // Asks are about now, so they stay out of a look at the past.
+        if !state.is_live() {
+            return None;
+        }
+        match asks::pinned(state) {
+            asks::Pinned::Mine => Some(self.asks.clone().into_any_element()),
+            asks::Pinned::Other(id) => {
+                let name = asks::sentence_name(state, &id);
+                Some(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .px_3()
+                        .pb_2()
+                        .child(
+                            div().w_full().max_w(px(MEASURE)).child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().size(px(8.)).flex_none().rounded_full().bg(p.amber))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .child(format!("{name} needs an answer")),
+                                    )
+                                    .child(
+                                        Button::new("show-needs-you")
+                                            .ghost()
+                                            .small()
+                                            .label("Show")
+                                            .on_click(cx.listener(|this, _, _, cx| this.choose(Tab::NeedsYou, cx))),
+                                    ),
+                            ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            asks::Pinned::Nobody => None,
+        }
+    }
+
+    fn needs(&self) -> AnyElement {
+        div()
+            .id("chat-needs")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(v_flex().pt_2().child(self.asks.clone()))
+            .into_any_element()
+    }
+
+    /// The bars that sit between the transcript and the composer.
     fn bars(&self, p: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let state = self.state.read(cx);
         let mut bars = Vec::new();
@@ -293,6 +586,7 @@ impl Chat {
                 (false, Some(_)) => "Nothing had happened yet",
                 (false, None) => "No messages yet",
             };
+            let text = if !loading && self.reading { "Nothing to read yet" } else { text };
             let placeholder = div().flex_1().flex().items_center().justify_center().text_color(p.faint).child(text);
             if loading {
                 return v_flex()
@@ -343,18 +637,23 @@ impl Render for Chat {
                 .child(self.composer.clone())
                 .into_any_element();
         }
-        let header = self.header(p, cx);
-        let transcript = self.transcript(p, cx);
+        let chat = self.tab == Tab::Chat;
+        let head = if chat { self.head(p, cx) } else { None };
+        let tabs = self.tab_row(p, cx);
+        self.asks.update(cx, |asks, cx| asks.set_place(if chat { asks::Place::Pinned } else { asks::Place::List }, cx));
+        let middle = if chat { self.transcript(p, cx) } else { self.needs() };
         let bars = self.bars(p, cx);
+        let pinned = self.pinned_area(p, cx);
         v_flex()
             .size_full()
             .min_h_0()
-            .children(header)
+            .child(tabs)
+            .children(head)
             .children(above::shown(cx))
-            .child(transcript)
+            .child(middle)
             .children(bars)
-            .children(crate::views::find::left_off::bar(parts::clock, cx))
-            .child(self.asks.clone())
+            .when(chat, |column| column.children(crate::views::find::left_off::bar(parts::clock, cx)))
+            .children(pinned)
             .child(self.composer.clone())
             .into_any_element()
     }
@@ -362,7 +661,60 @@ impl Render for Chat {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use banyan_client::{Id, ToolKind};
+    use gpui_kit::SharedString;
+
     use super::Top;
+    use super::transcript::{Call, Item, Kind, Tone};
+    use super::{Row, Tab, readable};
+
+    #[test]
+    fn the_tabs_are_chat_and_needs_you() {
+        assert_eq!(Tab::Chat.label(), "Chat");
+        assert_eq!(Tab::NeedsYou.label(), "Needs you");
+        assert_eq!(Tab::Chat.ix(), 0);
+        assert_eq!(Tab::NeedsYou.ix(), 1);
+    }
+
+    #[test]
+    fn focus_reading_hides_only_worked_tools_thoughts_and_notes() {
+        let row = |kind: Kind| Row { key: "k".into(), kind };
+        let id = Id::from("m");
+        let call = |failed: Option<&str>| Call {
+            message: id.clone(),
+            id: "c".to_owned(),
+            kind: ToolKind::Read,
+            verb: "Read".into(),
+            target: "src/lib.rs".into(),
+            stats: None,
+            live: false,
+            failed: failed.map(SharedString::from),
+            plans: false,
+        };
+        // What people and agents wrote stays, as do summaries.
+        assert!(readable(&row(Kind::One(Rc::new(Item::Text { message: id.clone(), text: "hi".into() })))));
+        assert!(readable(&row(Kind::One(Rc::new(Item::User {
+            message: id.clone(),
+            text: "hi".into(),
+            files: Vec::new(),
+            pictures: Vec::new(),
+        })))));
+        assert!(readable(&row(Kind::End { text: "Done".into(), files: Vec::new(), tone: Tone::Quiet })));
+        // Failed work and errors stay too.
+        assert!(readable(&row(Kind::One(Rc::new(Item::Tool(call(Some("boom"))))))));
+        assert!(readable(&row(Kind::One(Rc::new(Item::Note { text: "bad".into(), detail: None, tone: Tone::Error })))));
+        // Worked tools, thoughts, quiet notes and folds go.
+        assert!(!readable(&row(Kind::One(Rc::new(Item::Tool(call(None)))))));
+        assert!(!readable(&row(Kind::One(Rc::new(Item::Thought { text: "hmm".into(), seconds: None, live: false })))));
+        assert!(!readable(&row(Kind::One(Rc::new(Item::Note {
+            text: "fyi".into(),
+            detail: None,
+            tone: Tone::Quiet,
+        })))));
+        assert!(!readable(&row(Kind::Group(Vec::new()))));
+    }
 
     #[test]
     fn older_messages_are_asked_for_once_per_visit_to_the_top() {

@@ -3,14 +3,17 @@
 //! The scene crate lays the files out and answers what to draw at a zoom; this view loads them, keeps the
 //! camera, and lights up what agents touch. A block grows with the number of files that use it.
 
+mod breaks;
 mod city;
+mod inspector;
+mod legend;
 mod paths;
 #[allow(dead_code)]
 mod reveal;
+mod toolbar;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -23,17 +26,17 @@ use banyan_scene::graph::{Cluster, Detail, Edge, EdgeInput, FileInput, Graph};
 use banyan_scene::math::{Rng, V2, V3, v2, v3};
 use gpui_kit::Focusable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AsyncApp, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Subscription, Task, WeakEntity, Window,
-    canvas, div, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, px,
 };
 
 use self::city::{City, Shape};
-use crate::paint::{Shapes, lit, mix, turn_to};
+use crate::paint::{Shapes, mix, turn_to};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, Stage};
 use crate::theme::Palette;
@@ -44,10 +47,8 @@ const TOUCH_MS: Millis = 8_000.0;
 const MAX_HITS: usize = 8;
 /// How often to ask whether the service is done building.
 const BUILD_POLL: Duration = Duration::from_millis(700);
-/// A lit file fades over TOUCH_MS: while it fades the map redraws at this step.
-/// Five frames a second is enough for a fade, and an idle map then costs no
-/// more than the rest of the window. Camera and agent moves run at display
-/// rate instead; see `step`.
+/// How long after a camera move the map waits before it draws the full picture again.
+/// Camera and agent moves run at display rate instead; see `step`.
 const FRAME_STEP: Duration = Duration::from_millis(200);
 /// How far past the edge the built picture is kept, so a pan can shift it
 /// instead of rebuilding; past `PAN_SHIFT_MAX` the picture is rebuilt.
@@ -75,6 +76,8 @@ pub struct CodeMap {
     search_input: Entity<InputState>,
     camera: Camera,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The whole view, so the inspector knows whether to dock or lie over.
+    root_bounds: Rc<Cell<Bounds<Pixels>>>,
     last: Instant,
     load: Load,
     graph: Option<Rc<Graph>>,
@@ -125,14 +128,22 @@ pub struct CodeMap {
     drag: Option<Drag>,
     hover: Option<Hover>,
     selected: Option<u32>,
-    sel_dist: HashMap<u32, u8>,
-    sel_list: Vec<(u32, u8)>,
+    /// Step of each involved file from the selection or the break seeds.
+    steps: HashMap<u32, u8>,
+    /// What the selection imports and what imports it, strongest first. Filled by `compute_insp`.
+    insp_out: Vec<(u32, f32)>,
+    insp_in: Vec<(u32, f32)>,
+    insp_scroll: UniformListScrollHandle,
     path: Vec<u32>,
     break_on: bool,
     break_seeds: HashSet<u32>,
     break_dist: HashMap<u32, u8>,
     break_counts: [usize; 4],
-    search_open: bool,
+    /// The strongest import lines, shown faintly when the Imports toggle is on.
+    imports_on: bool,
+    faint_edges: Vec<Edge>,
+    /// The search field has text and its results are showing.
+    search_live: bool,
     hits: Vec<u32>,
     hit_ix: usize,
     touches: Vec<Touch>,
@@ -142,6 +153,8 @@ pub struct CodeMap {
     /// A display frame is already asked for, so step must not ask twice.
     next_frame: bool,
     edited: HashSet<u32>,
+    /// Files an agent read at or before the moment being looked at.
+    read: HashSet<u32>,
     notes: HashMap<u32, Note>,
     agents: Vec<Agent>,
     worktree: Vec<String>,
@@ -179,7 +192,6 @@ struct Hover {
 
 struct Touch {
     node: u32,
-    kind: ToolKind,
     at: Millis,
 }
 
@@ -246,6 +258,10 @@ struct SceneKey {
     hit: Option<u32>,
     edited_gen: u64,
     three_d: bool,
+    /// The Imports toggle; it draws different lines.
+    imports_on: bool,
+    /// Which files have lit windows.
+    lit: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -255,8 +271,6 @@ struct OverlayKey {
     palette: u64,
     hover: Option<(u32, u32, u32)>,
     agents: u64,
-    /// Touch fades advance in steps; replotting the overlay more often than that is wasted work.
-    fade_step: i64,
 }
 
 fn cam_bits(camera: &Camera) -> [u32; 8] {
@@ -352,9 +366,10 @@ fn scene_key_of(
     sel_gen: u64,
     hit: Option<u32>,
     edited_gen: u64,
-    three_d: bool,
+    mode: (bool, bool, Vec<u32>),
 ) -> SceneKey {
-    SceneKey { graph_gen, view, selected, sel_gen, hit, edited_gen, three_d }
+    let (three_d, imports_on, lit) = mode;
+    SceneKey { graph_gen, view, selected, sel_gen, hit, edited_gen, three_d, imports_on, lit }
 }
 
 /// The view part of the scene key, with the reduced picture (plates and large
@@ -370,9 +385,8 @@ fn overlay_key_of(
     palette: u64,
     hover: Option<(u32, u32, u32)>,
     agents: u64,
-    fade_step: i64,
 ) -> OverlayKey {
-    OverlayKey { graph_gen, cam, palette, hover, agents, fade_step }
+    OverlayKey { graph_gen, cam, palette, hover, agents }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -406,8 +420,8 @@ impl CodeMap {
                 _ => {}
             }),
             cx.subscribe(&search_input, |this, _, event, cx| match event {
-                InputEvent::Change => this.refresh_hits(cx),
-                InputEvent::PressEnter { .. } => this.fly_to_hit(cx),
+                InputEvent::Change => this.refreshed_hits(cx),
+                InputEvent::PressEnter { .. } => this.confirm_hit(cx),
                 _ => {}
             }),
             cx.observe_global_in::<Settings>(window, |_, _, cx| cx.notify()),
@@ -429,6 +443,7 @@ impl CodeMap {
             search_input,
             camera,
             bounds: Rc::default(),
+            root_bounds: Rc::default(),
             last: Instant::now(),
             load: Load::Idle,
             graph: None,
@@ -461,14 +476,18 @@ impl CodeMap {
             drag: None,
             hover: None,
             selected: None,
-            sel_dist: HashMap::new(),
-            sel_list: Vec::new(),
+            steps: HashMap::new(),
+            insp_out: Vec::new(),
+            insp_in: Vec::new(),
+            insp_scroll: UniformListScrollHandle::new(),
             path: Vec::new(),
             break_on: false,
             break_seeds: HashSet::new(),
             break_dist: HashMap::new(),
             break_counts: [0; 4],
-            search_open: false,
+            imports_on: false,
+            faint_edges: Vec::new(),
+            search_live: false,
             hits: Vec::new(),
             hit_ix: 0,
             touches: Vec::new(),
@@ -476,6 +495,7 @@ impl CodeMap {
             frame_task: None,
             next_frame: false,
             edited: HashSet::new(),
+            read: HashSet::new(),
             notes: HashMap::new(),
             agents: Vec::new(),
             worktree: Vec::new(),
@@ -526,8 +546,13 @@ impl CodeMap {
             this.hover = None;
             this.scene = Rc::default();
             this.overlay = Rc::default();
+            // The faint Imports lines are the strongest links, chosen once.
+            let mut faint = this.graph.as_ref().map_or_else(Vec::new, |graph| graph.edges.clone());
+            faint.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+            faint.truncate(400);
+            this.faint_edges = faint;
             this.select(kept, cx);
-            this.refresh_hits(cx);
+            this.recompute_hits(cx);
         })
         .ok();
     }
@@ -553,6 +578,7 @@ impl CodeMap {
         self.agents.clear();
         self.touches.clear();
         self.edited.clear();
+        self.read.clear();
         self.notes.clear();
         self.break_seeds.clear();
         self.break_dist.clear();
@@ -589,7 +615,7 @@ impl CodeMap {
         cx.notify();
     }
 
-    /// Asks for the next touch-fade frame, at most one every FRAME_STEP.
+    /// Asks for one more frame after FRAME_STEP.
     fn schedule_frame(&mut self, cx: &mut Context<Self>) {
         if self.frame_task.is_some() {
             return;
@@ -662,7 +688,7 @@ impl CodeMap {
         let end = ends.filter(|end| (0.0..TOUCH_MS).contains(&(end - moment))).min_by(f64::total_cmp);
         self.darken_at(end, moment, cx);
         let palette = Palette::of(cx);
-        let hit = self.search_open.then(|| self.hits.get(self.hit_ix).copied()).flatten();
+        let hit = self.search_live.then(|| self.hits.get(self.hit_ix).copied()).flatten();
         let now = Instant::now();
         if cam_bits(&self.camera) != cam_bits(&self.prev_camera) {
             self.cam_changed_at = now;
@@ -678,6 +704,15 @@ impl CodeMap {
         let turning = self.drag.as_ref().is_some_and(|drag| drag.turns);
         let reduced = !quiet && (camera_moving || turning || zoom_turn_changed);
         let pal = palette_key(&palette);
+        // Lit windows are part of the scene, so it is drawn again when a file lights up or goes dark.
+        let mut lit: Vec<u32> = self
+            .touches
+            .iter()
+            .filter(|touch| touch.at <= moment && moment - touch.at < TOUCH_MS)
+            .map(|touch| touch.node)
+            .collect();
+        lit.sort_unstable();
+        lit.dedup();
         let mut skey = scene_key_of(
             self.graph_gen,
             scene_view(cam_bits(&self.built_cam), pal, reduced),
@@ -685,7 +720,7 @@ impl CodeMap {
             self.sel_gen,
             hit,
             self.edited_gen,
-            effects.three_d,
+            (effects.three_d, self.imports_on, lit.clone()),
         );
         self.pan_shift = pan_shift(&self.built_cam, &self.camera);
         let rebuild = self.scene_key != Some(skey.clone())
@@ -701,10 +736,10 @@ impl CodeMap {
                 self.sel_gen,
                 hit,
                 self.edited_gen,
-                effects.three_d,
+                (effects.three_d, self.imports_on, lit),
             );
             self.scene_key = Some(skey);
-            self.build_scene(&palette, reduced, window);
+            self.build_scene(&palette, reduced, window, moment);
         }
         self.prev_camera = self.camera.clone();
         let cam = cam_bits(&self.built_cam);
@@ -718,11 +753,10 @@ impl CodeMap {
             pal,
             self.hover.as_ref().map(|hover| (hover.ix, hover.at.x.to_bits(), hover.at.y.to_bits())),
             self.agent_sig(),
-            self.fade_step(moment),
         );
         if self.overlay_key != Some(okey.clone()) {
             self.overlay_key = Some(okey);
-            self.build_overlay(&palette, moment, window);
+            self.build_overlay(&palette, window);
         }
         if window.is_window_active() {
             // A shifted or reduced picture also needs a later frame, to rebuild
@@ -730,7 +764,7 @@ impl CodeMap {
             let stale_picture = self.scene_reduced || self.pan_shift.x != 0.0 || self.pan_shift.y != 0.0;
             if effects.motion && moving {
                 self.schedule_next_frame(window, cx);
-            } else if end.is_some() || (stale_picture && self.drag.is_none()) {
+            } else if stale_picture && self.drag.is_none() {
                 self.schedule_frame(cx);
             }
         }
@@ -790,12 +824,6 @@ impl CodeMap {
         hash
     }
 
-    /// The touch fade in 50ms steps, or 0 when nothing is lit.
-    fn fade_step(&self, moment: Millis) -> i64 {
-        let lit = self.touches.iter().any(|touch| touch.at <= moment && moment - touch.at < TOUCH_MS);
-        if lit { (moment / 200.0) as i64 } else { 0 }
-    }
-
     fn fit_all(&mut self) {
         let Some(graph) = &self.graph else { return };
         let corners = graph.clusters.iter().flat_map(|cluster| {
@@ -835,382 +863,6 @@ impl CodeMap {
         let budget = (graph.nodes.len() * 2 + 2048).clamp(512, 120_000);
         graph.detail(low, high, view.zoom.value.max(0.001), budget)
     }
-
-    /// Builds the scene picture. Called only when its key changed, so an idle
-    /// or merely hovered map reuses the paths built here at no cost.
-    fn build_scene(&mut self, p: &Palette, reduced: bool, window: &Window) {
-        self.scene_reduced = reduced;
-        let Some(graph) = self.graph.clone() else {
-            self.scene = Rc::default();
-            return;
-        };
-        let detail = self.compute_detail(&graph);
-        let mut city = City::new(&self.built_cam);
-        let zoom = self.built_cam.zoom.value;
-        let ground = |ix: u32| {
-            let at = graph.nodes[ix as usize].at;
-            v2(at.x, at.y)
-        };
-        let size = self.built_cam.viewport;
-
-        // District plates carry the resting picture: one flat rectangle each,
-        // in a clear colour, with folder plates inside once zoomed in enough.
-        for cluster in plates(&graph, &self.built_cam) {
-            let middle = v2(cluster.center.x, cluster.center.y);
-            let at = city.at(middle, 0.0);
-            let reach = cluster.radius * zoom + 40.0;
-            if at.x < -reach || at.y < -reach || at.x > size.x + reach || at.y > size.y + reach {
-                continue;
-            }
-            let color = cluster_color(p, cluster);
-            if cluster.flat {
-                let low = v2(middle.x - cluster.half.x, middle.y - cluster.half.y);
-                let high = v2(middle.x + cluster.half.x, middle.y + cluster.half.y);
-                // The plate is a darker shade of the district colour, so the
-                // bright blocks on it read as a built-up city.
-                city.rect_plate(low, high, PLATE_THICK, mix(color, p.bg, 0.48));
-                for sub in &cluster.subs {
-                    let wide = (sub.high.x - sub.low.x) * zoom;
-                    if wide > 26.0 {
-                        city.flat_rect(sub.low, sub.high, SUB_TOP, mix(color, p.bg, 0.24));
-                    }
-                }
-            } else {
-                let radius = cluster.radius * zoom;
-                if radius < 2.0 {
-                    continue;
-                }
-                let plate_color = mix(color, p.bg, 0.30);
-                city.plate(middle, cluster.radius, (cluster.radius * 0.08).min(9.0 / zoom), plate_color);
-            }
-        }
-
-        let hit = self.search_open.then(|| self.hits.get(self.hit_ix).copied()).flatten();
-        let named = self.selected.into_iter().chain(hit).chain(self.path.iter().copied());
-        let mut drawn: Vec<u32> = detail.nodes.clone();
-        let mut known: HashSet<u32> = drawn.iter().copied().collect();
-        drawn.extend(named.filter(|ix| known.insert(*ix)));
-        // Far to near depends only on the turn, so the order is reused while panning.
-        let yaw_bits = self.built_cam.yaw.value.to_bits();
-        if self.depth_key != Some((self.graph_gen, yaw_bits)) {
-            self.depth_key = Some((self.graph_gen, yaw_bits));
-            let mut order: Vec<u32> = (0..graph.nodes.len() as u32).collect();
-            order.sort_by(|a, b| {
-                self.built_cam
-                    .depth(graph.nodes[*b as usize].at)
-                    .total_cmp(&self.built_cam.depth(graph.nodes[*a as usize].at))
-            });
-            self.depth_order = Rc::new(order);
-        }
-        let mut shown = vec![false; graph.nodes.len()];
-        for ix in drawn.iter() {
-            shown[*ix as usize] = true;
-        }
-        let drawn: Vec<u32> = self.depth_order.iter().copied().filter(|ix| shown[*ix as usize]).collect();
-
-        let asking = self.selected.is_some() || self.break_on;
-        let edges: Vec<Edge> = detail.edges.iter().map(|ix| graph.edges[*ix as usize]).collect();
-        // Plain links are never drawn: they read as scribble between the blocks.
-        // Asked-about files get arcs below instead.
-
-        let half = |ix: u32| graph.nodes[ix as usize].radius * SIDE * 0.5;
-        let height = |ix: u32| half(ix) * 2.0 * self.floors_at(ix) as f32;
-        for ix in &drawn {
-            let outline = [
-                (Some(*ix) == self.selected).then_some(p.text),
-                (Some(*ix) == hit).then_some(p.accent),
-                self.path.contains(ix).then_some(p.accent),
-            ];
-            if let Some(color) = outline.into_iter().flatten().next() {
-                city.outline(ground(*ix), half(*ix) + 5.0 / zoom, 2.0, color);
-            }
-        }
-        let mut blocks: Vec<Block> = Vec::with_capacity(drawn.len());
-        let pitch_sin = self.built_cam.pitch.value.sin().abs();
-        for ix in &drawn {
-            let color = self.color(p, &graph, *ix);
-            let floors = self.floors_at(*ix);
-            // A changed file wears its change as a roof.
-            let roofed = self.edited.contains(ix) && !asking;
-            let (middle, half) = (ground(*ix), half(*ix));
-            let block_h = self.drawn_height(floors, roofed, half);
-            // While turning or zooming, only plates (above) and blocks taller
-            // than one floor or at least about 5 px wide are drawn; the full
-            // picture returns when the camera rests.
-            if reduced && floors <= 1 && half * 2.0 * zoom < 5.0 && !roofed {
-                continue;
-            }
-            // A block too small on screen to show its sides reads as a flat tile instead.
-            if block_h * zoom * pitch_sin >= 2.0 && (half * 2.0 * zoom >= 6.0 || floors >= 3) {
-                city.tower_h(middle, half, 0.0, block_h, color, if roofed { p.leaf } else { color });
-            } else if roofed {
-                city.tile(middle, half, 0.0, p.leaf);
-            } else {
-                city.tile(middle, half, 0.0, color);
-            }
-            let (foot, roof) = (city.at(middle, 0.0), city.at(middle, block_h));
-            let faces = city.faces_at(middle, half, 0.0, block_h);
-            blocks.push(Block { ix: *ix, foot, roof, half: half * zoom, faces });
-        }
-        if asking {
-            // Arcs only cross one step boundary, outward from the file asked about:
-            // a direct dependent pointing at what it depends on. Links inside one
-            // step would arc the whole city and hide the answer.
-            let step_of = |ix: u32| {
-                if self.break_on {
-                    self.break_seeds.contains(&ix).then_some(0).or_else(|| self.break_dist.get(&ix).copied())
-                } else {
-                    (Some(ix) == self.selected).then_some(0).or_else(|| self.sel_dist.get(&ix).copied())
-                }
-            };
-            let mut arcs: Vec<(u8, f32, Edge)> = edges
-                .iter()
-                .filter_map(|edge| {
-                    let step = arc_step(step_of(edge.from)?, step_of(edge.to)?, self.break_on)?;
-                    Some((step, edge.weight, *edge))
-                })
-                .collect();
-            arcs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
-            // A hub can have more direct dependents than arcs the eye can sort out.
-            arcs.truncate(if self.break_on { 100 } else { 64 });
-            for (step, _, edge) in arcs {
-                let end = |ix: u32| (ground(ix), height(ix));
-                let (width, alpha) = match step {
-                    1 => (1.5, 0.9),
-                    2 => (1.0, 0.35),
-                    _ => (1.0, 0.2),
-                };
-                let color = (if self.break_on { p.amber } else { p.accent }).opacity(alpha);
-                city.arc(end(edge.from), end(edge.to), width, color);
-            }
-        }
-        for pair in self.path.windows(2) {
-            city.arc((ground(pair[0]), height(pair[0])), (ground(pair[1]), height(pair[1])), 2.5, p.accent);
-        }
-        let labels = self.name(&city, &graph, hit, &detail, &blocks, window);
-        let batches = batch_shapes(
-            std::mem::take(&mut city.shapes),
-            v2(-PAN_MARGIN, -PAN_MARGIN),
-            self.built_cam.viewport + v2(PAN_MARGIN, PAN_MARGIN),
-        );
-        city.shapes = batches.into_iter().flatten().collect();
-        let bounds = self.bounds.get();
-        // The paths are clipped to the view: margin shapes only ever show in a
-        // shifted repaint, which paints the geometry, not these paths.
-        let mut shapes = Shapes::new(bounds);
-        city::paint(&city.shapes, &mut shapes);
-        let paths = shapes.build_paths();
-        self.scene = Rc::new(ScenePicture { paths: Rc::new(paths), shapes: Rc::new(city.shapes), blocks, labels });
-    }
-
-    /// Builds the overlay: touches lighting up, the hovered block, and agents.
-    /// Cheap, and the only picture a hover or a streaming chat rebuilds.
-    fn build_overlay(&mut self, p: &Palette, moment: Millis, window: &Window) {
-        let mut city = City::new(&self.built_cam);
-        let zoom = self.built_cam.zoom.value;
-        let Some(graph) = self.graph.clone() else {
-            self.overlay = Rc::default();
-            return;
-        };
-        let ground = |ix: u32| {
-            let at = graph.nodes[ix as usize].at;
-            v2(at.x, at.y)
-        };
-        let half = |ix: u32| graph.nodes[ix as usize].radius * SIDE * 0.5;
-        let asking = self.selected.is_some() || self.break_on;
-        let recent: HashMap<u32, (ToolKind, f32)> = self
-            .touches
-            .iter()
-            .filter(|touch| touch.at <= moment && moment - touch.at < TOUCH_MS)
-            .map(|touch| (touch.node, (touch.kind, ((moment - touch.at) / TOUCH_MS) as f32)))
-            .collect();
-        for (ix, (kind, age)) in &recent {
-            if graph.nodes.get(*ix as usize).is_none() {
-                continue;
-            }
-            let mixed = mix(p.tool(*kind), p.bg, age * 0.45);
-            let floors = self.floors_at(*ix);
-            let roofed = self.edited.contains(ix) && !asking;
-            let h = self.drawn_height(floors, roofed, half(*ix));
-            city.tower_h(ground(*ix), half(*ix), 0.0, h, mixed, if roofed { p.leaf } else { mixed });
-            city.outline(ground(*ix), half(*ix) + (3.0 + age * 16.0) / zoom, 1.5, mixed);
-        }
-        if let Some(hover) = self.hover.as_ref()
-            && let Some(node) = graph.nodes.get(hover.ix as usize)
-        {
-            let middle = v2(node.at.x, node.at.y);
-            let half = half(hover.ix);
-            let roofed = self.edited.contains(&hover.ix) && !asking;
-            let h = self.drawn_height(self.floors_at(hover.ix), roofed, half);
-            let base = cluster_color(p, &graph.clusters[node.cluster as usize]);
-            // Lighten the block and outline its roof, where the eye is looking.
-            city.tower_h(middle, half, 0.0, h, lit(base, 1.30), lit(if roofed { p.leaf } else { base }, 1.30));
-            city.outline_at(middle, half + 2.0 / zoom, 1.8, p.text, h);
-            if self.break_on && self.break_seeds.contains(&hover.ix) {
-                city.outline_at(middle, half + 5.0 / zoom, 1.8, p.amber, h);
-            }
-        }
-        let mut labels: Vec<Label> = Vec::new();
-        for agent in &self.agents {
-            let size = 5.0 / zoom;
-            let at = v2(agent.at.x, agent.at.z);
-            city.tower(at, size, agent.at.y + size * 2.0, &[agent_color(*p, agent.slot)]);
-            let mut label = city.at(at, agent.at.y + size * 5.0) - v2(0.0, 12.0);
-            let view = self.built_cam.viewport;
-            let wide = text_width(window, &agent.name, true);
-            if label.x > 0.0 && label.x < view.x {
-                let side = (wide + DOT) * 0.5 + 4.0;
-                label.x = label.x.min(view.x - side).max(side);
-            }
-            let covers = |label: V2, other: &Label| {
-                (other.at.y - label.y).abs() < 17.0 && (other.at.x - label.x).abs() < (other.wide + wide) * 0.5 + DOT
-            };
-            while labels.iter().chain(self.scene.labels.iter()).any(|other| covers(label, other)) {
-                label.y -= 17.0;
-            }
-            labels.push(Label { at: label, text: agent.name.clone(), wide, kind: LabelKind::Agent(agent.slot) });
-        }
-        self.overlay = Rc::new(OverlayPicture { shapes: city.shapes, labels });
-    }
-
-    /// Names the picked file, then districts and folders (largest first), then
-    /// files, leaving out what would cover a name already there. District names
-    /// sit on the free strip at a plate's near edge, with no box, and only where
-    /// no block is under them; file names keep a tight backing, at most about
-    /// fourteen at once and only on blocks wide enough to carry one.
-    fn name(
-        &self,
-        city: &City,
-        graph: &Graph,
-        hit: Option<u32>,
-        detail: &Detail,
-        blocks: &[Block],
-        window: &Window,
-    ) -> Vec<Label> {
-        let mut labels: Vec<Label> = Vec::new();
-        let size = self.built_cam.viewport;
-        let mut taken: Vec<(V2, f32)> = Vec::new();
-        // The buttons in the corners have no ground of their own.
-        taken.extend([(v2(100.0, 22.0), 200.0), (v2(size.x - 36.0, size.y - 22.0), 72.0)]);
-        let mut cache: HashMap<(String, bool), f32> = HashMap::new();
-        let mut place = |at: V2, text: String, text_w: f32, kind: LabelKind| {
-            // Collision boxes carry the backing a file name sits on, plus a
-            // gap, so no two names touch. Nothing is cut off at the view edge.
-            let wide = match kind {
-                LabelKind::Folder => text_w + 4.0,
-                LabelKind::File | LabelKind::Backed => text_w + 14.0,
-                LabelKind::Agent(_) => text_w,
-            };
-            let clear =
-                |(other, w): &(V2, f32)| (other.x - at.x).abs() > (w + wide) * 0.5 || (other.y - at.y).abs() > 17.0;
-            let side = wide * 0.5 + 4.0;
-            let inside = at.x > side && at.x < size.x - side && at.y > 12.0 && at.y < size.y - 16.0;
-            if inside && taken.iter().all(clear) {
-                taken.push((at, wide));
-                labels.push(Label { at, text: text.into(), wide: text_w, kind });
-                return true;
-            }
-            false
-        };
-        let centre = size * 0.5;
-        let near = self.built_cam.ground(centre + v2(0.0, 1.0)) - self.built_cam.ground(centre);
-        let near = v2(near.x, near.z).normalized();
-        let needed: HashSet<u32> = self
-            .selected
-            .into_iter()
-            .chain(hit)
-            .chain(self.path.iter().copied())
-            .chain(detail.node_labels.iter().take(120).copied())
-            .collect();
-        let block_of: HashMap<u32, &Block> =
-            blocks.iter().filter(|block| needed.contains(&block.ix)).map(|block| (block.ix, block)).collect();
-        let roof = |ix: u32| block_of.get(&ix).map(|block| block.roof - v2(0.0, block.half * 0.7 + 10.0));
-        let mut files_shown = 0usize;
-        for ix in self.selected.into_iter().chain(hit).chain(self.path.iter().copied()) {
-            if let Some(at) = roof(ix) {
-                let text = cut_to(window, &mut cache, &graph.nodes[ix as usize].name, false, 240.0);
-                let wide = cached_width(window, &mut cache, &text, false);
-                if place(at, text, wide, LabelKind::File) {
-                    files_shown += 1;
-                }
-            }
-        }
-        // Blocks by district, for keeping district names off them.
-        let mut by_district: HashMap<u32, Vec<&Block>> = HashMap::new();
-        for block in blocks {
-            by_district.entry(graph.nodes[block.ix as usize].cluster).or_default().push(block);
-        }
-        let district_at = |cluster: &Cluster, text_w: f32| {
-            if cluster.flat {
-                district_anchor(&self.built_cam, city, cluster, text_w)
-            } else if cluster.radius * self.built_cam.zoom.value >= 30.0 {
-                let edge = v2(cluster.center.x, cluster.center.y) + near * (cluster.radius * 1.12);
-                Some(city.at(edge, 0.0) + v2(0.0, 14.0))
-            } else {
-                None
-            }
-        };
-        // A hovered file's district is named even where the plate has no room.
-        if let Some(ref hover) = self.hover
-            && let Some(node) = graph.nodes.get(hover.ix as usize)
-        {
-            let cluster = &graph.clusters[node.cluster as usize];
-            let text = cut_to(window, &mut cache, &cluster.label, true, 240.0);
-            let wide = cached_width(window, &mut cache, &text, true);
-            let at = district_at(cluster, wide).unwrap_or(hover.at - v2(0.0, 26.0));
-            place(at, text, wide, LabelKind::Folder);
-        }
-        let mut folders: Vec<(usize, &Cluster)> = graph.clusters.iter().enumerate().collect();
-        folders.sort_by_key(|(_, cluster)| std::cmp::Reverse(cluster.members.len()));
-        for (ix, cluster) in folders {
-            let text = cut_to(window, &mut cache, &cluster.label, true, 240.0);
-            let wide = cached_width(window, &mut cache, &text, true);
-            let Some(at) = district_at(cluster, wide) else { continue };
-            let own = by_district.get(&(ix as u32));
-            let over = own.is_some_and(|own| over_blocks(at, wide, own));
-            // From far away the blocks fill the plate, so the name gets a backing to stay readable.
-            place(at, text, wide, if over { LabelKind::Backed } else { LabelKind::Folder });
-        }
-        for ix in detail.node_labels.iter().take(120) {
-            if files_shown >= 14 {
-                break;
-            }
-            // The label list is busiest file first; only blocks wide enough for
-            // the words are named.
-            if let Some(at) = roof(*ix).filter(|_| block_of[ix].half > 9.0) {
-                let text = cut_to(window, &mut cache, &graph.nodes[*ix as usize].name, false, 240.0);
-                let wide = cached_width(window, &mut cache, &text, false);
-                if place(at, text, wide, LabelKind::File) {
-                    files_shown += 1;
-                }
-            }
-        }
-        labels
-    }
-
-    /// The colour of one file: its folder, or how far it sits from the files asked about.
-    fn color(&self, p: &Palette, graph: &Graph, ix: u32) -> Hsla {
-        let node = &graph.nodes[ix as usize];
-        let folder = cluster_color(p, &graph.clusters[node.cluster as usize]);
-        if self.break_on {
-            return match self.break_dist.get(&ix) {
-                _ if self.break_seeds.contains(&ix) => p.coral,
-                Some(steps) => step_color(p, *steps),
-                None => mix(folder, p.bg, 0.72),
-            };
-        }
-        if self.selected.is_some() && Some(ix) != self.selected {
-            // Tint the folder colour instead of replacing it, so dependents keep their place in the city.
-            return match self.sel_dist.get(&ix) {
-                Some(1) => mix(p.accent, folder, 0.3),
-                Some(2) => mix(p.accent, folder, 0.55),
-                Some(_) => mix(p.accent, folder, 0.72),
-                None => mix(folder, p.bg, 0.72),
-            };
-        }
-        folder
-    }
-
     /// Re-reads the open family's transcripts: touches, edits and where agents are.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let Some(graph) = self.graph.clone() else { return };
@@ -1254,67 +906,100 @@ impl CodeMap {
             })
             .collect();
         self.touches = activity.touches;
-        if self.edited != activity.edited {
+        if self.edited != activity.edited || self.read != activity.read {
             self.edited_gen += 1;
         }
         self.edited = activity.edited;
+        self.read = activity.read;
         self.notes = activity.notes;
         if self.break_on {
-            self.compute_break();
+            self.refresh_break();
         }
     }
 
+    /// Selects a file, or clears the selection. A plain pick drops any path:
+    /// a path belongs to the search or shift-click that asked for it.
     fn select(&mut self, ix: Option<u32>, cx: &mut Context<Self>) {
         self.sel_gen += 1;
         self.selected = ix;
         self.path.clear();
-        self.sel_list = self.graph.as_ref().zip(ix).map(|(graph, ix)| graph.dependents(ix, 3)).unwrap_or_default();
-        self.sel_dist = self.sel_list.iter().copied().collect();
+        self.compute_insp();
+        self.recompute_steps();
         cx.notify();
     }
 
+    /// Selects `ix` as reached from `from`, keeping the path between them.
+    fn inspect_from(&mut self, from: u32, ix: u32, cx: &mut Context<Self>) {
+        self.sel_gen += 1;
+        self.selected = Some(ix);
+        self.path = if from == ix {
+            vec![ix]
+        } else {
+            self.graph.as_ref().and_then(|graph| graph.path_between(from, ix)).unwrap_or_else(|| vec![ix])
+        };
+        self.compute_insp();
+        self.recompute_steps();
+        cx.notify();
+    }
+
+    /// Keeps the selection and only replaces the path that leads to it.
     fn set_path(&mut self, a: u32, b: u32, cx: &mut Context<Self>) {
         self.sel_gen += 1;
         self.path = self.graph.as_ref().and_then(|graph| graph.path_between(a, b)).unwrap_or_default();
+        self.recompute_steps();
         cx.notify();
     }
 
-    /// Marks every edited file and what depends on it, by distance.
-    fn compute_break(&mut self) {
-        self.sel_gen += 1;
-        let Some(graph) = self.graph.clone() else { return };
-        self.break_seeds = self.edited.clone();
-        self.break_seeds.extend(self.worktree.iter().filter_map(|path| file_at(&graph, path, "", &self.root)));
-        let seeds: Vec<u32> = self.break_seeds.iter().copied().collect();
-        (self.break_counts, self.break_dist) = blast_counts(&graph, &seeds, 3);
-    }
-
-    fn toggle_break(&mut self, cx: &mut Context<Self>) {
-        self.break_on = !self.break_on;
-        self.break_seeds.clear();
-        self.break_dist.clear();
+    /// The step map the scene colours and arcs by: break distances in break
+    /// mode, otherwise the selection (0), its direct dependents (1) and the
+    /// path walked back from the selection.
+    fn recompute_steps(&mut self) {
+        self.steps.clear();
         if self.break_on {
-            self.select(None, cx);
-            self.compute_break();
+            for seed in &self.break_seeds {
+                self.steps.insert(*seed, 0);
+            }
+            for (ix, dist) in &self.break_dist {
+                self.steps.entry(*ix).or_insert(*dist);
+            }
+            return;
         }
-        cx.notify();
+        let Some(sel) = self.selected else { return };
+        self.steps.insert(sel, 0);
+        for (ix, _) in self.insp_in.iter().chain(&self.insp_out) {
+            self.steps.insert(*ix, 1);
+        }
+        let len = self.path.len() as u8;
+        for (at, ix) in self.path.iter().enumerate() {
+            self.steps.insert(*ix, len - 1 - at as u8);
+        }
     }
 
-    fn refresh_hits(&mut self, cx: &mut Context<Self>) {
-        let query = self.search_input.read(cx).value().to_string();
-        self.hits = self.graph.as_ref().map_or_else(Vec::new, |graph| graph.search(query.trim(), MAX_HITS));
-        self.hit_ix = 0;
-        cx.notify();
+    /// Imports and importers of the selection, strongest first, for the inspector lists.
+    fn compute_insp(&mut self) {
+        self.insp_out.clear();
+        self.insp_in.clear();
+        let (Some(graph), Some(sel)) = (self.graph.clone(), self.selected) else { return };
+        for edge in &graph.edges {
+            if edge.from == sel {
+                self.insp_out.push((edge.to, edge.weight));
+            }
+            if edge.to == sel {
+                self.insp_in.push((edge.from, edge.weight));
+            }
+        }
+        self.insp_out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        self.insp_in.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
 
-    fn fly_to_hit(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.hits.get(self.hit_ix).copied() else { return };
-        self.select(Some(ix), cx);
+    /// Centres the camera on one file, keeping the zoom if already closer.
+    fn fly_to(&mut self, ix: u32, cx: &mut Context<Self>) {
         self.fitted_to = None;
         let Some(node) = self.graph.as_ref().map(|graph| &graph.nodes[ix as usize]) else { return };
         self.camera.look_at(v3(node.at.x, 0.0, node.at.y));
         self.camera.zoom.target =
             (18.0 / node.radius.max(0.02)).clamp(20.0, 700.0).max(self.camera.zoom.value.min(700.0));
+        cx.notify();
     }
 
     fn local(&self, at: Point<Pixels>) -> V2 {
@@ -1322,7 +1007,23 @@ impl CodeMap {
         v2(f32::from(at.x - origin.x), f32::from(at.y - origin.y))
     }
 
+    /// Whether a window point falls on the map itself, not the docked inspector.
+    fn on_canvas(&self, at: Point<Pixels>) -> bool {
+        let bounds = self.bounds.get();
+        let size = bounds.size;
+        let at = self.local(at);
+        at.x >= 0.0 && at.y >= 0.0 && at.x <= f32::from(size.width) && at.y <= f32::from(size.height)
+    }
+
+    /// So narrow that the file panel takes the whole view instead of leaving a sliver of map.
+    fn crowded(&self) -> bool {
+        f32::from(self.root_bounds.get().size.width) < 480.0
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.on_canvas(event.position) {
+            return;
+        }
         self.focus.focus(window, cx);
         let turns = Settings::get(cx).effects.three_d && (event.button == MouseButton::Right || event.modifiers.shift);
         self.drag = Some(Drag { from: event.position, last: event.position, moved: false, turns });
@@ -1346,6 +1047,12 @@ impl CodeMap {
             (self.hover, self.fitted_to) = (None, None);
             return cx.notify();
         }
+        if !self.on_canvas(event.position) {
+            if self.hover.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         let hover = pick(&self.scene.blocks, at - self.pan_shift).map(|ix| Hover { at, ix });
         if hover != self.hover {
             self.hover = hover;
@@ -1361,10 +1068,19 @@ impl CodeMap {
             Some(_) if event.button == MouseButton::Left => {}
             _ => return,
         }
+        if !self.on_canvas(event.position) {
+            return;
+        }
         let hit = pick(&self.scene.blocks, self.local(event.position) - self.pan_shift);
         if event.click_count == 2 && hit.is_none() {
             self.fit_all();
             return cx.notify();
+        }
+        if self.break_on {
+            return match hit {
+                Some(ix) => self.toggle_seed(ix, cx),
+                None => self.select(None, cx),
+            };
         }
         if event.modifiers.shift
             && let (Some(a), Some(b)) = (self.selected, hit)
@@ -1379,107 +1095,29 @@ impl CodeMap {
         let ks = &event.keystroke;
         let m = &ks.modifiers;
         if (m.control || m.platform) && (ks.key == "f" || ks.key_char.as_deref() == Some("f")) {
-            return self.open_search(window, cx);
+            return self.focus_search(window, cx);
         }
+        let typing = self.search_input.read(cx).focus_handle(cx).is_focused(window);
         if ks.key == "escape" {
-            if self.search_open {
-                return self.close_search(window, cx);
+            if self.search_live {
+                return self.clear_search(window, cx);
             }
-            return self.select(None, cx);
+            if self.selected.is_some() {
+                return self.select(None, cx);
+            }
+            return;
         }
-        if !self.search_open && !m.control && !m.alt && !m.platform && ks.key_char.as_deref() == Some("/") {
-            return self.open_search(window, cx);
+        if !typing && !m.control && !m.alt && !m.platform && ks.key_char.as_deref() == Some("/") {
+            return self.focus_search(window, cx);
         }
-        if self.search_open {
+        if self.search_live {
             match ks.key.as_str() {
-                "down" if !self.hits.is_empty() => {
-                    self.hit_ix = (self.hit_ix + 1).min(self.hits.len() - 1);
-                    cx.notify();
-                }
-                "up" => {
-                    self.hit_ix = self.hit_ix.saturating_sub(1);
-                    cx.notify();
-                }
+                "down" => self.move_hit(1, cx),
+                "up" => self.move_hit(-1, cx),
                 _ => {}
             }
         }
     }
-
-    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_open = true;
-        self.search_input.read(cx).focus_handle(cx).focus(window, cx);
-        self.refresh_hits(cx);
-    }
-
-    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_open = false;
-        self.hits.clear();
-        self.hit_ix = 0;
-        self.focus.focus(window, cx);
-        cx.notify();
-    }
-
-    fn search_box(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let graph = self.graph.clone();
-        let hits: Vec<AnyElement> = self
-            .hits
-            .iter()
-            .enumerate()
-            .map(|(ix, hit)| {
-                let active = ix == self.hit_ix;
-                let name = graph
-                    .as_ref()
-                    .and_then(|g| g.nodes.get(*hit as usize))
-                    .map_or_else(String::new, |node| node.name.clone());
-                let path = graph
-                    .as_ref()
-                    .and_then(|g| g.nodes.get(*hit as usize))
-                    .map_or_else(String::new, |node| node.path.clone());
-                div()
-                    .id(SharedString::from(format!("map-hit-{hit}")))
-                    .px_2()
-                    .py_1()
-                    .rounded(p.corners.small)
-                    .cursor_pointer()
-                    .when(active, |row| row.bg(p.lifted))
-                    .child(div().text_sm().child(name))
-                    .child(div().text_xs().text_color(p.faint).truncate().child(path))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.hit_ix = ix;
-                        this.fly_to_hit(cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .occlude()
-            .absolute()
-            .top_3()
-            .left_3()
-            .w(px(280.))
-            .gap_1()
-            .child(
-                div()
-                    .rounded(p.corners.normal)
-                    .border_1()
-                    .border_color(p.line_strong)
-                    .bg(p.raised)
-                    .child(Input::new(&self.search_input)),
-            )
-            .when(!hits.is_empty(), |box_| {
-                box_.child(
-                    v_flex()
-                        .p_1()
-                        .gap_0p5()
-                        .rounded(p.corners.normal)
-                        .border_1()
-                        .border_color(p.line)
-                        .bg(p.raised)
-                        .children(hits),
-                )
-            })
-    }
-
     fn names(&self, p: Palette, labels: &[Label]) -> Vec<AnyElement> {
         labels
             .iter()
@@ -1515,7 +1153,7 @@ impl CodeMap {
             .collect()
     }
 
-    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn controls(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let effects = Settings::get(cx).effects;
         h_flex()
             .occlude()
@@ -1523,6 +1161,8 @@ impl CodeMap {
             .right_3()
             .bottom_3()
             .gap_1()
+            .rounded(p.corners.normal)
+            .bg(p.bg)
             .child(
                 Button::new("map-3d")
                     .ghost()
@@ -1544,140 +1184,6 @@ impl CodeMap {
                     })),
             )
     }
-
-    fn legend(&self, p: Palette) -> impl IntoElement + use<> {
-        let row = |color: Hsla, text: String| {
-            h_flex()
-                .items_center()
-                .gap_1p5()
-                .child(div().size(px(8.)).flex_none().rounded(px(2.)).bg(color))
-                .child(div().text_xs().child(text))
-        };
-        let [changed, one, two, three] = self.break_counts;
-        v_flex()
-            .occlude()
-            .absolute()
-            .left_3()
-            .bottom_3()
-            .gap_1()
-            .px_2p5()
-            .py_2()
-            .rounded(p.corners.normal)
-            .border_1()
-            .border_color(p.line)
-            .bg(p.raised)
-            .child(div().text_xs().font_semibold().child("What can break"))
-            .child(row(p.coral, format!("Changed {changed}")))
-            .child(row(step_color(&p, 1), format!("1 step {one}")))
-            .child(row(step_color(&p, 2), format!("2 steps {two}")))
-            .child(row(step_color(&p, 3), format!("3 steps {three}")))
-    }
-
-    fn card(&self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let graph = self.graph.as_ref()?;
-        let ix = self.selected?;
-        let node = graph.nodes.get(ix as usize)?;
-        let moment = self.state.read(cx).moment();
-        let direct = self.sel_list.iter().filter(|(_, d)| *d == 1).count();
-        let total = self.sel_list.len();
-        let activity = self.notes.get(&ix).map_or_else(
-            || "No agent has touched this file in the open session.".to_owned(),
-            |note| format!("{} {} · {}", note.who, note.what, words::duration((moment - note.at).max(0.0))),
-        );
-        let mut column = v_flex()
-            .occlude()
-            .absolute()
-            .top_3()
-            .right_3()
-            .w(px(300.))
-            .max_w(px(320.))
-            .gap_2()
-            .p_3()
-            .rounded(p.corners.large)
-            .border_1()
-            .border_color(p.line_strong)
-            .bg(p.raised)
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_base().font_semibold().truncate().child(node.name.clone()))
-                            .child(div().text_xs().text_color(p.faint).truncate().child(node.path.clone())),
-                    )
-                    .child(
-                        Button::new("map-card-close")
-                            .ghost()
-                            .small()
-                            .label("Close")
-                            .on_click(cx.listener(|this, _, _, cx| this.select(None, cx))),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("{} symbols", self.symbols.get(ix as usize).copied().unwrap_or(0))),
-                    )
-                    .child(div().text_sm().child(format!("Used by {direct} files")))
-                    .child(div().text_xs().text_color(p.muted).child(format!("{total} within 3 steps"))),
-            )
-            .child(div().text_xs().text_color(p.muted).child(activity.clone()));
-        if !self.path.is_empty() {
-            column = column.child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_xs().font_semibold().child("Path"))
-                    .child(div().text_xs().text_color(p.muted).child(path_text(graph, &self.path))),
-            );
-        }
-        if !self.sel_list.is_empty() {
-            let mut rows = v_flex().gap_0p5().child(div().text_xs().font_semibold().child("Closest dependents"));
-            for (dep, dist) in self.sel_list.iter().take(6) {
-                let Some(dep_node) = graph.nodes.get(*dep as usize) else { continue };
-                let dep_ix = *dep;
-                let label = format!("{} · {} {}", dep_node.name, dist, if *dist == 1 { "step" } else { "steps" });
-                rows = rows.child(
-                    Button::new(SharedString::from(format!("map-dep-{dep_ix}")))
-                        .ghost()
-                        .small()
-                        .w_full()
-                        .accessibility_label(label.clone())
-                        // A label of its own would be centred.
-                        .child(div().w_full().child(label))
-                        .tooltip(dep_node.path.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| this.select(Some(dep_ix), cx))),
-                );
-            }
-            if total > 6 {
-                rows = rows.child(div().text_xs().text_color(p.faint).child(format!("and {} more", total - 6)));
-            }
-            column = column.child(rows);
-        }
-        let whole = paths::resolve(&node.path, &self.root);
-        let ask_path = paths::within(&whole, &self.state.read(cx).directory).unwrap_or_else(|| whole.clone());
-        let open_path = whole.replace('/', std::path::MAIN_SEPARATOR_STR);
-        column = column.child(
-            h_flex()
-                .gap_1()
-                .child(Button::new("map-ask").small().label("Ask about this file").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let path = ask_path.clone();
-                        this.state.update(cx, |state, cx| state.ask(&path, cx));
-                    },
-                )))
-                .child(Button::new("map-open").ghost().small().label("Open in editor").on_click(move |_, _, cx| {
-                    cx.open_with_system(Path::new(&open_path));
-                })),
-        );
-        Some(column)
-    }
-
     fn status_panel(&self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let panel = |title: &'static str, body: AnyElement| {
             div()
@@ -1810,37 +1316,7 @@ impl Render for CodeMap {
             )
         });
 
-        let search_button = Button::new("map-search")
-            .ghost()
-            .small()
-            .label("Search")
-            .tooltip("Search files (Ctrl+F or /)")
-            .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)));
-
-        let break_button = Button::new("map-break")
-            .ghost()
-            .small()
-            .label("What can break")
-            .selected(self.break_on)
-            .tooltip("Mark changed files and everything that depends on them")
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_break(cx)));
-
-        let top_left = h_flex()
-            .occlude()
-            .absolute()
-            .top_3()
-            .left_3()
-            .gap_1()
-            .bg(p.lifted)
-            .px_1()
-            .py_1()
-            .rounded(p.corners.normal)
-            .border_1()
-            .border_color(p.line)
-            .child(search_button)
-            .child(break_button);
-
-        let path_chip = (!self.path.is_empty()).then(|| {
+        let path_chip = (self.path.len() > 1).then(|| {
             let Some(graph) = self.graph.as_ref() else { return div() };
             let text = path_text(graph, &self.path);
             div().absolute().bottom_3().left_0().right_0().flex().justify_center().child(
@@ -1859,11 +1335,61 @@ impl Render for CodeMap {
             )
         });
 
+        // Below this width the inspector would crowd the map out, so it lies
+        // over the map instead of beside it. The probe below records the
+        // whole view's size; the canvas alone would shrink once docked.
+        let narrow = f32::from(self.root_bounds.get().size.width) < 640.0;
+        let docked = self.selected.is_some() && !narrow;
+        // While someone types, the field and its results stay in view.
+        let over = self.selected.is_some() && narrow && !self.search_live;
+
+        let room = f32::from(self.bounds.get().size.width);
+        let scene_area = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(scene)
+            .child(overlay_canvas)
+            .children(self.names(p, &self.scene.labels))
+            .children(self.names(p, &self.overlay.labels))
+            .child(
+                v_flex()
+                    .occlude()
+                    .absolute()
+                    .top_3()
+                    .left_3()
+                    .max_w(px((room - 24.0).max(120.0)))
+                    .gap_2()
+                    .child(self.toolbar(p, cx))
+                    .when(self.break_on, |column| column.child(self.banner(p, cx))),
+            )
+            .children(hover_card)
+            .children(path_chip)
+            .child(self.legend(p, room))
+            .children(self.status_panel(p, cx))
+            .child(self.controls(p, cx));
+
+        let root_known = self.root_bounds.clone();
+        let root_this = cx.entity();
+        let root_probe = canvas(
+            move |bounds, window, _| {
+                if root_known.replace(bounds) != bounds {
+                    window.on_next_frame(move |_, cx| root_this.update(cx, |_, cx| cx.notify()));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+
         div()
             .id("code-map")
             .relative()
             .size_full()
             .overflow_hidden()
+            .child(root_probe)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -1896,21 +1422,15 @@ impl Render for CodeMap {
                 this.fitted_to = None;
                 cx.notify();
             }))
-            .child(scene)
-            .child(overlay_canvas)
-            .children(self.names(p, &self.scene.labels))
-            .children(self.names(p, &self.overlay.labels))
-            .when(self.search_open, |root| root.child(self.search_box(p, cx)))
-            .when(!self.search_open, |root| root.child(top_left))
-            .children(hover_card)
-            .children(path_chip)
-            .children(self.break_on.then(|| self.legend(p)))
-            .children(self.card(p, cx))
-            .children(self.status_panel(p, cx))
-            .child(self.controls(cx))
+            .child(h_flex().size_full().child(scene_area).when(docked, |row| row.child(self.inspector(p, cx))))
+            .when(over, |root| {
+                // Occluded, or a click on the panel would also choose the block under it.
+                let panel = div().occlude().absolute().top_0().right_0().h_full();
+                let panel = if self.crowded() { panel.w_full() } else { panel.w(px(220.)) };
+                root.child(panel.child(self.inspector(p, cx)))
+            })
     }
 }
-
 enum Fetch {
     Empty,
     Failed(String),
@@ -1983,7 +1503,8 @@ fn inputs_from(directory: &str, files: Vec<GraphFile>, nodes: Vec<GraphNode>, ed
     }
     let mut merged: HashMap<(u32, u32), f32> = HashMap::new();
     for edge in &edges {
-        let (Some(from), Some(to)) = (node_file.get(edge.from.as_str()), node_file.get(edge.to.as_str())) else {
+        let (user, used) = edge.uses();
+        let (Some(from), Some(to)) = (node_file.get(user), node_file.get(used)) else {
             continue;
         };
         if from == to {
@@ -2033,6 +1554,7 @@ struct ToolInput<'a> {
 struct Activity {
     touches: Vec<Touch>,
     edited: HashSet<u32>,
+    read: HashSet<u32>,
     notes: HashMap<u32, Note>,
     last_by_agent: HashMap<String, (u32, Millis)>,
 }
@@ -2040,8 +1562,13 @@ struct Activity {
 /// Folds tool calls into touches, edits, per-file notes and each agent's
 /// last file. Only reads and edits name a file. Nothing past `moment` counts.
 fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph, root: &str) -> Activity {
-    let mut activity =
-        Activity { touches: Vec::new(), edited: HashSet::new(), notes: HashMap::new(), last_by_agent: HashMap::new() };
+    let mut activity = Activity {
+        touches: Vec::new(),
+        edited: HashSet::new(),
+        read: HashSet::new(),
+        notes: HashMap::new(),
+        last_by_agent: HashMap::new(),
+    };
     for input in inputs {
         let kind = ToolKind::of(&input.tool.name);
         if !matches!(kind, ToolKind::Read | ToolKind::Edit) {
@@ -2055,9 +1582,12 @@ fn collect(inputs: &[ToolInput<'_>], moment: Millis, graph: &Graph, root: &str) 
         let at = if finished <= moment { finished } else { created };
         let mut last = None;
         for node in tool_files(input.tool).iter().filter_map(|path| file_at(graph, path, input.folder, root)) {
-            activity.touches.push(Touch { node, kind, at });
+            activity.touches.push(Touch { node, at });
             if kind == ToolKind::Edit && !matches!(input.tool.state, ToolState::Error { .. }) {
                 activity.edited.insert(node);
+            }
+            if kind == ToolKind::Read {
+                activity.read.insert(node);
             }
             let fresher = activity.notes.get(&node).is_none_or(|note| at >= note.at);
             if fresher {
@@ -2403,11 +1933,13 @@ fn rank_floors(graph: &Graph) -> Vec<u32> {
 }
 
 /// How far a file is from a change.
+/// Break-mode colour for a file by its distance from the change: direct users
+/// in coral, two steps out in amber, further out dimmed.
 fn step_color(p: &Palette, steps: u8) -> Hsla {
     match steps {
-        1 => p.amber,
-        2 => p.sky,
-        _ => mix(p.sky, p.bg, 0.35),
+        1 => p.coral,
+        2 => p.amber,
+        _ => mix(p.amber, p.bg, 0.45),
     }
 }
 
@@ -2485,20 +2017,22 @@ mod tests {
         // (or the clock) can only ever rebuild the cheap overlay.
         let cam = [1u32, 2, 3, 4, 5, 6, 7, 8];
         let view = view_key(cam, 99);
-        let base = scene_key_of(3, view, Some(4), 2, None, 1, true);
-        let again = scene_key_of(3, view, Some(4), 2, None, 1, true);
+        let base = scene_key_of(3, view, Some(4), 2, None, 1, (true, false, Vec::new()));
+        let again = scene_key_of(3, view, Some(4), 2, None, 1, (true, false, Vec::new()));
         assert_eq!(base, again);
-        assert_ne!(base, scene_key_of(3, view_key([9, 2, 3, 4, 5, 6, 7, 8], 99), Some(4), 2, None, 1, true));
-        assert_ne!(base, scene_key_of(4, view, Some(4), 2, None, 1, true));
-        assert_ne!(base, scene_key_of(3, view, Some(5), 2, None, 1, true));
+        assert_ne!(
+            base,
+            scene_key_of(3, view_key([9, 2, 3, 4, 5, 6, 7, 8], 99), Some(4), 2, None, 1, (true, false, Vec::new()))
+        );
+        assert_ne!(base, scene_key_of(4, view, Some(4), 2, None, 1, (true, false, Vec::new())));
+        assert_ne!(base, scene_key_of(3, view, Some(5), 2, None, 1, (true, false, Vec::new())));
+        assert_ne!(base, scene_key_of(3, view, Some(4), 2, None, 1, (true, false, vec![7])));
         assert_ne!(scene_view(cam, 99, false), scene_view(cam, 99, true));
 
-        let idle = overlay_key_of(3, cam, 99, None, 7, 0);
-        let hovering = overlay_key_of(3, cam, 99, Some((4, 10, 20)), 7, 0);
-        let fading = overlay_key_of(3, cam, 99, None, 7, 42);
+        let idle = overlay_key_of(3, cam, 99, None, 7);
+        let hovering = overlay_key_of(3, cam, 99, Some((4, 10, 20)), 7);
         assert_ne!(idle, hovering);
-        assert_ne!(idle, fading);
-        assert_eq!(idle, overlay_key_of(3, cam, 99, None, 7, 0));
+        assert_eq!(idle, overlay_key_of(3, cam, 99, None, 7));
     }
 
     #[test]
@@ -2741,7 +2275,7 @@ mod tests {
         let tokens = graph.index_of("src/auth/tokens.ts").expect("a file of the map");
         assert_eq!(seen.edited, HashSet::from([tokens]));
         let last = seen.touches.iter().rfind(|touch| touch.node == tokens).expect("a touch");
-        assert_eq!((last.kind, last.at), (ToolKind::Edit, 4_000.0));
+        assert_eq!(last.at, 4_000.0);
     }
 
     #[test]

@@ -70,7 +70,7 @@ impl Chat {
             .w_full()
             .flex()
             .justify_center()
-            .child(div().w_full().max_w(px(MEASURE)).min_w_0().child(content))
+            .child(div().w_full().max_w(px(if self.reading { 640. } else { MEASURE })).min_w_0().child(content))
             .into_any_element()
     }
 
@@ -109,6 +109,7 @@ impl Chat {
                                 .rounded(p.corners.large)
                                 .bg(p.lifted)
                                 .line_height(relative(1.55))
+                                .when(self.reading, |bubble| bubble.text_size(px(16.)).line_height(relative(1.6)))
                                 .child(text.clone()),
                         )
                     })
@@ -144,7 +145,8 @@ impl Chat {
                             .code_block_actions(|block, _, _| {
                                 let at = block.span.map_or(0, |span| span.start);
                                 Clipboard::new(("copy-code", at)).value(block.code())
-                            }),
+                            })
+                            .when(self.reading, |view| view.text_size(px(16.))),
                     )
                     .child(actions)
                     .into_any_element()
@@ -476,77 +478,72 @@ impl Chat {
         group.into_any_element()
     }
 
-    /// A subagent: who it is, what it was asked, and what it is doing now.
+    /// A subagent in one line: its title, and what it is doing, has done, or waits on.
+    /// Adjacent rows keep the list's 10px row gap: the scroller owns the space between rows,
+    /// so joining their borders would take plumbing the row model does not have.
     fn card(&self, delegation: &Delegation, key: SharedString, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state.read(cx);
         let child = delegation.child.as_deref().and_then(|id| state.store.session(id));
         let at = state.playhead;
         let run = child.filter(|_| at.is_none()).map(|child| child.run);
-        let status = status(delegation.call.failed.is_some(), child.is_some(), run);
-        let last = delegation
-            .child
-            .as_deref()
-            .and_then(|id| state.store.transcript(id))
-            .and_then(|known| {
-                known.messages.iter().rev().find_map(|message| match &message.body {
-                    banyan_client::MessageBody::Assistant(assistant) => {
-                        assistant.content.iter().rev().find_map(|part| match part {
-                            banyan_client::Part::Tool(tool) if at.is_none_or(|at| tool.time.created <= at) => {
-                                let (verb, target) = words::describe(
-                                    &tool.name,
-                                    tool.state.input(),
-                                    ran_later(tool, at) || tool.state.is_live(),
-                                );
-                                Some(if target.is_empty() {
-                                    format!("{verb} {}", tool.name)
-                                } else {
-                                    format!("{verb} {target}")
-                                })
-                            }
-                            _ => None,
-                        })
-                    }
-                    _ => None,
-                })
-            })
-            .unwrap_or_else(|| "No steps yet".to_owned());
-        let color = match run {
-            _ if delegation.call.failed.is_some() => p.coral,
-            Some(run) => p.run(run),
-            None => p.moss,
+        let needs_you = delegation.child.as_ref().is_some_and(|id| super::asks::waiting_on(state, id));
+        let failed = delegation.call.failed.is_some() || matches!(run, Some(RunState::Failed));
+        let (steps, last) = match delegation.child.as_deref().and_then(|id| state.store.transcript(id)) {
+            Some(known) => (steps(&known.messages, at), last_action(&known.messages, at)),
+            None => (0, "No steps yet".to_owned()),
         };
+        let (right, right_color) = if needs_you {
+            ("Needs you".to_owned(), p.amber)
+        } else if failed {
+            (if child.is_some() { "Failed" } else { "Could not start" }.to_owned(), p.coral)
+        } else if matches!(run, Some(RunState::Interrupted)) {
+            ("Stopped".to_owned(), p.muted)
+        } else if run.is_some_and(|run| run.is_live()) {
+            (last, p.muted)
+        } else if steps > 0 {
+            (format!("Done, {} {}", steps, if steps == 1 { "step" } else { "steps" }), p.muted)
+        } else {
+            (last, p.muted)
+        };
+        let color = if needs_you {
+            p.amber
+        } else if failed {
+            p.coral
+        } else {
+            run.map_or(p.moss, |run| p.run(run))
+        };
+        let title = child
+            .and_then(|session| session.info.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .map(SharedString::from)
+            .unwrap_or_else(|| {
+                if !delegation.task.is_empty() {
+                    delegation.task.clone()
+                } else if delegation.agent.is_empty() || delegation.agent == "agent" {
+                    "Agent".into()
+                } else {
+                    delegation.agent.clone()
+                }
+            });
         let target = delegation.child.clone().filter(|id| state.store.session(id).is_some());
-        v_flex()
+        h_flex()
             .id(ElementId::from(key))
+            .min_h(px(32.))
+            .gap_2()
+            .items_center()
             .px_3()
-            .py_2()
-            .gap(px(2.))
-            .rounded(p.corners.large)
+            .py_1()
+            .rounded(p.corners.normal)
             .border_1()
-            .border_color(p.line_strong)
-            .bg(p.raised)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(marker(run.is_some_and(|run| run.is_live()), color, cx))
-                    .child(
-                        div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(delegation.agent.clone()),
-                    )
-                    .child(div().flex_none().text_xs().text_color(p.muted).child(status)),
-            )
-            .child(div().truncate().text_sm().child(delegation.task.clone()))
-            .child(
-                mono(div(), cx)
-                    .truncate()
-                    .text_xs()
-                    .text_color(p.faint)
-                    .child(delegation.call.failed.clone().map_or(last, |reason| reason.to_string())),
-            )
+            .border_color(p.line)
+            .child(div().size(px(8.)).flex_none().rounded_full().bg(color))
+            .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title))
+            .child(div().flex_none().max_w(relative(0.48)).truncate().text_xs().text_color(right_color).child(right))
             .when_some(target, |card, id| {
                 card.tab_index(0)
                     .cursor_pointer()
                     .hover(|card| card.bg(p.lifted))
-                    .focus_visible(|card| card.border_color(p.lime))
+                    .focus_visible(|card| card.bg(p.lifted).border_color(p.lime))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let id = id.clone();
                         this.state.update(cx, |state, cx| state.focus_on(Some(id), cx))
@@ -556,16 +553,46 @@ impl Chat {
     }
 }
 
-fn status(failed: bool, started: bool, run: Option<RunState>) -> &'static str {
-    match run {
-        _ if failed && !started => "Could not start",
-        Some(run) if run.is_live() => "Working",
-        Some(RunState::Interrupted) => "Stopped",
-        Some(RunState::Failed) => "Failed",
-        _ if failed => "Failed",
-        Some(_) => "Finished",
-        None => "",
-    }
+/// What a session was last seen doing, at the moment being looked at.
+pub(super) fn last_action(messages: &[banyan_client::Message], at: Option<Millis>) -> String {
+    messages
+        .iter()
+        .rev()
+        .find_map(|message| match &message.body {
+            banyan_client::MessageBody::Assistant(assistant) => {
+                assistant.content.iter().rev().find_map(|part| match part {
+                    banyan_client::Part::Tool(tool) if at.is_none_or(|at| tool.time.created <= at) => {
+                        let (verb, target) = words::describe(
+                            &tool.name,
+                            tool.state.input(),
+                            ran_later(tool, at) || tool.state.is_live(),
+                        );
+                        let target = if target.is_empty() { words::changed(tool.state.metadata()) } else { target };
+                        // Before its input arrives, a tool has nothing to name yet.
+                        Some(if target.is_empty() {
+                            verb.trim_end_matches(" for").to_owned()
+                        } else {
+                            format!("{verb} {target}")
+                        })
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "No steps yet".to_owned())
+}
+
+/// How many tool calls a transcript holds, up to the moment looked at.
+fn steps(messages: &[banyan_client::Message], at: Option<Millis>) -> usize {
+    messages
+        .iter()
+        .flat_map(|message| match &message.body {
+            banyan_client::MessageBody::Assistant(assistant) => &assistant.content[..],
+            _ => &[],
+        })
+        .filter(|part| matches!(part, banyan_client::Part::Tool(tool) if at.is_none_or(|at| tool.time.created <= at)))
+        .count()
 }
 
 /// A one-line row that can be clicked or reached with the keyboard.
@@ -640,16 +667,7 @@ pub(super) fn clock(at: Millis) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{RunState, capped, status};
-
-    #[test]
-    fn a_subagent_that_ran_did_start() {
-        assert_eq!(status(true, false, None), "Could not start");
-        assert_eq!(status(true, true, Some(RunState::Interrupted)), "Stopped");
-        assert_eq!(status(true, true, Some(RunState::Idle)), "Failed");
-        assert_eq!(status(true, true, None), "Failed");
-        assert_eq!(status(false, true, Some(RunState::Idle)), "Finished");
-    }
+    use super::capped;
 
     #[test]
     fn long_output_is_cut_by_lines_and_length() {

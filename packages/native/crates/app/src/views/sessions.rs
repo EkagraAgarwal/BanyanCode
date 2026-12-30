@@ -29,7 +29,7 @@ use crate::theme::Palette;
 const DAY: f64 = 86_400_000.0;
 const MINUTE: Duration = Duration::from_secs(60);
 const HEADER: f32 = 28.0;
-const ROW: f32 = 50.0;
+const ROW: f32 = 34.0;
 
 pub struct Sessions {
     state: Entity<AppState>,
@@ -414,11 +414,12 @@ impl Sessions {
         let needs_you = needs_you(state, &id);
         let unread = !open && unread(session.info.time.idle, session.info.time.viewed, self.seen.get(&id).copied());
         let title: SharedString = title_of(session.info.title.as_deref()).to_owned().into();
-        let mut detail =
-            format!("{} · {}", folder(&session.info.location.directory), relative(session.info.time.updated, now()));
-        if working > 0 {
-            detail.push_str(&format!(" · {working} working"));
-        }
+        let age = brief(session.info.time.updated, now());
+        let directory = session.info.location.directory.as_str();
+        // Its folder is worth a word only where neither the switcher nor a header names it.
+        let elsewhere = (!Settings::get(cx).group_by_project && !directory.is_empty() && directory != state.directory)
+            .then(|| folder(directory).to_owned())
+            .filter(|name| *name != folder(&state.directory));
         let dot = p.run(session.run);
         let renaming = self.renaming.as_ref().filter(|renaming| renaming.id == id);
         let name = match renaming {
@@ -449,18 +450,28 @@ impl Sessions {
             .when(open, |row| row.bg(p.lifted))
             .hover(|row| row.bg(p.lifted))
             .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(name)
-                    .child(div().truncate().text_xs().text_color(p.muted).child(detail)),
+            .child(div().flex_1().min_w_0().child(name))
+            .children(
+                elsewhere
+                    .map(|name| div().flex_none().max_w(px(72.)).truncate().text_xs().text_color(p.faint).child(name)),
             )
             .when(needs_you, |row| row.child(div().flex_none().text_xs().text_color(p.amber).child("Needs you")))
             .when(unread && !needs_you, |row| row.child(div().flex_none().size(px(6.)).rounded_full().bg(p.text)))
+            .when(!selected, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(if working > 0 { p.lime } else { p.muted })
+                        .group_hover(group.clone(), |age| age.invisible())
+                        .child(age),
+                )
+            })
             .child(
                 div()
                     .flex_none()
+                    // Over the age, which gives way while the pointer is here.
+                    .when(!selected, |more| more.absolute().right_2())
                     .invisible()
                     .when(selected, |more| more.visible())
                     .group_hover(group, |more| more.visible())
@@ -902,6 +913,12 @@ fn day_label(updated: Millis, now: Millis, offset: Millis) -> &'static str {
     }
 }
 
+/// How long ago, as short as a row wants it: "now", "9m", "3h", "2d".
+fn brief(then: Millis, now: Millis) -> String {
+    let long = relative(then, now);
+    long.strip_suffix(" ago").map(str::to_owned).unwrap_or(long)
+}
+
 fn relative(then: Millis, now: Millis) -> String {
     let minutes = ((now - then) / 60_000.0).max(0.0) as u64;
     match minutes {
@@ -1242,5 +1259,6 @@ mod tests {
         assert_eq!(folder(""), "No folder");
         assert_eq!(relative(0.0, 30_000.0), "now");
         assert_eq!(relative(0.0, 3.0 * DAY), "3d ago");
+        assert_eq!((brief(0.0, 3.0 * DAY), brief(0.0, 1000.0)), ("3d".to_owned(), "now".to_owned()));
     }
 }

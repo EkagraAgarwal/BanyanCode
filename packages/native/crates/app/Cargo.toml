@@ -27,6 +27,7 @@ async-channel = "2"
 base64 = "0.22"
 dirs = "6"
 futures = "0.3"
+image = { version = "0.25", default-features = false }
 gpui-kit = { version = "1.2", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-css", "tree-sitter-diff", "tree-sitter-go", "tree-sitter-html", "tree-sitter-javascript", "tree-sitter-jsdoc", "tree-sitter-markdown", "tree-sitter-markdown-inline", "tree-sitter-python", "tree-sitter-rust", "tree-sitter-sql", "tree-sitter-toml", "tree-sitter-tsx", "tree-sitter-typescript", "tree-sitter-yaml"] }
 indexmap = { version = "2", features = ["serde"] }
 mimalloc = { version = "0.1", default-features = false }

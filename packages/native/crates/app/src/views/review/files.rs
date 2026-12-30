@@ -1,10 +1,11 @@
 //! The list of changed files, as a tree of folders or flat.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{IconName, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, SharedString, div, px, uniform_list};
 
@@ -29,8 +30,18 @@ pub(super) fn order(a: &str, b: &str) -> Ordering {
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Row {
-    Folder { name: String, depth: usize },
-    File { ix: usize, depth: usize },
+    Folder {
+        name: String,
+        depth: usize,
+    },
+    /// The agent who edited the files below, or "Other changes".
+    Heading {
+        name: String,
+    },
+    File {
+        ix: usize,
+        depth: usize,
+    },
 }
 
 /// Lays sorted paths out as rows, with each folder named once above its files.
@@ -53,6 +64,30 @@ pub(super) fn rows(paths: &[(usize, &str)], tree: bool) -> Vec<Row> {
     rows
 }
 
+/// Lays paths out flat under their author's heading, first author first and
+/// the unclaimed files last under "Other changes". One group needs no heading.
+pub(super) fn grouped_rows(paths: &[(usize, &str)], headings: &HashMap<String, String>) -> Vec<Row> {
+    let mut order: Vec<Option<String>> = Vec::new();
+    for &(_, path) in paths {
+        let heading = headings.get(path).cloned();
+        if !order.contains(&heading) {
+            order.push(heading);
+        }
+    }
+    if order.len() < 2 {
+        return rows(paths, false);
+    }
+    order.sort_by_key(|heading| heading.is_none());
+    let mut grouped = Vec::new();
+    for heading in &order {
+        grouped.push(Row::Heading { name: heading.clone().unwrap_or_else(|| "Other changes".to_owned()) });
+        let group: Vec<(usize, &str)> =
+            paths.iter().copied().filter(|&(_, path)| headings.get(path) == heading.as_ref()).collect();
+        grouped.extend(rows(&group, false));
+    }
+    grouped
+}
+
 impl Review {
     /// Indices of the files that pass the filter, in list order.
     pub(super) fn filtered(&self, cx: &App) -> Vec<usize> {
@@ -61,10 +96,22 @@ impl Review {
     }
 
     pub(super) fn file_pane(&mut self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.refresh_authors(cx);
         let paths: Vec<(usize, &str)> =
             self.filtered(cx).into_iter().map(|ix| (ix, self.files[ix].path.as_str())).collect();
-        // A stacked list is short, so folders would push the files out of sight.
-        let rows = rows(&paths, self.tree && !self.stacked);
+        let headings: HashMap<String, String> = self
+            .files
+            .iter()
+            .filter_map(|file| self.authors.get(&file.path).map(|id| (file.path.clone(), self.author_label(id, cx))))
+            .collect();
+        // In the flat list, files sit under who edited them. The folder tree
+        // keeps its own grouping. A stacked list is short, so folders would
+        // push the files out of sight.
+        let rows = if !self.tree && !headings.is_empty() {
+            grouped_rows(&paths, &headings)
+        } else {
+            rows(&paths, self.tree && !self.stacked)
+        };
         let empty = rows.is_empty();
         let count = rows.len();
         v_flex()
@@ -123,6 +170,19 @@ impl Review {
                     .child(SharedString::from(format!("{name}/")))
                     .into_any_element();
             }
+            Row::Heading { name } => {
+                return div()
+                    .h(px(ROW))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(p.muted)
+                    .child(SharedString::from(name.clone()))
+                    .into_any_element();
+            }
             Row::File { ix, depth } => (*ix, *depth),
         };
         let Some(file) = self.files.get(ix) else { return div().h(px(ROW)).into_any_element() };
@@ -150,6 +210,9 @@ impl Review {
             .hover(|row| row.bg(p.raised))
             .on_click(cx.listener(move |this, _, _, cx| this.open_file(ix, cx)))
             .child(div().w(px(12.)).flex_none().text_xs().text_color(tone).child(file.status.letter()))
+            .when(self.running_edits.contains(&file.path), |row| {
+                row.child(div().w(px(7.)).h(px(7.)).flex_none().rounded_full().bg(p.sky))
+            })
             .child(
                 div()
                     .flex_1()
@@ -189,5 +252,33 @@ mod tests {
         let paths: Vec<_> = paths.into_iter().enumerate().collect();
         let folders = rows(&paths, true).iter().filter(|row| matches!(row, Row::Folder { .. })).count();
         assert_eq!(folders, 2);
+    }
+
+    #[test]
+    fn groups_files_under_their_author() {
+        let paths: Vec<(usize, &str)> =
+            ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"].iter().enumerate().map(|(ix, path)| (ix, *path)).collect();
+        let headings = HashMap::from([
+            ("src/a.ts".to_owned(), "Server".to_owned()),
+            ("src/d.ts".to_owned(), "Server".to_owned()),
+            ("src/b.ts".to_owned(), "Tests".to_owned()),
+        ]);
+        let grouped = grouped_rows(&paths, &headings);
+        assert_eq!(
+            grouped,
+            [
+                Row::Heading { name: "Server".to_owned() },
+                Row::File { ix: 0, depth: 0 },
+                Row::File { ix: 3, depth: 0 },
+                Row::Heading { name: "Tests".to_owned() },
+                Row::File { ix: 1, depth: 0 },
+                Row::Heading { name: "Other changes".to_owned() },
+                Row::File { ix: 2, depth: 0 },
+            ]
+        );
+        // One author for every file: no headings at all.
+        let one = HashMap::from([("src/a.ts".to_owned(), "Server".to_owned())]);
+        let single = grouped_rows(&[(0, "src/a.ts")], &one);
+        assert_eq!(single, [Row::File { ix: 0, depth: 0 }]);
     }
 }

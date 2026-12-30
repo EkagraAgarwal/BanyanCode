@@ -427,6 +427,11 @@ impl AppState {
         self.active.as_ref().map_or_else(Vec::new, |id| self.store.family(id))
     }
 
+    /// Agents of the open session that finished before its newest turn began.
+    pub fn earlier(&self) -> HashSet<Id> {
+        finished_earlier(&self.store, &self.family(), self.moment())
+    }
+
     pub fn open(&mut self, id: Id, cx: &mut Context<Self>) {
         let root = self.store.root_of(&id).map_or_else(|| id.clone(), |root| root.info.id.clone());
         self.focus = (root != id).then_some(id);
@@ -1541,6 +1546,36 @@ async fn find_again(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
     }
 }
 
+/// Which of the lead's agents finished before the newest message a person wrote by `moment`.
+fn finished_earlier(store: &Store, family: &[Id], moment: Millis) -> HashSet<Id> {
+    let written = family.first().and_then(|lead| {
+        let messages = store.transcript(lead)?.messages.iter().rev();
+        let mine = messages.filter(|message| matches!(message.body, MessageBody::User { .. }));
+        mine.map(|message| message.time.created).find(|created| *created <= moment)
+    });
+    let Some(turn) = written else { return HashSet::new() };
+    let asks = |id: &Id| {
+        store.permissions.iter().any(|ask| ask.session == *id) || store.forms.iter().any(|form| form.session == *id)
+    };
+    let over = |id: &Id| {
+        store.session(id).is_some_and(|session| {
+            !session.run.is_live() && !asks(id) && last_active(session, store.transcript(id)) < turn
+        })
+    };
+    family.iter().skip(1).filter(|id| over(id)).cloned().collect()
+}
+
+/// The last sign of work from an agent.
+fn last_active(
+    session: &banyan_client::store::Session,
+    transcript: Option<&banyan_client::store::Transcript>,
+) -> Millis {
+    transcript
+        .and_then(|known| known.messages.last())
+        .map(|message| message.time.completed.unwrap_or(message.time.created))
+        .unwrap_or(session.info.time.updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1577,5 +1612,34 @@ mod tests {
             session("mine", 7.0, &here, false),
         ]);
         assert_eq!(last_folder(&store), Some(here));
+    }
+
+    #[test]
+    fn an_agent_belongs_to_an_earlier_turn_once_a_newer_message_came() {
+        let session = |id: &str, parent: Option<&str>, updated: f64| -> SessionInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "parentID": parent, "projectID": "p", "title": id,
+                "location": { "directory": "/w" }, "time": { "created": 1.0, "updated": updated },
+            }))
+            .unwrap()
+        };
+        let mut store = Store::default();
+        store.set_sessions(vec![
+            session("ses_lead", None, 60.0),
+            session("ses_old", Some("ses_lead"), 20.0),
+            session("ses_new", Some("ses_lead"), 55.0),
+        ]);
+        let message = |id: &str, created: f64| -> banyan_client::Message {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "type": "user", "text": "Go on", "time": { "created": created },
+            }))
+            .unwrap()
+        };
+        let lead = Id::from("ses_lead");
+        store.set_messages(&lead, vec![message("msg_1", 5.0), message("msg_2", 50.0)], None);
+        let family = [lead, Id::from("ses_old"), Id::from("ses_new")];
+        assert_eq!(finished_earlier(&store, &family, 100.0), HashSet::from([Id::from("ses_old")]));
+        // Looking back at the first turn, both were part of it.
+        assert!(finished_earlier(&store, &family, 10.0).is_empty());
     }
 }

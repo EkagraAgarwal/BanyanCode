@@ -20,9 +20,9 @@ impl Fleet {
         Button::new("fleet-start-race")
             .primary()
             .small()
-            .label(if self.race_panel_open { "Close race panel" } else { "Start a race" })
+            .label(if self.race_panel_open { "Close" } else { "New parallel run" })
             .disabled(playhead)
-            .tooltip("Race several agents on the same task")
+            .tooltip("Give one task to several agents and keep the best result")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.ensure_lane_plans(cx);
                 this.race_panel_open = !this.race_panel_open;
@@ -91,7 +91,7 @@ impl Fleet {
         let main_color = if main_dir.is_some() { p.muted } else { p.amber };
         let mut note = format!("This will start {count} sessions, one in its own folder.");
         if demo {
-            note.push_str(" Demo mode: the race runs as a local simulation.");
+            note.push_str(" Demo mode: the run is a local simulation.");
         }
         v_flex()
             .gap_3()
@@ -100,7 +100,7 @@ impl Fleet {
             .border_1()
             .border_color(p.line_strong)
             .bg(p.raised)
-            .child(div().font_medium().child("Start a race"))
+            .child(div().font_medium().child("New parallel run"))
             .child(
                 v_flex()
                     .gap_1()
@@ -158,7 +158,7 @@ impl Fleet {
                     Button::new("fleet-race-start")
                         .primary()
                         .small()
-                        .label(format!("Start race with {count} lanes"))
+                        .label(format!("Start with {count} lanes"))
                         .tooltip(if main_missing {
                             "Main folder not found for this project"
                         } else {
@@ -304,7 +304,7 @@ impl Fleet {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(div().font_medium().child(format!("Race {}", view.id)))
+                    .child(div().font_medium().child(format!("Parallel run {}", view.id)))
                     .when(!view.task.is_empty(), |row| {
                         row.child(
                             div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(view.task.clone()),
@@ -414,7 +414,7 @@ impl Fleet {
             .border_1()
             .border_color(p.line_strong)
             .bg(p.raised)
-            .child(div().font_medium().child(format!("Merge preview for race {}", preview.race_id)))
+            .child(div().font_medium().child(format!("Merge preview for parallel run {}", preview.race_id)))
             .child(div().text_xs().text_color(p.muted).child(format!("Winner session {}", preview.winner)));
         if preview.main_dir.trim().is_empty() {
             view = view.child(
@@ -583,7 +583,7 @@ impl Fleet {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(div().font_medium().child("Race (demo)"))
+                    .child(div().font_medium().child("Parallel run (demo)"))
                     .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(task)),
             )
             .child(row);

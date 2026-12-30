@@ -742,6 +742,7 @@ dependencies = [
  "dirs 6.0.0",
  "futures",
  "gpui-kit",
+ "image",
  "indexmap",
  "mimalloc",
  "nucleo-matcher",

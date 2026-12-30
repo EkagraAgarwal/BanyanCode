@@ -7,43 +7,19 @@ use banyan_client::model::*;
 use banyan_client::store::{Session, Transcript};
 use banyan_client::{RunState, Store};
 
-/// Which pile an agent belongs in, for the filter chips and the header totals.
+/// Which group an agent is listed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bucket {
     Working,
     NeedsYou,
+    Stopped,
     Done,
-}
-
-/// The header filter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Filter {
-    All,
-    Working,
-    NeedsYou,
-    Done,
-}
-
-impl Filter {
-    pub const ALL: [(Self, &'static str); 4] =
-        [(Self::All, "All"), (Self::Working, "Working"), (Self::NeedsYou, "Needs you"), (Self::Done, "Done")];
-
-    pub fn passes(self, bucket: Bucket) -> bool {
-        match self {
-            Self::All => true,
-            Self::Working => bucket == Bucket::Working,
-            Self::NeedsYou => bucket == Bucket::NeedsYou,
-            Self::Done => bucket == Bucket::Done,
-        }
-    }
 }
 
 /// One line of the agents screen, already reduced to plain values.
 #[derive(Clone, Debug)]
 pub struct CardData {
     pub id: Id,
-    pub parent: Option<Id>,
-    pub depth: usize,
     pub is_lead: bool,
     pub title: String,
     pub task: String,
@@ -54,34 +30,24 @@ pub struct CardData {
     pub working: bool,
     pub elapsed_ms: Millis,
     pub cost: f64,
-    pub tokens: f64,
     pub context: Option<f32>,
-    pub tools: Vec<ToolKind>,
+    /// The newest steps, oldest first.
+    pub steps: Vec<Step>,
+    /// All steps, also those too old to be in `steps`.
+    pub step_count: usize,
 }
 
-/// Header totals over the whole family, not only the filtered cards.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Totals {
-    pub working: usize,
-    pub needs_you: usize,
-    pub done: usize,
-    pub cost: f64,
-    pub tokens: f64,
+/// One tool call as a square on the strip and a line under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub kind: ToolKind,
+    pub words: String,
+    pub at: Millis,
+    pub failed: bool,
 }
 
-pub fn totals(cards: &[CardData]) -> Totals {
-    let mut total = Totals::default();
-    for card in cards {
-        match card.bucket {
-            Bucket::Working => total.working += 1,
-            Bucket::NeedsYou => total.needs_you += 1,
-            Bucket::Done => total.done += 1,
-        }
-        total.cost += card.cost;
-        total.tokens += card.tokens;
-    }
-    total
-}
+/// Steps kept for the strip.
+pub const STRIP: usize = 60;
 
 /// The first non-empty line of `text`, cut to `max` characters with an ellipsis.
 pub fn one_line(text: &str, max: usize) -> String {
@@ -182,15 +148,15 @@ pub fn last_action(
                 }
                 MessageBody::Idle { outcome: Some(Outcome::Failed), error } => {
                     let reason = error.as_ref().map_or("it failed", |error| error.message.as_str());
-                    return (failed_words(reason), Bucket::Done);
+                    return (failed_words(reason), Bucket::Stopped);
                 }
                 MessageBody::Idle { outcome: Some(Outcome::Interrupted), .. } => {
-                    return ("Stopped".to_owned(), Bucket::Done);
+                    return ("Stopped".to_owned(), Bucket::Stopped);
                 }
                 MessageBody::Idle { outcome: None, .. } => continue,
                 MessageBody::Assistant(assistant) => {
                     if let Some(error) = &assistant.error {
-                        return (failed_words(&error.message), Bucket::Done);
+                        return (failed_words(&error.message), Bucket::Stopped);
                     }
                     if assistant.retry.is_some() {
                         return ("Retrying".to_owned(), Bucket::Working);
@@ -201,7 +167,7 @@ pub fn last_action(
                     });
                     if let Some(tool) = tool {
                         if let ToolState::Error { error, .. } = &tool.state {
-                            return (failed_words(&error.message), Bucket::Done);
+                            return (failed_words(&error.message), Bucket::Stopped);
                         }
                         if tool.state.is_live() || working {
                             return (tool_words(tool), Bucket::Working);
@@ -243,6 +209,8 @@ pub fn last_action(
     };
     let bucket = if words == "Thinking" || words == "Writing" || words == "Working" || words == "Retrying" {
         Bucket::Working
+    } else if words == "Failed" || words == "Stopped" {
+        Bucket::Stopped
     } else {
         Bucket::Done
     };
@@ -339,31 +307,37 @@ pub fn build(
         })
         .filter(|task| !task.is_empty())
         .unwrap_or_default();
-    let mut tools: Vec<ToolKind> = Vec::new();
+    let mut steps: Vec<&ToolPart> = Vec::new();
     for message in at_or_before(transcript, moment) {
         if let MessageBody::Assistant(assistant) = &message.body {
             for part in &assistant.content {
                 if let Part::Tool(tool) = part {
-                    tools.push(ToolKind::of(&tool.name));
+                    steps.push(tool);
                 }
             }
         }
     }
-    let tools = if tools.len() > 40 { tools.split_off(tools.len() - 40) } else { tools };
-    let (cost, tokens) = if live {
-        (info.cost, info.tokens.total())
+    let step_count = steps.len();
+    let newest = steps.iter().skip(step_count.saturating_sub(STRIP));
+    let steps = newest.map(|tool| Step {
+        kind: ToolKind::of(&tool.name),
+        words: tool_words(tool),
+        at: tool.time.created,
+        failed: matches!(tool.state, ToolState::Error { .. }),
+    });
+    let steps = steps.collect();
+    let cost = if live {
+        info.cost
     } else {
         let mut cost = 0.0;
-        let mut tokens = 0.0;
         let mut seen = false;
         for message in at_or_before(transcript, moment) {
             if let MessageBody::Assistant(assistant) = &message.body {
                 seen = true;
                 cost += assistant.cost.unwrap_or_default();
-                tokens += assistant.tokens.map_or(0.0, |value| value.total());
             }
         }
-        if seen { (cost, tokens) } else { (info.cost, info.tokens.total()) }
+        if seen { cost } else { info.cost }
     };
     let model_label = info
         .model
@@ -390,8 +364,6 @@ pub fn build(
         .unwrap_or_else(|| "Untitled agent".to_owned());
     CardData {
         id: info.id.clone(),
-        parent: info.parent.clone(),
-        depth: 0,
         is_lead: info.parent.is_none(),
         title,
         task,
@@ -402,9 +374,9 @@ pub fn build(
         working,
         elapsed_ms: elapsed_ms(info, transcript, moment, working),
         cost,
-        tokens,
         context,
-        tools,
+        steps,
+        step_count,
     }
 }
 
@@ -522,32 +494,9 @@ mod tests {
     }
 
     #[test]
-    fn fleet_filtering_and_totals() {
-        let mut cards = Vec::new();
-        for (id, run, needs) in
-            [("a", RunState::Working, false), ("b", RunState::Idle, true), ("c", RunState::Idle, false)]
-        {
-            let known = transcript(vec![message(&format!("m_{id}"), 2000.0, assistant(vec![]))]);
-            let mut card = build(&session(run), Some(&known), needs, 3000.0, true, None);
-            card.id = Id::from(id);
-            card.cost = 1.5;
-            card.tokens = 2000.0;
-            cards.push(card);
-        }
-        assert_eq!(cards.iter().filter(|card| Filter::Working.passes(card.bucket)).count(), 1);
-        assert_eq!(cards.iter().filter(|card| Filter::NeedsYou.passes(card.bucket)).count(), 1);
-        assert_eq!(cards.iter().filter(|card| Filter::Done.passes(card.bucket)).count(), 1);
-        assert_eq!(cards.iter().filter(|card| Filter::All.passes(card.bucket)).count(), 3);
-        let total = totals(&cards);
-        assert_eq!((total.working, total.needs_you, total.done), (1, 1, 1));
-        assert_eq!(total.cost, 4.5);
-        assert_eq!(total.tokens, 6000.0);
-    }
-
-    #[test]
-    fn fleet_tool_strip_keeps_the_last_forty() {
+    fn steps_keep_the_newest_and_count_all() {
         let mut parts = Vec::new();
-        for index in 0..50 {
+        for index in 0..STRIP + 10 {
             parts.push(tool(
                 if index % 2 == 0 { "read" } else { "edit" },
                 ToolState::Streaming { input: String::new() },
@@ -555,8 +504,8 @@ mod tests {
         }
         let known = transcript(vec![message("m1", 2000.0, assistant(parts))]);
         let card = build(&session(RunState::Working), Some(&known), false, 3000.0, true, None);
-        assert_eq!(card.tools.len(), 40);
-        assert_eq!(card.tools[0], ToolKind::Read);
+        assert_eq!((card.steps.len(), card.step_count), (STRIP, STRIP + 10));
+        assert_eq!(card.steps[0].kind, ToolKind::Read);
     }
 
     #[test]

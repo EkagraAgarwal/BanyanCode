@@ -36,7 +36,7 @@ impl Fleet {
             return;
         }
         if local.lanes.iter().any(|lane| race::same_path(&main_dir, &lane.dir)) {
-            self.notice("Main folder matches a race folder, so the merge was stopped.", cx);
+            self.notice("Main folder is also a folder of this run, so the merge was stopped.", cx);
             return;
         }
         let main_for_test = main_dir.clone();
@@ -130,7 +130,7 @@ impl Fleet {
             .find(|race| race.id == preview.race_id)
             .is_some_and(|race| race.lanes.iter().any(|lane| race::same_path(&preview.main_dir, &lane.dir)));
         if in_lane {
-            self.notice("Main folder matches a race folder, so the merge was stopped.", cx);
+            self.notice("Main folder is also a folder of this run, so the merge was stopped.", cx);
             cx.notify();
             return;
         }
@@ -179,7 +179,7 @@ impl Fleet {
                 let fleet = fleet.clone();
                 let race_id = race_id.clone();
                 alert
-                    .title("Remove the other race folders?")
+                    .title("Remove the other folders of this run?")
                     .description("Demo mode: no folders will be removed.")
                     .cancel_text("Cancel")
                     .show_cancel(true)
@@ -193,7 +193,7 @@ impl Fleet {
         }
         let dirs = self.removal_dirs_for(&race_id, cx);
         if dirs.is_empty() {
-            self.notice("No other race folders to remove.", cx);
+            self.notice("No other folders to remove.", cx);
             return;
         }
         let mut text = String::from("These folders will be removed and any changes in them will be lost:\n");
@@ -206,7 +206,7 @@ impl Fleet {
             let fleet = fleet.clone();
             let race_id = race_id.clone();
             alert
-                .title("Remove the other race folders?")
+                .title("Remove the other folders of this run?")
                 .description(text.clone())
                 .cancel_text("Cancel")
                 .show_cancel(true)
@@ -228,7 +228,7 @@ impl Fleet {
         // the confirmation dialog was open.
         let dirs = self.removal_dirs_for(race_id, cx);
         if dirs.is_empty() {
-            self.notice("No other race folders to remove.", cx);
+            self.notice("No other folders to remove.", cx);
             return;
         }
         let Some(local) = self.races.iter().find(|race| race.id == race_id) else { return };
@@ -247,9 +247,9 @@ impl Fleet {
             }
             this.update(cx, |fleet, cx| {
                 if failed.is_empty() {
-                    fleet.notice(format!("Removed {count} race folders."), cx);
+                    fleet.notice(format!("Removed {count} folders."), cx);
                 } else {
-                    fleet.notice(format!("Some race folders were not removed: {}", failed.join("; ")), cx);
+                    fleet.notice(format!("Some folders were not removed: {}", failed.join("; ")), cx);
                 }
                 cx.notify();
             })
