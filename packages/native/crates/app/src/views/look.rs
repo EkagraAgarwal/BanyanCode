@@ -24,6 +24,7 @@ use crate::settings::Settings;
 use crate::state::{AppState, PointedFile, Signal};
 use crate::theme::Palette;
 use crate::views::chat::picture;
+use crate::views::lapse;
 use crate::views::map::paths;
 use crate::words;
 
@@ -69,9 +70,9 @@ enum Found {
     Nothing(String),
 }
 
-struct Line {
-    text: SharedString,
-    colours: Vec<(Range<usize>, HighlightStyle)>,
+pub struct Line {
+    pub text: SharedString,
+    pub colours: Vec<(Range<usize>, HighlightStyle)>,
 }
 
 impl Look {
@@ -190,6 +191,20 @@ impl Look {
             .child(div().flex_none().text_sm().font_medium().child(name))
             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(folder))
             .child(div().flex_none().text_xs().text_color(p.faint).child(hint))
+            .child(
+                Button::new("look-lapse")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Play)
+                    .tooltip("Watch how agents wrote this file")
+                    .on_click({
+                        let file = open.file.clone();
+                        cx.listener(move |this, _, window, cx| {
+                            this.close(cx);
+                            lapse::open(&this.state, &file, window, cx);
+                        })
+                    }),
+            )
             .child(
                 Button::new("look-copy")
                     .ghost()
@@ -370,6 +385,16 @@ fn read_text(path: &str, text: String, theme: &HighlightTheme) -> Found {
     if text.contains('\0') {
         return Found::Nothing("This file is not text.".to_owned());
     }
+    Found::Lines(coloured(path, &text, theme))
+}
+
+pub fn plain(line: &str) -> Line {
+    let kept = line.char_indices().nth(LONGEST).map_or(line, |(at, _)| &line[..at]);
+    Line { text: kept.replace('\t', "    ").into(), colours: Vec::new() }
+}
+
+/// A text as lines in the colours of its language. A very long text stays plain.
+pub fn coloured(path: &str, text: &str, theme: &HighlightTheme) -> Vec<Line> {
     let mut colours = Vec::new();
     if text.len() <= COLOURED {
         let ending = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
@@ -381,10 +406,10 @@ fn read_text(path: &str, text: String, theme: &HighlightTheme) -> Found {
             other => other,
         };
         let mut highlighter = SyntaxHighlighter::new(language);
-        highlighter.update(None, &Rope::from_str(&text), None);
+        highlighter.update(None, &Rope::from_str(text), None);
         colours = highlighter.styles(&(0..text.len()), theme);
     }
-    Found::Lines(cut(&text, &colours))
+    cut(text, &colours)
 }
 
 /// Cuts a text and its colours into lines. Tabs become spaces, since they have no width of their own here.

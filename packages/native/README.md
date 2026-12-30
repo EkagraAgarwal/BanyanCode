@@ -97,6 +97,16 @@ Hold alt and point at a file in the chat, in Review or on the code map. A panel 
 in it, with the lines the agent read or changed marked. Move onto the panel to keep it open
 for scrolling and copying. The code map also lights up the file you point at in another view.
 
+## Time-lapse of a file
+
+**Time-lapse** in Review plays how agents wrote the open file, one edit after the other. Lines
+glide to their new place, removed ones fade and new ones are written in, with a bar in the
+colour of the agent that wrote each line. The panel you get by holding alt has it too, as the
+play button. Space plays and pauses, left and right step, Home and End jump.
+
+The edits come from the session and its subagents, and are undone from the file as it is now.
+When something else changed the file as well, edits that no longer fit are left out and counted.
+
 ## Finding things
 
 Five finding features are off by default. Turn them on in Settings, on the Make it yours
