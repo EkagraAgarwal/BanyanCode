@@ -10,11 +10,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Axis, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, KeyBinding, KeyDownEvent, Role, SharedString,
-    StyleRefinement, Subscription, SystemNotification, TestSupportExt, Window, actions, div, px, relative,
+    Action, App, Axis, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, KeyBinding, KeyDownEvent,
+    ModifiersChangedEvent, Role, SharedString, StyleRefinement, Subscription, SystemNotification, TestSupportExt,
+    Window, actions, div, px, relative,
 };
 
 use crate::alerts::Alerts;
+use crate::held::Held;
 use crate::own;
 use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
@@ -91,6 +93,7 @@ pub struct Shell {
     updates: Entity<update::Updates>,
     tab_focus: [FocusHandle; Stage::ALL.len()],
     strip: Strip,
+    pub(crate) held: Held,
     /// The overview of all sessions, while it is open.
     forest: Option<(Entity<forest::Forest>, Subscription)>,
     sessions: Entity<sessions::Sessions>,
@@ -132,6 +135,8 @@ impl Shell {
                     window.push_notification(Notification::warning(text), cx);
                 }
             }),
+            // A key let go in another window is not seen here.
+            cx.observe_window_activation(window, |shell, _, cx| Held::end(shell, cx)),
             // Shortcuts start at the focused element, so hiding a panel that had the focus must not lose it.
             cx.on_focus_lost(window, |shell, window, cx| {
                 if !window.has_active_dialog(cx) {
@@ -159,6 +164,7 @@ impl Shell {
             updates,
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             strip: Strip::default(),
+            held: Held::default(),
             forest: None,
             sessions: cx.new(|cx| sessions::Sessions::new(state.clone(), window, cx)),
             grove: cx.new(|cx| grove::Grove::new(state.clone(), window, cx)),
@@ -238,6 +244,9 @@ impl Shell {
             .and_then(|session| session.info.title.clone())
             .unwrap_or_else(|| if session.is_some() { "Untitled session" } else { "New session" }.to_owned())
             .into();
+        let badge = |action: &dyn Action| self.held.badge(action, p, cx);
+        let (sessions_key, forest_key) = (badge(&ToggleSessions), badge(&ShowForest));
+        let (palette_key, settings_key, chat_key) = (badge(&OpenPalette), badge(&OpenSettings), badge(&ToggleChat));
         let family = state.family();
         let sessions = || family.iter().filter_map(|id| state.store.session(id));
         let working = sessions().filter(|session| session.run.is_live()).count();
@@ -255,24 +264,30 @@ impl Shell {
                 .w_full()
                 .pr_2()
                 .gap_3()
-                .child(clickable(
-                    Button::new("toggle-sessions")
-                        .ghost()
-                        .small()
-                        .icon(IconName::PanelLeft)
-                        .selected(settings.show_sessions)
-                        .tooltip("Sessions")
-                        .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
-                ))
-                .child(clickable(
-                    Button::new("open-forest")
-                        .ghost()
-                        .small()
-                        .icon(own::split::icon(Stage::Grove))
-                        .selected(self.forest.is_some())
-                        .tooltip("All sessions")
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_forest(window, cx))),
-                ))
+                .child(
+                    clickable(
+                        Button::new("toggle-sessions")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelLeft)
+                            .selected(settings.show_sessions)
+                            .tooltip("Sessions")
+                            .on_click(|_, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions)),
+                    )
+                    .children(sessions_key),
+                )
+                .child(
+                    clickable(
+                        Button::new("open-forest")
+                            .ghost()
+                            .small()
+                            .icon(own::split::icon(Stage::Grove))
+                            .selected(self.forest.is_some())
+                            .tooltip("All sessions")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_forest(window, cx))),
+                    )
+                    .children(forest_key),
+                )
                 .child(div().size(px(8.)).rounded_full().bg(p.run(run)))
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
                 .child(h_flex().gap_2().text_sm().text_color(tone).child(note))
@@ -280,31 +295,42 @@ impl Shell {
                 .child(clickable(self.spend.clone()))
                 .child(clickable(self.context.clone()))
                 .children(own::titlebars(&self.state, window, cx).into_iter().map(clickable))
-                .child(clickable(
-                    Button::new("open-palette")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Search)
-                        .tooltip("Search commands, sessions and files")
-                        .on_click(cx.listener(|this, _, window, cx| palette::open(this.state.clone(), window, cx))),
-                ))
-                .child(clickable(
-                    Button::new("open-settings")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Settings)
-                        .tooltip("Settings")
-                        .on_click(cx.listener(|this, _, window, cx| settings::open(this.state.clone(), window, cx))),
-                ))
-                .child(clickable(
-                    Button::new("toggle-chat")
-                        .ghost()
-                        .small()
-                        .icon(IconName::PanelRight)
-                        .selected(settings.show_chat)
-                        .tooltip("Chat")
-                        .on_click(|_, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat)),
-                )),
+                .child(
+                    clickable(
+                        Button::new("open-palette")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Search)
+                            .tooltip("Search commands, sessions and files")
+                            .on_click(cx.listener(|this, _, window, cx| palette::open(this.state.clone(), window, cx))),
+                    )
+                    .children(palette_key),
+                )
+                .child(
+                    clickable(
+                        Button::new("open-settings")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Settings)
+                            .tooltip("Settings")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| settings::open(this.state.clone(), window, cx)),
+                            ),
+                    )
+                    .children(settings_key),
+                )
+                .child(
+                    clickable(
+                        Button::new("toggle-chat")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelRight)
+                            .selected(settings.show_chat)
+                            .tooltip("Chat")
+                            .on_click(|_, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat)),
+                    )
+                    .children(chat_key),
+                ),
         )
     }
 
@@ -386,10 +412,12 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
+                .relative()
                 .text_sm()
                 .cursor_pointer()
                 .text_color(if active { p.text } else { p.muted })
                 .hover(|tab| tab.text_color(p.text))
+                .children(self.held.badge(shows(stage).as_ref(), p, cx).map(|badge| badge.top(px(3.))))
                 .focus_visible(|tab| tab.bg(p.lifted).text_color(p.text))
                 .map(|tab| match short && !active {
                     true => tab
@@ -533,6 +561,10 @@ impl Render for Shell {
             .size_full()
             .bg(Palette::sheer(p.bg, cx))
             .text_color(p.text)
+            .on_modifiers_changed(cx.listener(|this, keys: &ModifiersChangedEvent, _, cx| {
+                Held::follow(this, keys.modifiers, cx);
+            }))
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| Held::end(this, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| palette::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| settings::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| this.state.update(cx, |state, cx| state.close(cx))))
@@ -612,10 +644,23 @@ impl Render for Shell {
     }
 }
 
+/// What the shortcut of a tab does.
+fn shows(stage: Stage) -> Box<dyn Action> {
+    match stage {
+        Stage::Grove => Box::new(ShowGrove),
+        Stage::Plan => Box::new(ShowPlan),
+        Stage::Map => Box::new(ShowMap),
+        Stage::Fleet => Box::new(ShowFleet),
+        Stage::Review => Box::new(ShowReview),
+        Stage::Terminal => Box::new(ShowTerminal),
+        Stage::Insight => Box::new(ShowInsight),
+    }
+}
+
 /// Keeps a control on the title bar out of the drag area behind it. Windows takes every press there as a
 /// window move, so without this a click never reaches the control.
 fn clickable(control: impl IntoElement) -> Div {
-    div().flex_none().occlude().child(control)
+    div().relative().flex_none().occlude().child(control)
 }
 
 #[cfg(test)]

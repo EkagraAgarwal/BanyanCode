@@ -6,6 +6,7 @@ extern crate gpui_kit as library;
 extern crate self as gpui_kit;
 
 mod alerts;
+mod held;
 mod marks;
 mod own;
 mod paint;

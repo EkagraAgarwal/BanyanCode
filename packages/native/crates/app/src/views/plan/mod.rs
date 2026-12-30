@@ -219,12 +219,7 @@ impl PlanView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .children(parts.into_iter().map(|part| {
-                h_flex()
-                    .w_full()
-                    .justify_center()
-                    .child(div().w_full().max_w(px(READABLE)).min_w_0().px_6().child(part))
-            }))
+            .children(parts.into_iter().map(|part| div().w_full().max_w(px(READABLE)).mx_auto().px_6().child(part)))
             .child(div().h(px(48.)))
             .into_any_element()
     }

@@ -292,3 +292,43 @@ fn meters(head: &[String], rows: &[Vec<Cell>], p: Palette) -> AnyElement {
         }))
         .into_any_element()
 }
+
+// Needs the toolkit's headless windows, which come with the driver feature.
+#[cfg(all(test, feature = "driver"))]
+mod tests {
+    use gpui_kit::{TestAppContext, canvas, point, size};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn a_flow_that_wraps_is_only_as_high_as_its_rows(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let cx = cx.add_empty_window();
+        let stop = |title: &str| Stop { title: title.into(), note: "does one thing".into() };
+        let stops: Vec<Stop> = ["Berth owner", "Browser", "Server", "Session cookie"].map(stop).into();
+        let p = cx.update(|_, cx| Palette::of(cx));
+        let height = |width: f32, cx: &mut gpui_kit::VisualTestContext| {
+            let high = Rc::new(Cell::new(0.0f32));
+            let (seen, stops) = (high.clone(), stops.clone());
+            cx.draw(point(px(0.), px(0.)), size(px(width), px(900.)), move |_, _| {
+                let measure = canvas(move |bounds, _, _| seen.set(bounds.size.height.into()), |_, _, _, _| {});
+                let section = v_flex().py_5().gap_3().child(v_flex().w_full().gap_3().child(flow(&stops, p)));
+                div().w_full().child(
+                    div()
+                        .w_full()
+                        .max_w(px(760.))
+                        .mx_auto()
+                        .px_6()
+                        .child(div().relative().child(section).child(measure.absolute().size_full())),
+                )
+            });
+            high.get()
+        };
+        let (wide, narrow) = (height(1000.0, cx), height(420.0, cx));
+        let row = wide - 40.0;
+        assert!((30.0..80.0).contains(&row), "one row: {row}");
+        assert!(narrow - 40.0 < row * 2.0 + 20.0, "two rows: {narrow}, one: {row}");
+    }
+}

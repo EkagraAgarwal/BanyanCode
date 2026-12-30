@@ -198,8 +198,11 @@ mod tests {
         let rows: Vec<Seen> = (0..8).filter_map(|row| eye(0.0).see(Spot { row: row as f32, across: 0.0 })).collect();
         assert_eq!(rows.len(), 8);
         for pair in rows.windows(2) {
-            assert!(pair[1].foot.y < pair[0].foot.y && pair[1].scale < pair[0].scale && pair[1].clear < pair[0].clear);
+            assert!(pair[1].foot.y < pair[0].foot.y && pair[1].scale < pair[0].scale);
         }
+        // The two rows in front are both quite clear.
+        assert_eq!((rows[0].clear, rows[1].clear), (1.0, 1.0));
+        assert!(rows[1..].windows(2).all(|pair| pair[1].clear < pair[0].clear));
         assert_eq!(eye(0.0).see(Spot { row: 9.0, across: 0.0 }), None);
         assert_eq!(eye(5.0).see(Spot { row: 3.0, across: 0.0 }), None);
     }
