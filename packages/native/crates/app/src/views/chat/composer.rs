@@ -647,9 +647,13 @@ impl Composer {
                         .text_sm()
                         .when(heading, |row| row.text_xs().text_color(p.faint))
                         .when(!heading, |row| {
-                            row.cursor_pointer().hover(|row| row.bg(p.lifted)).on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| this.choose(ix, window, cx)).ok();
-                            })
+                            row.role(Role::ListBoxOption)
+                                .aria_selected(ix == selected)
+                                .cursor_pointer()
+                                .hover(|row| row.bg(p.lifted))
+                                .on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| this.choose(ix, window, cx)).ok();
+                                })
                         })
                         .when(ix == selected && !heading, |row| row.bg(p.lifted))
                         .child(div().flex_none().max_w_full().truncate().child(entry.label.clone()))
@@ -715,6 +719,8 @@ impl Composer {
             .id("status-strip")
             .role(Role::Button)
             .aria_label("Goal and to-do")
+            .tab_index(0)
+            .focus_visible(|row| row.bg(p.lifted))
             .cursor_pointer()
             .w_full()
             .h(px(22.))

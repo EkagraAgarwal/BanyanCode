@@ -365,6 +365,7 @@ impl Sessions {
                     .test_support()
                     .role(gpui_kit::Role::Button)
                     .aria_label(header.label.clone())
+                    .aria_expanded(!header.folded)
                     .size_full()
                     .px_3()
                     .items_center()
@@ -439,6 +440,8 @@ impl Sessions {
         let _ = window;
         h_flex()
             .id(SharedString::from(format!("session-{id}")))
+            .role(gpui_kit::Role::ListItem)
+            .aria_selected(selected)
             .group(group.clone())
             .size_full()
             .px_2()

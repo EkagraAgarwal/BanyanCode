@@ -211,6 +211,8 @@ impl Why {
                             .cursor_pointer()
                             .when(file.path == chosen, |row| row.bg(p.lifted))
                             .hover(|row| row.bg(p.lifted))
+                            .aria_selected(file.path == chosen)
+                            .focus_visible(|row| row.bg(p.lifted))
                             .tooltip(tip(file_words(file)))
                             .child(
                                 h_flex()
@@ -265,6 +267,8 @@ impl Why {
                     .text_color(if file.path == chosen { p.text } else { p.muted })
                     .when(file.path == chosen, |chip| chip.bg(p.lifted))
                     .hover(|chip| chip.text_color(p.text))
+                    .aria_selected(file.path == chosen)
+                    .focus_visible(|chip| chip.bg(p.lifted).text_color(p.text))
                     .tooltip(tip(format!("{}. {}", file.path, file_words(file))))
                     .child(split(&file.path).0)
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_file(&path, cx)))
@@ -473,6 +477,7 @@ impl Why {
                         .cursor_pointer()
                         .when(now, |step| step.bg(p.lifted))
                         .hover(|step| step.bg(p.lifted))
+                        .focus_visible(|step| step.bg(p.lifted))
                         .tooltip(tip("Go to this moment"))
                         .child(
                             h_flex()
@@ -502,10 +507,13 @@ impl Why {
                                 div()
                                     .id(("why-more", ix))
                                     .role(Role::Button)
+                                    .aria_label(if open { "Show less" } else { "Show all" })
+                                    .aria_expanded(open)
                                     .tab_index(0)
                                     .text_xs()
                                     .text_color(p.sky)
                                     .hover(|link| link.text_color(p.text))
+                                    .focus_visible(|link| link.text_color(p.text))
                                     .child(if open { "Show less" } else { "Show all" })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();

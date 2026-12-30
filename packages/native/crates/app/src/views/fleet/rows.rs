@@ -3,7 +3,7 @@
 use banyan_client::Id;
 use banyan_scene::tree::Growth;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Escape, Input};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -114,6 +114,13 @@ pub fn heading(subagents: usize) -> String {
     }
 }
 
+/// Subagents a message sent to all goes to: those working in the Working
+/// group. The lead, anyone waiting, done, stopped, from an earlier turn, or
+/// paused at the spending limit (which waits in Needs you) never gets it.
+pub(crate) fn tell_all_targets(rows: &[Row]) -> Vec<Id> {
+    rows.iter().filter(|row| row.group() == Group::Working).map(|row| row.card.id.clone()).collect()
+}
+
 /// How many agents may work at once, and what happens when that many do.
 fn slots_line(used: usize, slots: u32) -> String {
     let line = format!("{used} of {slots} slots in use");
@@ -214,6 +221,8 @@ impl Fleet {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut groups = Vec::new();
+        let playhead = self.state.read(cx).playhead.is_some();
+        let tell_count = tell_all_targets(rows).len();
         let working = rows.iter().filter(|row| row.card.working && !row.card.is_lead).count();
         let mut waiting = self.waiting(p, working, cx);
         for group in Group::ALL {
@@ -225,25 +234,60 @@ impl Fleet {
             let folds = group == Group::Earlier;
             let open = !folds || self.earlier_open;
             let icon = if open { IconName::ChevronDown } else { IconName::ChevronRight };
+            let tell = group == Group::Working && !playhead && tell_count >= 2;
             let title = h_flex()
                 .id(SharedString::from(format!("fleet-group-{group:?}")))
                 .gap_1()
                 .pb_2()
                 .text_sm()
                 .text_color(p.muted)
+                .when(tell, |title| title.items_center())
                 .when(folds, |title| {
                     title
                         .role(Role::Button)
+                        .aria_expanded(open)
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(|title| title.text_color(p.text))
+                        .focus_visible(|title| title.text_color(p.text))
                         .child(Icon::new(icon).size(px(14.)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.earlier_open = !this.earlier_open;
                             cx.notify();
                         }))
                 })
-                .child(title);
+                .child(title)
+                .when(tell, |title| {
+                    title.gap_2().child(
+                        Button::new("fleet-tell-all")
+                            .ghost()
+                            .small()
+                            .label("Tell all")
+                            .tooltip("Tell every subagent that is working")
+                            .track_focus(&self.tell_all_focus)
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.open_tell_all(tell_count, window, cx)),
+                            ),
+                    )
+                });
+            let field = (group == Group::Working && !playhead && self.tell_all_open).then(|| {
+                h_flex()
+                    .id("fleet-tell-all-field")
+                    .gap_2()
+                    .pb_2()
+                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tell_all(window, cx);
+                    }))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.tell_all_input).small()))
+                    .child(
+                        Button::new("fleet-tell-all-send")
+                            .small()
+                            .label("Send")
+                            .on_click(cx.listener(|this, _, window, cx| this.send_tell_all(window, cx))),
+                    )
+                    .into_any_element()
+            });
             let last = own.len() - 1;
             let list = own.into_iter().enumerate().map(|(ix, row)| self.row(p, row, ix == last, window, cx));
             let list: Vec<AnyElement> = if open { list.collect() } else { Vec::new() };
@@ -256,6 +300,7 @@ impl Fleet {
                 v_flex()
                     .pt_5()
                     .child(title)
+                    .children(field)
                     .when(open, |group| {
                         group.child(
                             v_flex()
@@ -358,6 +403,7 @@ impl Fleet {
             .tab_index(0)
             .cursor_pointer()
             .hover(|line| line.bg(p.lifted))
+            .focus_visible(|line| line.bg(p.lifted))
             .when(pointed, |line| line.bg(p.lifted))
             .on_hover(pointing(&self.state, card.id.clone()))
             .gap_3()
@@ -427,6 +473,7 @@ impl Fleet {
                     .gap_1()
                     .cursor_pointer()
                     .hover(|files| files.underline())
+                    .focus_visible(|files| files.underline())
                     .child(files.clone())
                     .child(div().text_color(p.leaf).child(format!("+{added}")))
                     .child(div().text_color(p.coral).child(format!("-{removed}")))
@@ -608,6 +655,49 @@ mod tests {
         assert_eq!(role(true, Some("build"), Some(("Muse Ember 1.1", Some("high")))), "Lead, Muse Ember 1.1 high");
         assert_eq!(role(false, Some("coder"), None), "Coder");
         assert_eq!(role(false, None, Some(("GPT", None))), "GPT");
+    }
+
+    fn row(id: &str, lead: bool, bucket: Bucket, earlier: bool) -> Row {
+        Row {
+            card: CardData {
+                id: Id::from(id),
+                is_lead: lead,
+                title: id.to_owned(),
+                task: String::new(),
+                agent: None,
+                model_label: String::new(),
+                words: String::new(),
+                quiet: None,
+                bucket,
+                working: bucket == Bucket::Working,
+                elapsed_ms: 0.0,
+                cost: 0.0,
+                context: None,
+                steps: Vec::new(),
+                step_count: 0,
+            },
+            role: String::new(),
+            folder: None,
+            earlier,
+        }
+    }
+
+    #[test]
+    fn tell_all_goes_only_to_working_subagents() {
+        let mut paused = row("ses_paused", false, Bucket::NeedsYou, false);
+        paused.card.words = "Paused at the spending limit".to_owned();
+        let rows = vec![
+            row("lead", true, Bucket::Working, false),
+            row("ses_a", false, Bucket::Working, false),
+            row("ses_waiting", false, Bucket::NeedsYou, false),
+            row("ses_b", false, Bucket::Working, false),
+            paused,
+            row("ses_done", false, Bucket::Done, false),
+            row("ses_stopped", false, Bucket::Stopped, false),
+            row("ses_earlier", false, Bucket::Working, true),
+        ];
+        assert_eq!(tell_all_targets(&rows), vec![Id::from("ses_a"), Id::from("ses_b")]);
+        assert!(tell_all_targets(&[]).is_empty());
     }
 
     #[test]

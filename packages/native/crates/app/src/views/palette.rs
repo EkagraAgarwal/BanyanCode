@@ -505,6 +505,8 @@ impl CommandPalette {
         };
         h_flex()
             .id(("palette-line", ix))
+            .role(gpui_kit::Role::ListBoxOption)
+            .aria_selected(ix == self.selected)
             .h(px(32.))
             .w_full()
             .px_2()

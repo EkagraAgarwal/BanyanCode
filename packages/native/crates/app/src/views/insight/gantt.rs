@@ -526,6 +526,7 @@ impl Gantt {
                     .rounded(p.corners.normal)
                     .cursor_pointer()
                     .hover(|cell| cell.bg(p.lifted))
+                    .focus_visible(|cell| cell.bg(p.lifted).text_color(p.text))
                     .text_xs()
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .child(kit::dot(if working {

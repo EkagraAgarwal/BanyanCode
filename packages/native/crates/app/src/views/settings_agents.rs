@@ -448,6 +448,7 @@ impl AgentsPage {
                     .cursor_pointer()
                     .text_sm()
                     .hover(|row| row.bg(p.lifted))
+                    .focus_visible(|row| row.bg(p.lifted))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(&owner, model.clone(), cx)))
                     .into_any_element(),

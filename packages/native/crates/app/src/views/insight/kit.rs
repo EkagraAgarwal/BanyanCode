@@ -86,6 +86,7 @@ pub fn row(id: impl Into<gpui_kit::ElementId>, label: impl Into<SharedString>, p
         .rounded(p.corners.normal)
         .cursor_pointer()
         .hover(|row| row.bg(p.lifted))
+        .focus_visible(|row| row.bg(p.lifted))
 }
 
 /// "$0.62", "$0.004", "$12.40".

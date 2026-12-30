@@ -203,15 +203,6 @@ impl ContextPanel {
         }
     }
 
-    fn toggle_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismissed = None;
-        if self.is_open() {
-            self.close(window, cx);
-        } else {
-            self.open(window, cx);
-        }
-    }
-
     fn open_xray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close(window, cx);
         Settings::change(cx, |settings| {
@@ -250,6 +241,7 @@ impl ContextPanel {
             .border_color(if open { p.line_strong } else { p.line })
             .when(open, |meter| meter.bg(p.lifted))
             .hover(|meter| meter.bg(p.lifted))
+            .focus_visible(|meter| meter.bg(p.lifted).border_color(p.line_strong))
             .cursor_pointer()
             .when(!open, |meter| {
                 meter.tooltip(|window, cx| Tooltip::new("What fills the context window").build(window, cx))
@@ -259,12 +251,8 @@ impl ContextPanel {
                 let share = used.unwrap();
                 meter.child(div().flex_none().w(px(32.)).text_sm().text_color(color).child(percent_text(share)))
             })
+            // Enter and Space reach on_click through the keyboard click GPUI sends a focused element.
             .on_click(cx.listener(|this, click: &ClickEvent, window, cx| this.toggle_click(click, window, cx)))
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" || event.keystroke.key == " " {
-                    this.toggle_key(window, cx);
-                }
-            }))
     }
 
     fn xray_button(&self, cx: &mut Context<Self>) -> AnyElement {
