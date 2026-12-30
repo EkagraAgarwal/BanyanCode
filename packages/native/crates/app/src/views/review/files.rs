@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IconName, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, SharedString, div, px, uniform_list};
@@ -197,6 +198,11 @@ impl Review {
             Status::Deleted => p.coral,
             Status::Modified => p.amber,
         };
+        let shared_tip = self
+            .shared
+            .iter()
+            .find(|shared| shared.path == file.path)
+            .map(|shared| format!("Changed by {}", self.editor_line(shared, cx)));
         h_flex()
             .id(SharedString::from(format!("file-{}", file.path)))
             .h(px(ROW))
@@ -208,6 +214,9 @@ impl Review {
             .cursor_pointer()
             .when(ix == self.file, |row| row.bg(p.lifted))
             .hover(|row| row.bg(p.raised))
+            .when_some(shared_tip, |row, tip| {
+                row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.open_file(ix, cx)))
             .child(div().w(px(12.)).flex_none().text_xs().text_color(tone).child(file.status.letter()))
             .when(self.running_edits.contains(&file.path), |row| {
