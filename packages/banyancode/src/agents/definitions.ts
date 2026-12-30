@@ -86,6 +86,9 @@ const BANYAN_TOOLS: readonly string[] = [
   "board",
 ]
 
+/** One plan and one to-do list per session (`src/plan`). Only the session that owns them may write. */
+const PLAN_TOOLS: readonly string[] = ["plan_write", "plan_edit", "plan_read", "todowrite"]
+
 /** Mesh tools (workstream 3f). Allowed explicitly so a `*: deny` base does not lock them out. */
 const MESH_TOOLS: readonly string[] = ["mesh_status", "mesh_control", "mesh_subscribe", "subagent_message", "shared_memory"]
 
@@ -191,6 +194,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         allow("subagent", "worker-local"),
         // Phase 2.5: pack excerpts and hand small edits to the local worker.
         allow("delegate_local"),
+        ...allows(PLAN_TOOLS),
         ...allows(BANYAN_TOOLS),
         ...allows(MESH_TOOLS),
       ],
@@ -209,6 +213,8 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         // after it, so plan files stay writable (v1 allowed both project dirs).
         allow("edit", ".banyancode/plans/*"),
         allow("edit", ".opencode/plans/*"),
+        ...allows(["plan_write", "plan_edit", "plan_read"]),
+        deny("todowrite"),
         // Plan is read-only, so it gets the graph readers but not the tools that
         // write files or run project scripts. A shell command can write anything.
         ...allows(["code_find", "repo", "change_check", "banyan_tool_search", "system_status", "systeminfo"]),
@@ -245,6 +251,8 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         deny("delegate_local"),
         allow("question"),
         allow("todowrite"),
+        allow("plan_read"),
+        ...denies(["plan_write", "plan_edit"]),
         ...allows(BANYAN_TOOLS),
         // Results and follow-ups travel through the `subagent` tool; notes are the only mesh tool a worker needs.
         ...denies(["mesh_status", "mesh_control", "mesh_subscribe", "subagent_message"]),
@@ -299,6 +307,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         deny("subagent"),
         deny("delegate_local"),
         ...denies(ACTING_TOOLS),
+        ...denies(PLAN_TOOLS),
         ...allows(["read", "grep", "glob", "webfetch", "websearch", "code_find", "repo", "shared_memory"]),
         ...ENV_READ_POLICY,
       ],
@@ -318,7 +327,7 @@ export const definitions = (maxSubagents: number): readonly AgentSpec[] => {
         allow("subagent", "reviewer"),
         allow("subagent", "worker-local"),
         allow("delegate_local"),
-        allow("todowrite"),
+        ...allows(PLAN_TOOLS),
         allow("question"),
         allow("goal"),
         ...allows(BANYAN_TOOLS),

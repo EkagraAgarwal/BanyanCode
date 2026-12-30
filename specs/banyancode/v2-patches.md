@@ -96,7 +96,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/test/upgrade.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
 | `packages/core/src/config.ts` | branding | derives the name/path from Product instead of the opencode literal | — |
 | `packages/core/src/config/discovery.ts` | branding | derives the name/path from Product instead of the opencode literal | — |
-| `packages/core/src/plugin/plan.ts` | branding | derives the name/path from Product instead of the opencode literal | — |
+| `packages/core/src/plugin/plan.ts` | branding | derives the name/path from Product instead of the opencode literal; plan mode writes the plan with BanyanCode's `plan_write` tool when it has it | — |
 | `packages/core/test/boot-work.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
 | `packages/core/test/config/command-subagent.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |
 | `packages/core/test/config/config.test.ts` | fix | test expectation follows the BanyanCode app dir, config names or BANYANCODE_* env | — |

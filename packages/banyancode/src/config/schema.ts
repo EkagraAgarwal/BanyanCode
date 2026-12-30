@@ -254,6 +254,10 @@ const infoFields = {
     description:
       "A whole-file read of an indexed code file longer than this many lines returns the file outline instead. Defaults to 800. Repeat the read for the raw text.",
   }),
+  banyancode_plans: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Let agents write an HTML plan and keep a to-do list, shown beside the chat. On by default; set to false to remove the plan tools and their guidance.",
+  }),
   banyancode_goal_evaluator_model: Schema.optional(Schema.String),
   banyancode_max_goal_iterations: Schema.optional(Schema.Number),
   banyancode_goal_max_time_ms: Schema.optional(Schema.Number),
