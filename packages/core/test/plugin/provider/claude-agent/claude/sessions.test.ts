@@ -48,6 +48,30 @@ describe("Claude sessions", () => {
     }),
   )
 
+  it.effect("a refused login ends the process, so the next message uses the new one", () =>
+    Effect.gen(function* () {
+      const refused = FakeClaude.expectTurn({ recording: "billing-error" })
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        {
+          ...refused,
+          replies: refused.replies.map((reply) =>
+            reply.type === "assistant" && reply.error ? { ...reply, error: "authentication_failed" } : reply,
+          ),
+        },
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+      ])
+      const test = yield* TestSessions.start(claude)
+      yield* TestSessions.reply(test.model, first)
+      yield* Effect.promise(() => claude.runs[0]!.closed)
+      expect(TestSessions.text(yield* TestSessions.reply(test.model, first))).toBe("COPPER-OTTER")
+      expect(claude.runs).toHaveLength(2)
+    }),
+  )
+
   it.effect("a missing Claude transcript is rebuilt from history, even after a rejected attachment", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([

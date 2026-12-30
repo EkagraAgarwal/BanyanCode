@@ -32,7 +32,11 @@ export function make() {
       limited && !failure ? `Claude Code subscription limit reached${window ? ` (${window})` : ""}.` : failure
     const reset = limited && rejected?.resetsAt ? ` Resets at ${new Date(rejected.resetsAt * 1000).toISOString()}.` : ""
     const billing = code === "billing_error" ? " Check your Claude plan and extra-usage settings." : ""
-    const text = limit + reset + billing
+    const login =
+      code === "authentication_failed" && !limit.includes("claude auth login")
+        ? `${/[.!?]$/.test(limit) || !limit ? "" : "."} Run \`claude auth login\` in a terminal, then send your message again.`
+        : ""
+    const text = (limit + reset + billing + login).trim()
 
     if (text) return new Error(text)
     if (status) return new Error(`Claude Code could not finish its reply (HTTP ${status})`)

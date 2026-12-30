@@ -528,3 +528,8 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/test/desktop.test.ts` | hook | covers the `desktop` command and its download | — |
 | `packages/cli/test/fixture/upgrade.ts` | hook | covers updates of an install made by the Windows setup program | — |
 | `packages/server/src/location.ts` | fix | waits 30 seconds instead of 5 for a folder's plugins; real setups take 10 to 20 | — |
+| `packages/core/src/integration.ts` | fix | connecting an outside login again reuses its connection and checks the login | — |
+| `packages/core/src/plugin/provider/claude-agent/claude/sessions.ts` | fix | a refused Claude login ends the process, so the next message reads the new login | — |
+| `packages/core/src/plugin/provider/claude-agent/language-model/claude-agent-error.ts` | fix | a refused Claude login says how to sign in again | — |
+| `packages/core/test/plugin/provider/claude-agent/claude/sessions.test.ts` | fix | covers the refused login | — |
+| `packages/core/test/plugin/provider/claude-agent/language-model/error.test.ts` | fix | covers the sign-in instruction | — |

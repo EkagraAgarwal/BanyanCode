@@ -10,13 +10,14 @@ use banyan_client::connections::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, Window, div, px};
 
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::theme::Palette;
+use crate::views::terminal::CLAUDE;
 
 const POLL: Duration = Duration::from_millis(900);
 
@@ -311,6 +312,12 @@ impl ConnectionsView {
             return;
         };
         let methods = integration.connect_methods();
+        // Connecting only records that the user chose Claude Code. A login it lost comes back through its own command.
+        if integration.id == CLAUDE && !integration.connections.is_empty() && !integration.connected() {
+            window.close_all_dialogs(cx);
+            self.state.update(cx, |state, cx| state.sign_in_to_claude(cx));
+            return;
+        }
         if methods.is_empty() {
             self.error = Some((
                 "connect".into(),
@@ -1130,24 +1137,32 @@ impl ConnectionsView {
                 .gap_2()
                 .items_center()
                 .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(summary));
-            let Some(credential) = connection.credential_id.clone() else { return row };
+            let help = connection.status_message.clone().filter(|_| connection.needs_auth);
+            let with_help = |row: Div| {
+                v_flex().gap_1().child(row).children(help.map(|help| div().text_sm().text_color(p.amber).child(help)))
+            };
+            let Some(credential) = connection.credential_id.clone() else { return with_help(row) };
             let scope = format!("cred-{credential}");
             let busy = self.pending.as_deref() == Some(scope.as_str());
             let confirming = self.confirm.as_deref() == Some(scope.as_str());
             let error = self.error_for(&scope).map(str::to_owned);
-            row.when_some(error, |row, message| row.child(div().text_sm().text_color(p.coral).child(message))).child(
-                Button::new(SharedString::from(format!("disconnect-{credential}")))
-                    .small()
-                    .ghost()
-                    .label(match (busy, confirming) {
-                        (true, _) => "Disconnecting...",
-                        (_, true) => "Really disconnect?",
-                        _ => "Disconnect",
-                    })
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.disconnect_credential(scope.clone(), credential.clone(), cx)
-                    })),
+            let row =
+                row.when_some(error, |row, message| row.child(div().text_sm().text_color(p.coral).child(message)));
+            with_help(
+                row.child(
+                    Button::new(SharedString::from(format!("disconnect-{credential}")))
+                        .small()
+                        .ghost()
+                        .label(match (busy, confirming) {
+                            (true, _) => "Disconnecting...",
+                            (_, true) => "Really disconnect?",
+                            _ => "Disconnect",
+                        })
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.disconnect_credential(scope.clone(), credential.clone(), cx)
+                        })),
+                ),
             )
         });
         v_flex()
@@ -1172,7 +1187,8 @@ impl ConnectionsView {
                     .when(methods.is_empty() && !connected, |row| {
                         row.children(env.map(|env| div().text_sm().text_color(p.muted).child(env)))
                     })
-                    .when(!methods.is_empty() && !signing_in, |row| {
+                    // Claude Code has one login, so there is no other account to add.
+                    .when(!methods.is_empty() && !signing_in && !(id == CLAUDE && integration.connected()), |row| {
                         let button = Button::new(SharedString::from(format!("connect-{id}"))).small().label(label);
                         let button = if connected && label == "Add another" { button.ghost() } else { button };
                         row.child(button.on_click(cx.listener(move |this, _, window, cx| {

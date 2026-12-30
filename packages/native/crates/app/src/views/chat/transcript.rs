@@ -169,6 +169,8 @@ struct Turn {
     cost: f64,
     files: Vec<SharedString>,
     seen: FxHashSet<String>,
+    /// The error its last reply already shows.
+    shown: Option<String>,
 }
 
 impl Turn {
@@ -182,6 +184,7 @@ impl Turn {
                 if message.time.completed.is_some_and(|done| until.is_some_and(|at| done > at)) {
                     return;
                 }
+                self.shown = assistant.error.as_ref().map(|error| error.message.clone());
                 self.cost += assistant.cost.unwrap_or_default();
                 for file in assistant.snapshot.iter().flat_map(|snapshot| &snapshot.files) {
                     if self.seen.insert(file.clone()) {
@@ -195,6 +198,7 @@ impl Turn {
 
     fn end(&mut self, message: &Message, outcome: Option<Outcome>, error: Option<&str>) -> Row {
         let turn = std::mem::take(self);
+        let error = error.filter(|error| turn.shown.as_deref() != Some(*error));
         let turn = if turn.partial { Turn::default() } else { turn };
         let seconds = turn.start.map(|start| (message.time.created - start) / 1000.0);
         let tone = match outcome {
@@ -578,7 +582,7 @@ fn tool_item(message: &Id, tool: &ToolPart, running_then: bool) -> Item {
 
 #[cfg(test)]
 mod tests {
-    use banyan_client::{MessageTime, PartTime, Snapshots};
+    use banyan_client::{MessageTime, PartTime, Snapshots, StructuredError};
     use serde_json::json;
 
     use super::*;
@@ -678,6 +682,25 @@ mod tests {
         let Some(Kind::End { text, files, .. }) = rows.last().map(|row| &row.kind) else { panic!("no end") };
         assert_eq!(&**text, "Done · 2m 14s · $0.50 · 1 file changed");
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn a_failure_is_told_once() {
+        let error = |text: &str| Some(StructuredError { message: text.into(), ..Default::default() });
+        let end = |shown: Option<StructuredError>| {
+            let mut reply = assistant("m1", 2_000.0, Vec::new());
+            let MessageBody::Assistant(body) = &mut reply.body else { panic!("not a reply") };
+            body.error = shown;
+            let idle = MessageBody::Idle { outcome: Some(Outcome::Failed), error: error("signed out") };
+            let rows = Builder::default().rows(&[reply, message("i", 7_000.0, idle)], true, None, None);
+            match rows.last().map(|row| &row.kind) {
+                Some(Kind::End { text, .. }) => text.to_string(),
+                _ => panic!("no end"),
+            }
+        };
+        assert_eq!(end(error("signed out")), "Failed");
+        assert_eq!(end(None), "Failed: signed out");
+        assert_eq!(end(error("another")), "Failed: signed out");
     }
 
     #[test]

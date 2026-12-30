@@ -93,6 +93,8 @@ pub enum Signal {
     Notice(SharedString),
     /// A session's goal changed or finished loading.
     Goal(Id),
+    /// Claude Code needs a new login, which its own command does in the terminal.
+    ClaudeSignIn,
 }
 
 pub struct AppState {
@@ -597,6 +599,11 @@ impl AppState {
             self.focus_on(Some(session.clone()), cx);
         }
         self.seek(at, cx);
+    }
+
+    /// The terminal shows itself once its tab is open, or it would open an empty shell first.
+    pub fn sign_in_to_claude(&mut self, cx: &mut Context<Self>) {
+        cx.emit(Signal::ClaudeSignIn);
     }
 
     pub fn done(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
