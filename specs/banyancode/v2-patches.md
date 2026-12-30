@@ -521,6 +521,10 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/cli/src/commands/handlers/desktop.ts` | hook | the `desktop` command | — |
 | `packages/cli/src/services/desktop.ts` | hook | finds, downloads, checks and starts the desktop app of the installed version | — |
 | `packages/cli/src/services/updater.ts` | hook | an install made by the Windows setup program updates through a newer setup | — |
+| `packages/cli/src/services/desktop-setup.ts` | hook | updates the app of the Windows setup program in place | — |
+| `packages/cli/src/commands/handlers/upgrade.ts` | hook | `banyancode upgrade` in a setup install runs the newer setup program | — |
+| `packages/cli/script/postinstall.mjs` | hook | an npm update also updates the app of the Windows setup program | — |
+| `packages/cli/test/desktop-setup.test.ts` | hook | covers that update | — |
 | `packages/cli/test/desktop.test.ts` | hook | covers the `desktop` command and its download | — |
 | `packages/cli/test/fixture/upgrade.ts` | hook | covers updates of an install made by the Windows setup program | — |
 | `packages/server/src/location.ts` | fix | waits 30 seconds instead of 5 for a folder's plugins; real setups take 10 to 20 | — |

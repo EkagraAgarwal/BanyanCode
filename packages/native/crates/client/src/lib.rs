@@ -11,6 +11,7 @@
 //! * [`seen`]: what happened in a session while the user was away.
 //! * [`demo`]: a scripted session that needs no server and no model.
 //! * [`stress`]: made-up sessions of any size, for timings and tests.
+//! * [`update`]: updates of an app the Windows setup program installed.
 //! * [`watch`]: pulse (stuck agents) and fuel (usage forecast), pure readings over the store.
 
 pub mod api;
@@ -35,6 +36,7 @@ pub mod session_tools;
 pub mod store;
 pub mod stress;
 pub mod todo;
+pub mod update;
 pub mod watch;
 
 pub use api::{Api, ApiError};

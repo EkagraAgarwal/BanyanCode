@@ -54,6 +54,34 @@ if (($desktopPath -join "`n") -notmatch [regex]::Escape((Join-Path $app "banyanc
   throw "banyancode desktop --path output '$desktopPath' does not name the installed desktop app"
 }
 
+# An in-place update must work while the program runs, and the running copy must live on.
+$home2 = Join-Path $env:TEMP "banyancode-inplace-home"
+New-Item -ItemType Directory -Force -Path $home2 | Out-Null
+$env:XDG_STATE_HOME = $home2; $env:XDG_DATA_HOME = $home2; $env:XDG_CONFIG_HOME = $home2; $env:XDG_CACHE_HOME = $home2
+$running = Start-Process -FilePath (Join-Path $app "banyancode.exe") -ArgumentList "serve", "--port", "47999" -PassThru -WindowStyle Hidden
+$deadline = (Get-Date).AddSeconds(60)
+while ((Get-Date) -lt $deadline -and -not (Get-NetTCPConnection -LocalPort 47999 -State Listen -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 500 }
+if ($running.HasExited) { throw "banyancode serve exited with code $($running.ExitCode) before the in-place update" }
+$marker2 = Join-Path $app "banyancode-setup.json"
+$wanted = Get-Content $marker2 -Raw
+Set-Content -Path $marker2 -Value '{"installer":"windows-setup","version":"0.0.1"}' -Encoding ascii
+Remove-Item $desktopShortcut
+$inPlaceArguments = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/INPLACE=1", "/DIR=$app")
+$inPlace = Start-Process -FilePath $setupPath -ArgumentList $inPlaceArguments -Wait -PassThru
+if ($inPlace.ExitCode -ne 0) { throw "In-place setup exited with code $($inPlace.ExitCode)" }
+if ($running.HasExited) { throw "The in-place update stopped the running program" }
+if ((Get-Content $marker2 -Raw) -ne $wanted) { throw "The in-place update did not replace banyancode-setup.json" }
+if (@(Get-ChildItem $app -Filter "banyancode.exe.old-*").Count -ne 1) { throw "The running copy was not set aside" }
+if (Test-Path $desktopShortcut) { throw "The in-place update brought back a removed desktop shortcut" }
+& (Join-Path $app "banyancode.exe") --version | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "banyancode --version failed after the in-place update" }
+Stop-Process -Id $running.Id -Force
+$running.WaitForExit()
+# With nothing running, the next update clears what the last one set aside.
+$again = Start-Process -FilePath $setupPath -ArgumentList $inPlaceArguments -Wait -PassThru
+if ($again.ExitCode -ne 0) { throw "Second in-place setup exited with code $($again.ExitCode)" }
+if (@(Get-ChildItem $app -Filter "*.old-*").Count -ne 0) { throw "Old copies were left behind" }
+
 $uninstall = Start-Process -FilePath (Join-Path $app "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
 if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstall.ExitCode)" }
 

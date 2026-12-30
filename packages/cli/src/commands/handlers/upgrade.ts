@@ -2,6 +2,7 @@ import { intro, log, outro, spinner } from "@clack/prompts"
 import { Effect, Option } from "effect"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
+import { DesktopSetup } from "../../services/desktop-setup"
 import { Updater } from "../../services/updater"
 import { handlePromptErrors } from "../../ui/prompt"
 import { OPENCODE_VERSION } from "../../version"
@@ -15,8 +16,15 @@ export default Runtime.handler(
       intro("Upgrade")
       const updater = yield* Updater.Service
       if (updater.setupInstalled && Option.isNone(input.method)) {
-        log.error(Updater.setupUpdateMessage)
-        outro("Update stopped")
+        const target = (Option.getOrUndefined(input.target) ?? (yield* updater.latest("npm"))).trim().replace(/^v/, "")
+        const progress = spinner()
+        progress.start(`Updating to ${target}...`)
+        const result = yield* Effect.tryPromise({
+          try: () => DesktopSetup.update({ target }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        }).pipe(Effect.tapError(() => Effect.sync(() => progress.stop("Update failed", 1))))
+        progress.stop(DesktopSetup.describe(result))
+        outro("Done")
         return
       }
       const method = Option.getOrUndefined(input.method) ?? (yield* updater.method())
