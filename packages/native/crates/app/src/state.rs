@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use banyan_client::api::{CreateSession, Delivery, Prompt, SessionQuery};
 use banyan_client::goal::{self, GoalState};
+use banyan_client::plan::PlanState;
 use banyan_client::{
     Api, Change, Event, Id, Millis, StreamItem, demo, discovery, events, model::*, session_tools, store::Store,
 };
@@ -55,6 +56,7 @@ pub enum Connection {
 pub enum Stage {
     #[default]
     Grove,
+    Plan,
     Map,
     Fleet,
     Review,
@@ -63,8 +65,9 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [(Self, &'static str); 6] = [
+    pub const ALL: [(Self, &'static str); 7] = [
         (Self::Grove, "Grove"),
+        (Self::Plan, "Plan"),
         (Self::Map, "Code map"),
         (Self::Fleet, "Agents"),
         (Self::Review, "Review"),
@@ -93,6 +96,8 @@ pub enum Signal {
     Notice(SharedString),
     /// A session's goal changed or finished loading.
     Goal(Id),
+    /// A session's plan or to-do list changed or finished loading.
+    Plan(Id),
     /// Claude Code needs a new login, which its own command does in the terminal.
     ClaudeSignIn,
 }
@@ -145,6 +150,10 @@ pub struct AppState {
     /// Counts goal loads and changes, so a slow fetch never overwrites a newer change.
     goal_turns: HashMap<Id, u64>,
     goal_clock: u64,
+    /// Each session's plan and to-do list from the plan plugin, absent when it has neither.
+    plans: HashMap<Id, Arc<PlanState>>,
+    /// Counts plan changes, so a slow fetch never overwrites a newer change.
+    plan_turns: HashMap<Id, u64>,
 }
 
 impl EventEmitter<Signal> for AppState {}
@@ -185,6 +194,8 @@ impl AppState {
             goals: HashMap::new(),
             goal_turns: HashMap::new(),
             goal_clock: 0,
+            plans: HashMap::new(),
+            plan_turns: HashMap::new(),
         };
         match source {
             Source::Demo => {
@@ -256,12 +267,7 @@ impl AppState {
     /// Asks the goal plugin for a session's goal. A service without the plugin shows no goal.
     pub fn load_goal(&mut self, id: Id, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
-        let directory = self
-            .store
-            .session(&id)
-            .map(|session| session.info.location.directory.clone())
-            .filter(|directory| !directory.is_empty())
-            .or_else(|| (!self.directory.is_empty()).then(|| self.directory.clone()));
+        let directory = self.directory_of(&id);
         self.goal_clock += 1;
         let turn = self.goal_clock;
         self.goal_turns.insert(id.clone(), turn);
@@ -312,6 +318,110 @@ impl AppState {
         cx.emit(Signal::Goal(id));
     }
 
+    pub fn plan(&self, id: &Id) -> Option<Arc<PlanState>> {
+        self.plans.get(id).cloned()
+    }
+
+    /// Asks the plan plugin for a session's plan. A service without the plugin shows none.
+    pub fn load_plan(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let directory = self.directory_of(&id);
+        let turn = self.plan_turns.get(&id).copied().unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let input = serde_json::json!({ "sessionID": id.as_ref() });
+            let answer = api.rpc::<serde_json::Value>(directory, "banyancode.plan", "get", input).await;
+            this.update(cx, |state, cx| {
+                // A change heard since then is newer than this answer.
+                if state.plan_turns.get(&id).copied().unwrap_or_default() == turn {
+                    state.put_plan(id, answer.as_ref().unwrap_or(&serde_json::Value::Null), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether the service has answered about this session's plan, even with none.
+    pub fn plan_known(&self, id: &Id) -> bool {
+        self.api.is_none() || self.plan_turns.contains_key(id)
+    }
+
+    fn put_plan(&mut self, id: Id, value: &serde_json::Value, cx: &mut Context<Self>) {
+        *self.plan_turns.entry(id.clone()).or_default() += 1;
+        let state = PlanState::parse(value);
+        if state == PlanState::default() {
+            self.plans.remove(&id);
+        } else {
+            self.plans.insert(id.clone(), Arc::new(state));
+        }
+        cx.emit(Signal::Plan(id));
+        cx.notify();
+    }
+
+    /// Records that the user agrees with the plan as it is now, and tells an agent that waits for it to go on.
+    /// An agent already at work keeps going and only the mark changes.
+    pub fn approve_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.active.clone() else { return };
+        let Some(version) = self.plans.get(&root).and_then(|state| state.plan.as_ref()).map(|plan| plan.version) else {
+            return;
+        };
+        let waiting = self.store.session(&root).is_some_and(|session| !session.run.is_live());
+        if self.demo.is_some() {
+            if let Some(plan) = self.plans.get_mut(&root).and_then(|state| Arc::make_mut(state).plan.as_mut()) {
+                plan.approved = Some(version);
+            }
+            cx.emit(Signal::Plan(root));
+            return cx.notify();
+        }
+        let directory = self.directory_of(&root);
+        let input = serde_json::json!({ "sessionID": root.as_ref(), "version": version });
+        self.attempt(
+            "approve the plan",
+            cx,
+            |api| api.rpc::<serde_json::Value>(directory, "banyancode.plan", "approve", input),
+            move |state, answer, cx| {
+                let Ok(value) = answer else { return };
+                state.put_plan(root.clone(), &value, cx);
+                if waiting {
+                    state.carry_out(root, cx);
+                }
+            },
+        );
+    }
+
+    /// Sends the go-ahead. The plan agent may not edit files, so another one has to carry the plan out.
+    fn carry_out(&mut self, id: Id, cx: &mut Context<Self>) {
+        let prompt = Prompt { text: "I approve the plan. Carry it out.".to_owned(), ..Default::default() };
+        let send = move |state: &mut Self, id: Id, cx: &mut Context<Self>| {
+            let (done, _) = oneshot::channel();
+            state.deliver(id, VecDeque::from([(prompt, done)]), cx);
+        };
+        let planning = self.store.session(&id).is_some_and(|session| session.info.agent.as_deref() == Some("plan"));
+        if !planning {
+            return send(self, id, cx);
+        }
+        let agent = id.clone();
+        self.attempt(
+            "switch to the build agent",
+            cx,
+            move |api| api.switch_agent(&agent, "build"),
+            move |state, answer, cx| {
+                if answer.is_ok() {
+                    send(state, id, cx);
+                }
+            },
+        );
+    }
+
+    /// The folder a session works in, which is where the service runs its plugins.
+    fn directory_of(&self, id: &Id) -> Option<String> {
+        self.store
+            .session(id)
+            .map(|session| session.info.location.directory.clone())
+            .filter(|directory| !directory.is_empty())
+            .or_else(|| (!self.directory.is_empty()).then(|| self.directory.clone()))
+    }
+
     /// The open session and all its subagents, parents before children.
     pub fn family(&self) -> Vec<Id> {
         self.active.as_ref().map_or_else(Vec::new, |id| self.store.family(id))
@@ -335,6 +445,9 @@ impl AppState {
         }
         if let Some(shown) = self.shown().cloned() {
             self.load_goal(shown, cx);
+        }
+        if let Some(root) = self.active.clone() {
+            self.load_plan(root, cx);
         }
         cx.emit(Signal::Active);
         cx.notify();
@@ -894,6 +1007,12 @@ impl AppState {
             {
                 self.hear_goal(data, cx);
             }
+            if let Change::Rpc { name, data } = &change
+                && name == "banyancode.plan.changed"
+                && let Some(id) = data.get("sessionID").and_then(serde_json::Value::as_str)
+            {
+                self.put_plan(id.into(), data.get("state").unwrap_or(&serde_json::Value::Null), cx);
+            }
             // A subagent that starts while its lead is open belongs on the tree at once.
             if change == Change::Sessions {
                 for id in self.family() {
@@ -931,6 +1050,8 @@ impl AppState {
     fn forget(&mut self, id: &str, cx: &mut Context<Self>) {
         self.goals.remove(id);
         self.goal_turns.remove(id);
+        self.plans.remove(id);
+        self.plan_turns.remove(id);
         if self.active.as_deref() == Some(id) {
             return self.close(cx);
         }
@@ -975,6 +1096,7 @@ impl AppState {
         self.store.set_active(&running);
         self.connection = Connection::Demo;
         let active = seed.active.clone();
+        self.plans.insert(active.clone(), Arc::new(PlanState::parse(&seed.plan)));
         self.demo = Some(Arc::new(seed));
         self.open(active, cx);
         self.play(demo::script(at), cx);
@@ -1005,6 +1127,9 @@ impl AppState {
         }
         if let Some(shown) = self.shown().cloned() {
             self.load_goal(shown, cx);
+        }
+        if let Some(root) = self.active.clone() {
+            self.load_plan(root, cx);
         }
     }
 

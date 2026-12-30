@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::resizable::resize_handle;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Axis, Bounds, DragMoveEvent, Empty, Entity, FocusHandle, Global, KeyDownEvent, Pixels, Role,
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::own::{self, Command, Feature};
 use crate::settings::Settings;
-use crate::shell::{ShowFleet, ShowGrove, ShowInsight, ShowMap, ShowReview, ShowTerminal};
+use crate::shell::{ShowFleet, ShowGrove, ShowInsight, ShowMap, ShowPlan, ShowReview, ShowTerminal};
 use crate::state::{AppState, Signal, Stage};
 use crate::theme::Palette;
 
@@ -72,6 +72,7 @@ impl Default for Options {
 fn key(stage: Stage) -> &'static str {
     match stage {
         Stage::Grove => "grove",
+        Stage::Plan => "plan",
         Stage::Map => "map",
         Stage::Fleet => "agents",
         Stage::Review => "review",
@@ -87,6 +88,7 @@ fn label(stage: Stage) -> &'static str {
 fn icon(stage: Stage) -> IconName {
     match stage {
         Stage::Grove => IconName::TreePine,
+        Stage::Plan => IconName::ListTodo,
         Stage::Map => IconName::Building2,
         Stage::Fleet => IconName::Bot,
         Stage::Review => IconName::FileDiff,
@@ -276,13 +278,14 @@ pub fn around(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let p = Palette::of(cx);
     let column = |row: AnyElement, view: AnyElement| {
+        let row = div().flex_none().border_b_1().border_color(p.line).child(row);
         v_flex().size_full().min_w_0().min_h_0().child(row).child(div().flex_1().min_h_0().child(view))
     };
     if !own::is_on(Settings::get(cx), KEY) || !cx.has_global::<Sides>() {
         return column(row, view(main)).into_any_element();
     }
-    let p = Palette::of(cx);
     let options = options(cx);
     let Sides { main_focus, other_focus, divider_focus, size, .. } = cx.global::<Sides>();
     let (main_focus, other_focus, divider_focus) = (main_focus.clone(), other_focus.clone(), divider_focus.clone());
@@ -299,7 +302,7 @@ pub fn around(
     let Some(other) = options.beside(main) else {
         let short = size.width > px(0.) && f32::from(size.width) < NAMES + 74.0;
         let row =
-            if short { h_flex().h(px(48.)).px_3().child(tabs(state, main, main, true, p, cx)).into_any() } else { row };
+            if short { h_flex().h(px(40.)).px_1().child(tabs(state, main, main, true, p)).into_any() } else { row };
         let buttons = h_flex()
             .flex_none()
             .pr_3()
@@ -318,7 +321,7 @@ pub fn around(
     };
 
     let row = if fit.short_main {
-        h_flex().h(px(48.)).flex_none().px_3().child(tabs(state, main, main, true, p, cx)).into_any_element()
+        h_flex().h(px(40.)).flex_none().px_1().child(tabs(state, main, main, true, p)).into_any_element()
     } else {
         row
     };
@@ -326,11 +329,12 @@ pub fn around(
     let (down, turns) = (options.down, f32::from(size.width) >= SIDE * 2.0);
     let swap_icon = if fit.down { IconName::ArrowUpDown } else { IconName::ArrowLeftRight };
     let other_row = h_flex()
-        .h(px(if fit.down { 42. } else { 48. }))
+        .h(px(40.))
         .flex_none()
-        .px_3()
+        .pl_1()
+        .pr_3()
         .gap(px(2.))
-        .child(tabs(state, other, main, fit.short_other, p, cx))
+        .child(tabs(state, other, main, fit.short_other, p))
         .child(div().flex_1())
         .child(button("split-swap", swap_icon, "Swap sides").on_click(on(state, swap)))
         // Where side by side does not fit, turning would change nothing.
@@ -367,8 +371,9 @@ pub fn around(
             choose(&state, stage, cx);
         }
     };
-    let (grove, map, fleet, review, terminal, insight) = (
+    let (grove, plan, map, fleet, review, terminal, insight) = (
         pick(Stage::Grove),
+        pick(Stage::Plan),
         pick(Stage::Map),
         pick(Stage::Fleet),
         pick(Stage::Review),
@@ -385,6 +390,7 @@ pub fn around(
         .min_h_0()
         // The stage shortcuts act on the side that has the keyboard.
         .on_action(move |_: &ShowGrove, window, cx| grove(window, cx))
+        .on_action(move |_: &ShowPlan, window, cx| plan(window, cx))
         .on_action(move |_: &ShowMap, window, cx| map(window, cx))
         .on_action(move |_: &ShowFleet, window, cx| fleet(window, cx))
         .on_action(move |_: &ShowReview, window, cx| review(window, cx))
@@ -449,7 +455,7 @@ fn button(id: &'static str, icon: IconName, tip: &'static str) -> Button {
 }
 
 /// The tabs of one side, in the shell's style. `main` tells which side they belong to.
-fn tabs(state: &Entity<AppState>, current: Stage, main: Stage, short: bool, p: Palette, cx: &App) -> impl IntoElement {
+fn tabs(state: &Entity<AppState>, current: Stage, main: Stage, short: bool, p: Palette) -> impl IntoElement {
     let is_main = current == main;
     let tabs = Stage::ALL.map(|(stage, _)| {
         let active = stage == current;
@@ -462,22 +468,22 @@ fn tabs(state: &Entity<AppState>, current: Stage, main: Stage, short: bool, p: P
             .aria_label(spoken)
             .aria_selected(active)
             .tab_index(0)
-            .h(px(30.))
+            .h(px(40.))
             .flex()
             .items_center()
-            .rounded(cx.theme().radius)
             .text_sm()
             .cursor_pointer()
+            .border_b_2()
+            .border_color(if active { p.text } else { gpui_kit::transparent_black() })
             .text_color(if active { p.text } else { p.muted })
-            .when(active, |tab| tab.bg(p.bg))
             .hover(|tab| tab.text_color(p.text))
-            .focus_visible(|tab| tab.bg(p.bg));
+            .focus_visible(|tab| tab.bg(p.lifted));
         let tab = if short && !active {
             tab.px_2()
                 .child(Icon::new(icon(stage)).size(px(15.)))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
         } else {
-            tab.px_3().child(name)
+            tab.px(px(11.)).child(name)
         };
         tab.on_click(move |_, _, cx| {
             if is_main {
@@ -487,15 +493,7 @@ fn tabs(state: &Entity<AppState>, current: Stage, main: Stage, short: bool, p: P
         })
         .test_support()
     });
-    h_flex()
-        .flex_none()
-        .p(px(3.))
-        .gap(px(2.))
-        .rounded(cx.theme().radius_lg)
-        .bg(Palette::sheer(p.lifted, cx))
-        .border_1()
-        .border_color(p.line_strong)
-        .children(tabs)
+    h_flex().flex_none().children(tabs)
 }
 
 #[cfg(test)]

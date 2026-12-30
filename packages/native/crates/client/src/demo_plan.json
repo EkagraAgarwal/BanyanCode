@@ -1,0 +1,109 @@
+{
+  "plan": {
+    "title": "Passkey sign-in for Harbor",
+    "summary": "<p>Berth owners can sign in with a fingerprint or a face instead of waiting for an email. Email links keep working for everyone else.</p>",
+    "version": 1,
+    "approved": 1,
+    "updatedAt": 0,
+    "sections": [
+      {
+        "id": "overview",
+        "title": "How sign-in will work",
+        "step": false,
+        "version": 1,
+        "html": "<div class=\"flow\"><div>Berth owner<small>touches the sensor</small></div><div>Browser<small>signs the challenge</small></div><div>Server<small>checks the key</small></div><div>Session cookie<small>records how they signed in</small></div></div><svg viewBox=\"0 0 640 176\"><title>Both ways of signing in end in the same session cookie</title><defs><marker id=\"a\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0L10 5L0 10z\" fill=\"var(--muted)\"/></marker></defs><g fill=\"var(--fill)\" stroke=\"var(--line)\"><rect x=\"1\" y=\"14\" width=\"150\" height=\"52\" rx=\"4\"/><rect x=\"1\" y=\"110\" width=\"150\" height=\"52\" rx=\"4\"/><rect x=\"245\" y=\"14\" width=\"150\" height=\"52\" rx=\"4\" stroke=\"var(--accent)\"/><rect x=\"245\" y=\"110\" width=\"150\" height=\"52\" rx=\"4\"/><rect x=\"489\" y=\"62\" width=\"150\" height=\"52\" rx=\"4\"/></g><g fill=\"none\" stroke=\"var(--muted)\" stroke-width=\"1.5\" marker-end=\"url(#a)\"><path d=\"M151 40H243\"/><path d=\"M151 136H243\"/><path d=\"M395 40H442V82H487\"/><path d=\"M395 136H442V96H487\"/></g><g text-anchor=\"middle\" font-size=\"14\"><text x=\"76\" y=\"45\">Passkey button</text><text x=\"76\" y=\"141\">Email link form</text><text x=\"320\" y=\"37\">passkey-routes.ts</text><text x=\"320\" y=\"56\" font-size=\"12\" fill=\"var(--accent)\">new</text><text x=\"320\" y=\"141\">password-login.ts</text><text x=\"564\" y=\"85\">createSession</text><text x=\"564\" y=\"103\" font-size=\"12\" fill=\"var(--muted)\">one cookie for both</text></g></svg>"
+      },
+      {
+        "id": "routes",
+        "title": "Add the server routes",
+        "step": true,
+        "version": 1,
+        "html": "<p>Two routes register a passkey and two sign in with one. The challenge lives in the session for two minutes, so a copied answer is useless later.</p><table><tr><th>Route</th><th>What it does</th></tr><tr><td><code>POST /register/options</code></td><td>Starts registration for the signed-in owner</td></tr><tr><td><code>POST /register</code></td><td>Checks the answer and stores the public key</td></tr><tr><td><code>POST /login/options</code></td><td>Starts sign-in, without saying which emails exist</td></tr><tr><td><code>POST /login</code></td><td>Checks the signature and calls <code>createSession</code></td></tr></table><details><summary>What is stored for each passkey</summary><pre><code class=\"language-typescript\">type Passkey = {\n  credentialId: string\n  publicKey: Uint8Array\n  signCount: number\n  createdAt: Date\n}</code></pre></details>"
+      },
+      {
+        "id": "sheet",
+        "title": "Add the button to the sign-in sheet",
+        "step": true,
+        "version": 1,
+        "html": "<p>The passkey button goes on top and the email form stays below it. A browser without passkeys never sees the button.</p><p>Checked with <code>bun test src/components</code> and by signing in with a virtual authenticator.</p>"
+      },
+      {
+        "id": "cookie",
+        "title": "Update every reader of the session cookie",
+        "step": true,
+        "version": 1,
+        "html": "<p>The cookie gains a field that says how the owner signed in. Three places read it today: the middleware, the sign-out handler and the night job that expires sessions.</p>"
+      },
+      {
+        "id": "check",
+        "title": "Review and check",
+        "step": true,
+        "version": 1,
+        "html": "<ul><li>The full test suite passes.</li><li>A reviewer reads the routes for replay and origin mistakes.</li><li>Signing in by email still works with passkeys switched off.</li></ul>"
+      },
+      {
+        "id": "choice",
+        "title": "Keep email links or not",
+        "step": false,
+        "version": 1,
+        "html": "<div class=\"cards\"><div class=\"pick\"><h4>Keep both</h4><p>Owners on old phones are not locked out. Costs one more form to maintain.</p></div><div><h4>Passkeys only</h4><p>Less code, but about one owner in seven could not sign in today.</p></div></div>"
+      },
+      {
+        "id": "effort",
+        "title": "Where the work is",
+        "step": false,
+        "version": 1,
+        "html": "<table><tr><th>Part</th><th>Share of the change</th><th>Files</th></tr><tr><td>Server routes</td><td><meter value=\"6\" max=\"10\"></meter></td><td>4</td></tr><tr><td>Sign-in sheet</td><td><meter value=\"3\" max=\"10\"></meter></td><td>2</td></tr><tr><td>Cookie readers</td><td><meter value=\"1\" max=\"10\"></meter></td><td>3</td></tr></table>"
+      },
+      {
+        "id": "risks",
+        "title": "What could go wrong",
+        "step": false,
+        "version": 1,
+        "html": "<div class=\"risk\"><p>Passkeys belong to one domain. If Harbor moves to another address, every owner has to register again.</p></div>"
+      }
+    ]
+  },
+  "todos": [
+    {
+      "content": "Write the registration and sign-in routes",
+      "status": "in_progress",
+      "section": "routes"
+    },
+    {
+      "content": "Store credential id, public key and counter",
+      "status": "completed",
+      "section": "routes"
+    },
+    {
+      "content": "Add the passkey button and its error state",
+      "status": "in_progress",
+      "section": "sheet"
+    },
+    {
+      "content": "Hide the button without browser support",
+      "status": "pending",
+      "section": "sheet"
+    },
+    {
+      "content": "Find every reader of the session cookie",
+      "status": "completed",
+      "section": "cookie"
+    },
+    {
+      "content": "Read the new field in the middleware",
+      "status": "pending",
+      "section": "cookie"
+    },
+    {
+      "content": "Run the full test suite",
+      "status": "pending",
+      "section": "check"
+    },
+    {
+      "content": "Review the routes for replay mistakes",
+      "status": "pending",
+      "section": "check"
+    }
+  ]
+}

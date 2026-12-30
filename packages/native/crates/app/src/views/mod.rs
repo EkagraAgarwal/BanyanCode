@@ -10,6 +10,7 @@ pub mod insight;
 pub mod map;
 pub mod model_list;
 pub mod palette;
+pub mod plan;
 pub mod progress;
 pub mod review;
 pub mod session_tools;

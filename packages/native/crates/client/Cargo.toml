@@ -17,7 +17,9 @@ async-channel = "2"
 base64 = "0.22"
 dirs = "6"
 futures = "0.3"
+html5ever = "0.27"
 indexmap = { version = "2", features = ["serde"] }
+markup5ever_rcdom = "0.3"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
 rustc-hash = "2"

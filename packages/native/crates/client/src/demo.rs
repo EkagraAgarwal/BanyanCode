@@ -30,6 +30,8 @@ pub struct Seed {
     pub edges: Vec<GraphEdge>,
     /// Working tree changes, as unified diffs.
     pub diffs: Vec<FileDiff>,
+    /// The open session's plan and to-do list, as the plan plugin sends them.
+    pub plan: Value,
 }
 
 /// One event and how long to wait before it, in milliseconds.
@@ -119,7 +121,43 @@ pub fn seed(now: Millis) -> Seed {
         nodes,
         edges,
         diffs: diffs(),
+        plan: plan(now - 29.0 * MINUTE),
     }
+}
+
+fn plan(updated: Millis) -> Value {
+    let mut state: Value = serde_json::from_str(include_str!("demo_plan.json")).unwrap_or_default();
+    state["plan"]["updatedAt"] = json!(updated);
+    state
+}
+
+/// The plan as the work goes on: items finish, and what the scout found changes one step.
+fn plan_beats(builder: &mut Builder, now: Millis) {
+    let mut state = plan(now - 29.0 * MINUTE);
+    let mut send = |at: u64, done: &[usize], started: &[usize], found: bool| {
+        for ix in done {
+            state["todos"][*ix]["status"] = json!("completed");
+        }
+        for ix in started {
+            state["todos"][*ix]["status"] = json!("in_progress");
+        }
+        if found {
+            let step = &mut state["plan"]["sections"][3];
+            step["html"] = json!(
+                "<p>The cookie gains a field that says how the owner signed in. Four places read it, one more than planned: the middleware, the sign-out handler, the night job that expires sessions, and the harbour master's export.</p><div class=\"note\"><p>The export treats an unknown field as an error, so it has to change first.</p></div>"
+            );
+            step["version"] = json!(2);
+            state["plan"]["version"] = json!(2);
+            state["plan"]["updatedAt"] = json!(now + at as f64);
+            state["plan"]["note"] =
+                json!("The scout found a fourth reader of the cookie, the harbour master's export.");
+        }
+        builder.push(at, "rpc.banyancode.plan.changed", json!({ "sessionID": LEAD, "state": state }));
+    };
+    send(8_500, &[0], &[5], false);
+    send(16_000, &[], &[], true);
+    send(39_500, &[2, 5], &[3], false);
+    send(60_000, &[3], &[6, 7], false);
 }
 
 fn id(value: &str) -> Id {
@@ -2861,6 +2899,7 @@ pub fn script(now: Millis) -> Vec<Beat> {
     usage(&mut b, closing_end + 900, LEAD, 1.46, tokens(383_000.0, 14_220.0, 62_100.0, 259_000.0, 17_400.0));
     execution(&mut b, closing_end + 1_200, LEAD, "session.execution.succeeded");
 
+    plan_beats(&mut b, now);
     b.finish()
 }
 

@@ -13,8 +13,9 @@ use crate::views::{chat::Chat, map::CodeMap};
 const TRIES: usize = 80;
 const PAUSE: Duration = Duration::from_millis(150);
 
-const VIEWS: [(Stage, &str); 5] = [
+const VIEWS: [(Stage, &str); 6] = [
     (Stage::Grove, "grove"),
+    (Stage::Plan, "plan"),
     (Stage::Map, "map"),
     (Stage::Fleet, "agents"),
     (Stage::Review, "review"),

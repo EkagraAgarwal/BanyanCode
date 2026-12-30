@@ -275,8 +275,9 @@ impl Render for Links {
         let Some(note) = &self.note else { return div().into_any_element() };
         let p = Palette::of(cx);
         let settings = Settings::get(cx);
+        let agents = self.reach.state.read(cx).family().len();
         let left = if settings.show_sessions { 250. } else { 0. } + 12.;
-        let bottom = if settings.show_timeline { 116. } else { 0. } + 12.;
+        let bottom = crate::shell::timeline_height(settings, agents) + 12.;
         // Stays over the stage: the chat may hold a question that must not be covered.
         let chat = if settings.show_chat { settings.chat_width } else { 0. };
         let room = window.viewport_size().width - px(left + 12. + chat);

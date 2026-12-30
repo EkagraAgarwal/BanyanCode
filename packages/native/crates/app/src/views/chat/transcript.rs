@@ -30,6 +30,8 @@ pub struct Call {
     pub stats: Option<(u32, u32)>,
     pub live: bool,
     pub failed: Option<SharedString>,
+    /// The call wrote the plan or the to-do list, which have a view of their own.
+    pub plans: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -383,6 +385,10 @@ fn build(message: &Message, until: Option<Millis>) -> Vec<(SharedString, Rc<Item
         }
         MessageBody::Synthetic { text, description } => match description {
             Some(title) => one(Item::Brief { title: title.clone().into(), text: text.clone().into() }),
+            // Written for the model. Its first line is a bare tag.
+            None if text.trim_start().starts_with("<system-reminder>") => {
+                note("Instructions updated".to_owned(), Some(text), Tone::Quiet)
+            }
             None => note(first_line(text), Some(text), Tone::Quiet),
         },
         MessageBody::System { text, description } => {
@@ -408,6 +414,7 @@ fn build(message: &Message, until: Option<Millis>) -> Vec<(SharedString, Rc<Item
                         .to_owned()
                         .into()
                 }),
+                plans: false,
             }))
         }
         MessageBody::Compaction { status, summary, .. } => {
@@ -566,6 +573,7 @@ fn tool_item(message: &Id, tool: &ToolPart, running_then: bool) -> Item {
         stats: if live || kind != ToolKind::Edit { None } else { changes(tool.state.metadata()) },
         live,
         failed: failed.map(Into::into),
+        plans: matches!(tool.name.as_str(), "plan_write" | "plan_edit" | "todowrite"),
     };
     if kind != ToolKind::Agent {
         return Item::Tool(call);

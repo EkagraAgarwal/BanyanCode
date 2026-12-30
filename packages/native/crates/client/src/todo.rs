@@ -16,6 +16,8 @@ pub enum TodoStatus {
 pub struct Todo {
     pub content: String,
     pub status: TodoStatus,
+    /// The plan step it carries out.
+    pub section: Option<String>,
 }
 
 /// The list is the last completed todowrite call before an optional revert point.
@@ -73,7 +75,8 @@ pub fn parse_todos(input: &Value) -> Vec<Todo> {
                 Some("cancelled") => TodoStatus::Cancelled,
                 _ => TodoStatus::Pending,
             };
-            Some(Todo { content: content.to_owned(), status })
+            let section = item.get("section").and_then(Value::as_str).map(str::to_owned);
+            Some(Todo { content: content.to_owned(), status, section })
         })
         .collect()
 }
@@ -121,11 +124,11 @@ mod tests {
         assert_eq!(
             todos,
             vec![
-                Todo { content: "one".into(), status: TodoStatus::Completed },
-                Todo { content: "two".into(), status: TodoStatus::InProgress },
-                Todo { content: "three".into(), status: TodoStatus::Cancelled },
-                Todo { content: "four".into(), status: TodoStatus::Pending },
-                Todo { content: "  ".into(), status: TodoStatus::Pending },
+                Todo { content: "one".into(), status: TodoStatus::Completed, section: None },
+                Todo { content: "two".into(), status: TodoStatus::InProgress, section: None },
+                Todo { content: "three".into(), status: TodoStatus::Cancelled, section: None },
+                Todo { content: "four".into(), status: TodoStatus::Pending, section: None },
+                Todo { content: "  ".into(), status: TodoStatus::Pending, section: None },
             ]
         );
         assert!(parse_todos(&json!(null)).is_empty());
@@ -135,7 +138,7 @@ mod tests {
 
     #[test]
     fn progress_picks_the_working_item_else_the_next_waiting_one() {
-        let item = |content: &str, status| Todo { content: content.into(), status };
+        let item = |content: &str, status| Todo { content: content.into(), status, section: None };
         let todos = vec![
             item("one", TodoStatus::Completed),
             item("two", TodoStatus::Pending),
@@ -171,25 +174,25 @@ mod tests {
         ];
         assert_eq!(
             session_todos(&messages, None),
-            vec![Todo { content: "new".into(), status: TodoStatus::InProgress }]
+            vec![Todo { content: "new".into(), status: TodoStatus::InProgress, section: None }]
         );
         // Reverting to the latest message hides that message, and a failed call is skipped.
         assert_eq!(
             session_todos(&messages, Some("c")),
-            vec![Todo { content: "old".into(), status: TodoStatus::Pending }]
+            vec![Todo { content: "old".into(), status: TodoStatus::Pending, section: None }]
         );
         assert_eq!(
             session_todos(&messages, Some("b")),
-            vec![Todo { content: "old".into(), status: TodoStatus::Pending }]
+            vec![Todo { content: "old".into(), status: TodoStatus::Pending, section: None }]
         );
         // An unknown revert id leaves the whole history in place.
         assert_eq!(
             session_todos(&messages, Some("missing")),
-            vec![Todo { content: "new".into(), status: TodoStatus::InProgress }]
+            vec![Todo { content: "new".into(), status: TodoStatus::InProgress, section: None }]
         );
         assert_eq!(
             session_todos(&messages, Some("")),
-            vec![Todo { content: "new".into(), status: TodoStatus::InProgress }]
+            vec![Todo { content: "new".into(), status: TodoStatus::InProgress, section: None }]
         );
     }
 }

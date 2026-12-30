@@ -25,7 +25,7 @@ use rustc_hash::FxHashMap;
 
 use super::MEASURE;
 use super::picture::{self, Preview};
-use crate::state::{AppState, Signal};
+use crate::state::{AppState, Signal, Stage};
 use crate::theme::Palette;
 use crate::views::{btw, goal};
 
@@ -723,7 +723,14 @@ impl Composer {
             .px_1()
             .rounded(p.corners.normal)
             .hover(|row| row.bg(p.lifted))
-            .on_click(cx.listener(|this, _, window, cx| goal::open(&this.state, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                // Without a goal there is only the to-do list, which the plan shows better than a dialog.
+                let state = this.state.read(cx);
+                if state.focus.is_none() && state.shown().is_some_and(|id| state.goal(id).is_none()) {
+                    return this.state.update(cx, |state, cx| state.show(Stage::Plan, cx));
+                }
+                goal::open(&this.state, window, cx)
+            }));
         if let Some(goal) = goal {
             let colour = match goal.status {
                 banyan_client::goal::GoalStatus::Active => p.accent,

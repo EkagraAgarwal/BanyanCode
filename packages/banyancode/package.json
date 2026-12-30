@@ -12,6 +12,7 @@
     "./rpc/codegraph": "./src/codegraph/rpc.ts",
     "./rpc/intel": "./src/intel/rpc.ts",
     "./rpc/mesh": "./src/mesh/rpc.ts",
+    "./rpc/plan": "./src/plan/rpc.ts",
     "./rpc/usage": "./src/telemetry/rpc.ts",
     "./rpc/verify": "./src/verify/rpc.ts",
     "./rpc/system": "./src/system/rpc.ts",
