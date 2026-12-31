@@ -233,6 +233,22 @@ describe("codegraph skip buckets", () => {
     })
   })
 
+  test("a folder whose name only ends like an ignored one is indexed", async () => {
+    await withTemp(async (root) => {
+      await write(root, ".gitignore", "logs/\n*.gen.ts\n!keep.gen.ts\n")
+      const kept = ["src/layout/grid.ts", "src/checkout/cart.ts", "src/rebuild/plan.ts", "src/blogs/post.ts", "src/keep.gen.ts"]
+      const ignored = ["src/out/grid.ts", "out/cart.ts", "build/plan.ts", "src/logs/post.ts", "src/drop.gen.ts"]
+      await Promise.all([...kept, ...ignored].map((file) => write(root, file, "export const value = 1\n")))
+      await withServices(root, ({ indexer, repo }) =>
+        Effect.gen(function* () {
+          yield* indexer.index({ root, force: true })
+          const files = (yield* repo.listAllFiles()).map((file) => file.path.slice(root.length + 1).replaceAll("\\", "/"))
+          expect(files.sort()).toEqual(kept.toSorted())
+        }),
+      )
+    })
+  })
+
   test("linked worktrees and .git/info/exclude paths stay out of the graph", async () => {
     await withTemp(async (directory) => {
       await write(directory, "src/kept.ts", "export function kept() { return 1 }\n")

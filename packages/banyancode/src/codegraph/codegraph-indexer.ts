@@ -498,6 +498,7 @@ export const make = (
         return walkDirectory(subdir, maxFileSizeBytes, root, ctx)
       }
       return Effect.gen(function* () {
+        if (threadOverBudget()) yield* yieldThread
         if (dir !== root) yield* loadDirGitignore(dir)
         const entries = yield* fs.readDirectoryEntries(dir).pipe(Effect.catch(() => Effect.succeed<readonly DirEntry[]>([])))
         const dirNames: string[] = []
@@ -525,6 +526,7 @@ export const make = (
           skippedByBanyanignore += sub.skippedByBanyanignore
         }
         for (const name of fileNames) {
+          if (threadOverBudget()) yield* yieldThread
           const fullPath = path.join(dir, name)
           const ignored = decideIgnored(ctx, fullPath, false)
           if (ignored === "git") {
@@ -2980,7 +2982,8 @@ const compileIgnorePattern = (raw: string, base: string): IgnorePattern | undefi
   const pathPart = anchored ? pattern.slice(1) : pattern
   if (pathPart === "") return undefined
   const glob = globToRegex(pathPart)
-  const prefix = anchored || pathPart.includes("/") ? "^" : "(?:^|.*/)?"
+  // A name matches whole: `out` is not `layout`. The boundary also keeps the engine from trying every letter.
+  const prefix = anchored || pathPart.includes("/") ? "^" : "(?:^|/)"
   const regex = new RegExp(prefix + glob + (dirOnly ? "$" : "(?:/.*)?$"))
   const dirRegex = dirOnly ? new RegExp(prefix + glob + "/.*$") : undefined
   return { regex, dirRegex, negated, base }
@@ -2990,20 +2993,21 @@ const compileIgnorePattern = (raw: string, base: string): IgnorePattern | undefi
 // true (ignored), false (re-included by a later negation), or undefined when no
 // pattern matched. Paths are matched relative to each pattern's own base dir.
 const evaluatePatterns = (patterns: readonly IgnorePattern[], fullPath: string, isDir: boolean): boolean | undefined => {
-  let decided: boolean | undefined
-  const relCache = new Map<string, string>()
-  for (const pattern of patterns) {
-    let rel = relCache.get(pattern.base)
-    if (rel === undefined) {
-      rel = path.relative(pattern.base, fullPath).replace(/\\/g, "/")
-      relCache.set(pattern.base, rel)
+  // Every file of a project comes through here, so it starts at the end, where the first match is the answer.
+  let base: string | undefined
+  let rel = ""
+  for (let ix = patterns.length - 1; ix >= 0; ix--) {
+    const pattern = patterns[ix]!
+    if (pattern.base !== base) {
+      base = pattern.base
+      rel = path.relative(base, fullPath).replace(/\\/g, "/")
     }
     const matched = pattern.dirRegex
       ? (isDir && pattern.regex.test(rel)) || pattern.dirRegex.test(rel)
       : pattern.regex.test(rel)
-    if (matched) decided = !pattern.negated
+    if (matched) return !pattern.negated
   }
-  return decided
+  return undefined
 }
 
 const CODE_EXTENSIONS = new Set([
