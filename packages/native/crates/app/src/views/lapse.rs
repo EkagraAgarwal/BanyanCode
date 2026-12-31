@@ -3,6 +3,7 @@
 //! Lines that stay glide to their new place, removed ones fade and new ones are written in.
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use banyan_client::insight::lapse::{self, Lapse, Moved};
@@ -14,13 +15,17 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, Pixels, Role,
-    ScrollEvent, SharedString, StyledText, Task, Window, canvas, div, fill, point, px, relative, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton,
+    MouseMoveEvent, Pixels, Role, ScrollEvent, SharedString, StyledText, Task, Window, canvas, div, fill, point, px,
+    relative, size,
 };
 
 use crate::settings::Settings;
 use crate::state::{AppState, PointedFile};
 use crate::theme::Palette;
+use crate::views::insight::kit;
+use crate::views::insight::story::save::{self, Saving};
+use crate::views::lapse_page;
 use crate::views::look;
 use crate::views::map::{agent_color, paths};
 use crate::words;
@@ -37,9 +42,11 @@ const SPARE: f32 = 2.0;
 
 pub struct FileLapse {
     path: String,
+    folder: String,
+    saving: Saving,
     focus: FocusHandle,
-    story: Option<Rc<Lapse>>,
-    colours: Rc<Vec<look::Line>>,
+    story: Option<Arc<Lapse>>,
+    colours: Arc<Vec<look::Line>>,
     problem: Option<SharedString>,
     /// The version on screen, and the one it comes from while it changes.
     version: usize,
@@ -83,6 +90,7 @@ impl FileLapse {
         let (agents, edits) = lapse::edits(&app.store, app.family().iter(), &folder, &path);
         let demo = app.demo.clone().map(|seed| (seed, app.moment()));
         let (api, wanted) = (app.api.clone(), path.clone());
+        let project_folder = folder.clone();
         let load = cx.spawn(async move |this, cx| {
             let made = cx.background_spawn(async move {
                 let story = match (demo, api) {
@@ -102,9 +110,11 @@ impl FileLapse {
         });
         Self {
             path,
+            folder: project_folder,
+            saving: Saving::default(),
             focus: cx.focus_handle(),
             story: None,
-            colours: Rc::default(),
+            colours: Arc::default(),
             problem: None,
             version: 0,
             moves: Rc::default(),
@@ -130,7 +140,7 @@ impl FileLapse {
             return cx.notify();
         }
         self.moves = Rc::new(story.between(0, 0));
-        (self.story, self.colours) = (Some(Rc::new(story)), Rc::new(colours));
+        (self.story, self.colours) = (Some(Arc::new(story)), Arc::new(colours));
         // The file as it was stands for a moment, so that the first edit is seen happening.
         self.playing = true;
         self.show(0, cx);
@@ -359,7 +369,7 @@ impl FileLapse {
     }
 
     /// The whole file beside the code, in the colours of who wrote what.
-    fn overview(&self, story: &Rc<Lapse>, along: f32, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn overview(&self, story: &Arc<Lapse>, along: f32, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let glide = glide(along);
         let (story, moves, colours) = (story.clone(), self.moves.clone(), self.colours.clone());
         let (top, visible, height) = (self.scroll.value, self.height / ROW, self.height);
@@ -474,6 +484,91 @@ impl FileLapse {
         h_flex().flex_1().min_w_0().h(px(36.)).items_end().children(cells).into_any_element()
     }
 
+    /// Asks where the page goes, then builds and writes it off the main thread, as the story view does.
+    fn save_page(&mut self, cx: &mut Context<Self>) {
+        if self.saving.run.is_some() {
+            return;
+        }
+        let (Some(story), colours) = (self.story.clone(), self.colours.clone()) else {
+            return;
+        };
+        let folder = save::folder(&self.folder);
+        let name = lapse_page::file_name(&self.path);
+        let path_text = self.path.clone();
+        let palette = Palette::of(cx);
+        let picked = cx.prompt_for_new_path(&folder, Some(&name));
+        self.saving.result = None;
+        self.saving.run = Some(cx.spawn(async move |this, cx| {
+            let picked = picked.await;
+            let (path, chosen_for) = match picked {
+                Ok(Ok(Some(path))) => (Some(save::with_ending(path)), false),
+                Ok(Ok(None)) => (None, false),
+                _ => (Some(save::free_path(&folder, &name)), true),
+            };
+            let Some(path) = path else {
+                this.update(cx, |this, cx| {
+                    this.saving.run = None;
+                    cx.notify();
+                })
+                .ok();
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let (html, hidden) = lapse_page::page(&story, &path_text, &colours, palette);
+                    save::write_saved(path, html, hidden, chosen_for)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                (this.saving.run, this.saving.asking, this.saving.result) = (None, false, Some(result));
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn save_card(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let result = self.saving.result.as_ref()?;
+        let card = kit::card(p, cx).text_sm();
+        let close = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            Button::new(id).small().ghost().label(label).on_click(cx.listener(|this, _, _, cx| {
+                this.saving.close();
+                cx.notify();
+            }))
+        };
+        Some(match result {
+            Ok(saved) => {
+                let shown = saved.path.display().to_string();
+                let reveal = saved.path.clone();
+                let copy = shown.clone();
+                card.child(div().child(format!("Saved to {shown}")))
+                    .when(saved.hidden > 0, |card| card.child(kit::note(save::kept_out(saved.hidden), p)))
+                    .when(saved.chosen_for, |card| {
+                        card.child(kit::note("No save dialog could be opened, so this folder was used.", p))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("lapse-show-file")
+                                    .small()
+                                    .label("Show in folder")
+                                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                            )
+                            .child(Button::new("lapse-copy-path").small().label("Copy path").on_click(
+                                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
+                            ))
+                            .child(close("lapse-save-done", "Done", cx)),
+                    )
+            }
+            Err(reason) => card
+                .child(div().text_color(p.coral).child(format!("Could not save the page: {reason}")))
+                .child(h_flex().child(close("lapse-save-close", "Close", cx))),
+        })
+    }
+
     fn controls(&self, story: &Lapse, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let last = story.steps.len();
         let button = |id: &'static str, icon: IconName, tip: &'static str| {
@@ -512,6 +607,7 @@ impl FileLapse {
                     .child(line.flex_1())
                     .children(unknown.map(|text| div().flex_none().text_xs().text_color(p.faint).child(text))),
             )
+            .children(self.save_card(p, cx))
             .child(
                 h_flex()
                     .gap_1()
@@ -544,6 +640,16 @@ impl FileLapse {
                                 this.speed = (this.speed + 1) % SPEEDS.len();
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        button(
+                            "lapse-save-page",
+                            IconName::FileDown,
+                            "Save as a page. The page contains the file text.",
+                        )
+                        .accessibility_label("Save as a page")
+                        .disabled(self.saving.run.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.save_page(cx))),
                     )
                     .child(self.track(story, p, cx)),
             )
@@ -624,7 +730,11 @@ fn follow(top: f32, visible: f32, lines: f32, at: f32, count: f32) -> f32 {
 }
 
 /// Colours every line that ever was. Each version is read whole, so a line gets the colours it has in its place.
-fn colour(story: &Lapse, path: &str, theme: &gpui_kit::component::highlighter::HighlightTheme) -> Vec<look::Line> {
+pub(crate) fn colour(
+    story: &Lapse,
+    path: &str,
+    theme: &gpui_kit::component::highlighter::HighlightTheme,
+) -> Vec<look::Line> {
     /// Beyond this only the last version is read, and older lines stay plain.
     const MOST: usize = 6_000_000;
     let mut lines: Vec<look::Line> =

@@ -1,5 +1,6 @@
 //! The session list: project switcher, search and every top-level session.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,12 +13,13 @@ use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
-    Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt, h_flex, v_flex, v_virtual_list,
+    ElementExt, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, PathPromptOptions,
-    ScrollStrategy, SharedString, Size, Subscription, Task, TestSupportExt, WeakEntity, Window, div, px, size,
+    Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, PathPromptOptions, Pixels, ScrollStrategy, SharedString, Size, Subscription, Task, TestSupportExt,
+    WeakEntity, Window, anchored, deferred, div, point, px, size,
 };
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -25,9 +27,13 @@ use serde_json::Value;
 use crate::settings::Settings;
 use crate::state::{AppState, Connection, Signal, now};
 use crate::theme::Palette;
+use crate::views::glance::Glance;
 
 const DAY: f64 = 86_400_000.0;
 const MINUTE: Duration = Duration::from_secs(60);
+/// How long the pointer rests on a row before its session shows beside it, and how long it stays after.
+const RESTS: Duration = Duration::from_millis(500);
+const LEAVES: Duration = Duration::from_millis(120);
 const HEADER: f32 = 28.0;
 const ROW: f32 = 34.0;
 
@@ -44,6 +50,13 @@ pub struct Sessions {
     /// can hold them too. They are fetched only when that group first opens.
     archive_loaded: bool,
     renaming: Option<Renaming>,
+    glance: Entity<Glance>,
+    /// The row the pointer rests on, and how high it was there.
+    beside: Option<(Id, Pixels)>,
+    pointed: Option<Id>,
+    resting: Option<Task<()>>,
+    /// The right edge of the list in the window.
+    edge: Rc<Cell<Pixels>>,
     /// Sessions opened here, so their unread mark clears before the server says so.
     seen: FxHashMap<Id, Millis>,
     scroll: VirtualListScrollHandle,
@@ -118,6 +131,11 @@ impl Sessions {
             }
         });
         let mut this = Self {
+            glance: cx.new(|cx| Glance::new(state.clone(), cx)),
+            beside: None,
+            pointed: None,
+            resting: None,
+            edge: Rc::default(),
             state,
             search,
             rows: Rc::default(),
@@ -305,6 +323,7 @@ impl Sessions {
     fn open(&mut self, id: Id, cx: &mut Context<Self>) {
         self.cursor_header = None;
         self.selected = Some(id.clone());
+        (self.beside, self.resting) = (None, None);
         self.state.update(cx, |state, cx| state.open(id, cx));
         self.mark_seen(cx);
         cx.notify();
@@ -437,6 +456,7 @@ impl Sessions {
         let context_id = id.clone();
         let on_server_archive = session.info.time.archived.is_some();
         let click_id = id.clone();
+        let rest_id = id.clone();
         let _ = window;
         h_flex()
             .id(SharedString::from(format!("session-{id}")))
@@ -492,12 +512,64 @@ impl Sessions {
                             }),
                     ),
             )
+            .on_hover(cx.listener(move |this, over: &bool, window, cx| {
+                this.rest_on(&rest_id, *over, window.mouse_position().y, cx);
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.open(click_id.clone(), cx);
             }))
             .context_menu(move |menu, _, _| actions(menu, context_id.clone(), context_view.clone(), on_server_archive))
             .into_any_element()
+    }
+
+    /// Shows a session beside the list once the pointer rests on its row, and the next ones at once.
+    fn rest_on(&mut self, row: &Id, over: bool, at: Pixels, cx: &mut Context<Self>) {
+        // The next row can say that the pointer came before the last one says that it left.
+        if !over && self.pointed.as_ref() != Some(row) {
+            return;
+        }
+        self.pointed = over.then(|| row.clone());
+        // The open session is on screen already.
+        let id = self.pointed.clone().filter(|id| self.state.read(cx).active.as_ref() != Some(id));
+        // Between two rows the pointer is on neither for a moment.
+        let wait = match (&id, &self.beside) {
+            (Some(_), None) => RESTS,
+            (Some(_), Some(_)) => Duration::ZERO,
+            (None, _) => LEAVES,
+        };
+        self.resting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.beside = id.clone().map(|id| (id, at));
+                this.glance.update(cx, |glance, cx| glance.show(id, cx));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The session the pointer rests on, to the right of the list.
+    fn glance(&self, p: Palette, cx: &App) -> Option<impl IntoElement + use<>> {
+        let (_, at) = self.beside.as_ref()?;
+        let card = v_flex()
+            .w(px(360.))
+            .max_h(px(300.))
+            .overflow_hidden()
+            .rounded(p.corners.large)
+            .border_1()
+            .border_color(p.line_strong)
+            .bg(p.raised)
+            .text_color(p.text)
+            .child(self.glance.clone());
+        let card = if Settings::get(cx).effects.motion {
+            let fade = Animation::new(Duration::from_millis(110));
+            card.with_animation("session-glance", fade, |card, along| card.opacity(along)).into_any_element()
+        } else {
+            card.into_any_element()
+        };
+        let corner = point(self.edge.get() + px(6.), *at - px(20.));
+        Some(deferred(anchored().position(corner).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1))
     }
 
     fn switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -661,8 +733,11 @@ impl Render for Sessions {
             state.listing_sessions || matches!(state.connection, Connection::Starting(_))
         };
         let view = cx.entity().downgrade();
+        let edge = self.edge.clone();
         v_flex()
             .id("sessions")
+            .on_prepaint(move |bounds, _, _| edge.set(bounds.right()))
+            .children(self.glance(p, cx))
             .track_focus(&self.focus)
             .size_full()
             .pt_2()

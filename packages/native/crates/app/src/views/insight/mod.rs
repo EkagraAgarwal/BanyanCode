@@ -11,7 +11,7 @@ mod hotspots;
 pub mod kit;
 pub(crate) mod ledger;
 mod receipts;
-mod story;
+pub(crate) mod story;
 pub mod study;
 mod versus;
 mod waste;
