@@ -21,9 +21,10 @@ use crate::shell::{
     GoLive, NewSession, OpenPalette, OpenSettings, ShowFleet, ShowFollow, ShowForest, ShowGrove, ShowInsight, ShowMap,
     ShowPlan, ShowReview, ShowTerminal, StopAgent, ToggleChat, ToggleSessions, ToggleTimeline,
 };
-use crate::state::AppState;
+use crate::state::{AppState, PointedFile};
 use crate::theme::{self, Palette, SCHEMES};
 use crate::views::chat::prompts::{NextPrompt, PreviousPrompt};
+use crate::views::look::Peek;
 use crate::views::session_tools::{self, Tool};
 use crate::views::sessions::choose_project;
 use crate::views::settings::Page;
@@ -156,6 +157,8 @@ struct CommandPalette {
     matcher: Matcher,
     scroll: UniformListScrollHandle,
     search: Option<Task<()>>,
+    /// The highlighted file.
+    peek: Entity<Peek>,
     _subscription: Subscription,
 }
 
@@ -199,6 +202,7 @@ impl CommandPalette {
             matcher: Matcher::new(Config::DEFAULT),
             scroll: UniformListScrollHandle::new(),
             search: None,
+            peek: cx.new(|_| Peek::default()),
             _subscription: subscription,
         };
         this.filter(cx);
@@ -253,6 +257,7 @@ impl CommandPalette {
         self.lines = rank(&entries, &query, &Settings::get(cx).palette_recent, &mut self.matcher);
         self.selected = self.lines.iter().position(|line| matches!(line, Line::Choice(_))).unwrap_or(0);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.look(cx);
         cx.notify();
     }
 
@@ -268,7 +273,19 @@ impl CommandPalette {
         let show = if next == 0 { 0 } else { self.selected };
         self.scroll.scroll_to_item(show, ScrollStrategy::Nearest);
         self.try_out(window, cx);
+        self.look(cx);
         cx.notify();
+    }
+
+    fn look(&self, cx: &mut Context<Self>) {
+        let file = match self.choice(self.selected).map(|choice| &choice.command) {
+            Some(Command::File(path)) => {
+                let folder = self.state.read(cx).directory.clone();
+                Some(PointedFile { folder, path: path.clone(), lines: None })
+            }
+            _ => None,
+        };
+        self.peek.update(cx, |peek, cx| peek.show(file, &self.state, cx));
     }
 
     fn choice(&self, line: usize) -> Option<&Choice> {
@@ -458,6 +475,7 @@ impl Render for CommandPalette {
         let p = Palette::of(cx);
         let height = (window.viewport_size().height * 0.55).min(px(420.));
         let empty = self.lines.is_empty();
+        let peeks = matches!(self.choice(self.selected), Some(Choice { command: Command::File(_), .. }));
         v_flex()
             .gap_2()
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.step(-1, window, cx)))
@@ -467,7 +485,7 @@ impl Render for CommandPalette {
                 window.close_dialog(cx);
             }))
             .child(Input::new(&self.input))
-            .child(div().h(height).child(if empty {
+            .child(div().h(if peeks { height * 0.4 } else { height }).child(if empty {
                 div().px_2().text_sm().text_color(p.faint).child("Nothing matches.").into_any_element()
             } else {
                 uniform_list(
@@ -481,6 +499,11 @@ impl Render for CommandPalette {
                 .track_scroll(&self.scroll)
                 .into_any_element()
             }))
+            .when(peeks, |palette| {
+                // The dialog keeps its height, so nothing jumps while walking from a command to a file.
+                let place = div().h(height * 0.6 - px(8.)).w_full().border_1().border_color(p.line);
+                palette.child(place.rounded(p.corners.normal).bg(p.bg).overflow_hidden().child(self.peek.clone()))
+            })
     }
 }
 

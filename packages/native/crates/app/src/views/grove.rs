@@ -26,6 +26,7 @@ use crate::state::{AppState, Signal, Stage, now};
 use crate::theme::{Palette, SceneColours, scene_row};
 use crate::views::fleet::card::{self, Bucket};
 use crate::views::fleet::rows::{self, Row};
+use crate::views::follow::FollowView;
 use crate::words;
 
 const TAG_WIDTH: f32 = 150.0;
@@ -90,6 +91,8 @@ pub struct Grove {
     earlier: usize,
     /// The chosen agent, as the panel beside the tree shows it. Read again once a second at most.
     chosen: Option<(Instant, Row)>,
+    /// What that agent has in hand, live.
+    hand: Entity<FollowView>,
     /// The painted shapes of the last picture, kept while the same picture shows.
     picture: Option<Picture>,
     album: Album,
@@ -114,6 +117,10 @@ const KINDS: [(Role, &str); 7] = [
     (Role::Web, "Web"),
     (Role::Agent, "Agent"),
 ];
+
+/// How much nearer the camera comes to a chosen island, and how far it turns from the middle to it.
+const NEARER: f32 = 1.7;
+const LEAN: f32 = 0.75;
 
 struct Picture {
     only: Option<Role>,
@@ -199,6 +206,7 @@ impl Grove {
             }),
         ];
         let (clock_hour, clock_month) = local_clock();
+        let hand = cx.new(|cx| FollowView::new(state.clone(), Some(Stage::Grove), cx));
         let mut grove = Self {
             state,
             tree: Tree::new(0.0),
@@ -231,6 +239,7 @@ impl Grove {
             spot: (None, Follow::at(0.0)),
             earlier: 0,
             chosen: None,
+            hand,
             picture: None,
             album: Album::default(),
             pace: Pace::default(),
@@ -448,8 +457,13 @@ impl Grove {
             let room = v2((self.camera.viewport.x - side * 2.0).max(60.0), (self.camera.viewport.y - 120.0).max(60.0));
             // The near edge of the island hangs lower than its middle.
             let height = high - low + 0.9;
-            self.camera.zoom.target = (room.x / (reach * 1.8)).min(room.y / (height * 0.9)).min(170.0);
-            self.camera.look_at(v3(0.0, (low + high) * 0.5, 0.0));
+            let whole = (room.x / (reach * 1.8)).min(room.y / (height * 0.9)).min(170.0);
+            let middle = v3(0.0, (low + high) * 0.5, 0.0);
+            // A chosen agent's island comes near, and the rest stays in sight around it.
+            let chosen = state.focus.as_ref().filter(|id| self.limbs.first().is_some_and(|lead| lead.id != **id));
+            let island = chosen.and_then(|id| self.tree.center_of(id));
+            self.camera.zoom.target = if island.is_some() { (whole * NEARER).min(170.0) } else { whole };
+            self.camera.look_at(island.map_or(middle, |island| v3(island.x * LEAN, middle.y, island.z * LEAN)));
         }
         let camera_moving = self.camera.step(if self.fresh || !effects.motion { 10.0 } else { dt });
         let mut moving = camera_moving;
@@ -554,6 +568,7 @@ impl Grove {
             } else {
                 0
             };
+            let covered = covered || self.outside(&tag);
             let target = match class {
                 _ if covered => 0.0,
                 2 => 0.0,
@@ -613,6 +628,12 @@ impl Grove {
             (tag.anchor.x - wide * 0.5).clamp(4.0, (pane.x - wide - 4.0).max(4.0)),
             tag.anchor.y.clamp(4.0, (pane.y - high - 4.0).max(4.0)),
         )
+    }
+
+    /// The island of this name is out of the picture, as happens close up.
+    fn outside(&self, tag: &Tag) -> bool {
+        let (pane, at) = (self.camera.viewport, tag.anchor);
+        at.x < 0.0 || at.x > pane.x || at.y < 0.0 || at.y > pane.y + self.tag_height()
     }
 
     fn local(&self, at: Point<Pixels>) -> V2 {
@@ -865,6 +886,8 @@ impl Grove {
 
     /// What the chosen agent is doing, beside the tree.
     fn chosen(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        // Below this there is no room for both the facts and what the agent has in hand.
+        let hand = self.camera.viewport.y >= 520.0;
         let state = self.state.read(cx);
         let id = state.focus.clone()?;
         let paused = state.playhead.is_some();
@@ -884,7 +907,7 @@ impl Grove {
                 .child(div().flex_none().text_color(p.muted).child(name))
                 .child(div().min_w_0().truncate().child(value))
         };
-        let steps = card.steps.iter().rev().take(6).rev().map(|step| {
+        let steps = card.steps.iter().rev().take(if hand { 3 } else { 6 }).rev().map(|step| {
             h_flex()
                 .gap_2()
                 .child(div().size(px(9.)).flex_none().rounded(px(1.5)).bg(if step.failed {
@@ -899,12 +922,9 @@ impl Grove {
         let stop = id.clone();
         let panel = v_flex()
             .id("tree-chosen")
-            .w(px(230.))
             .flex_none()
-            .h_full()
+            .max_h_full()
             .overflow_y_scroll()
-            .border_l_1()
-            .border_color(p.line)
             .p_3()
             .gap_3()
             .text_sm()
@@ -923,7 +943,7 @@ impl Grove {
             .child(
                 v_flex()
                     .gap_1()
-                    .when(card.words != now, |facts| facts.child(fact("Now", card.words.clone())))
+                    .when(card.words != now && !hand, |facts| facts.child(fact("Now", card.words.clone())))
                     .child(fact("Time", card::duration(card.elapsed_ms)))
                     .when(card.cost > 0.0, |facts| facts.child(fact("Cost", card::money(card.cost))))
                     .children(card.context.map(|share| fact("Context", format!("{:.0}%", share * 100.0))))
@@ -963,7 +983,20 @@ impl Grove {
             }))
             .child(v_flex().gap_1().text_xs().children(steps));
         self.chosen = Some((at, row));
-        Some(panel)
+        Some(
+            v_flex()
+                .w(px(if hand { 300. } else { 230. }))
+                .flex_none()
+                .h_full()
+                .border_l_1()
+                .border_color(p.line)
+                .child(panel)
+                .when(hand, |side| {
+                    side.child(
+                        div().flex_1().min_h_0().w_full().border_t_1().border_color(p.line).child(self.hand.clone()),
+                    )
+                }),
+        )
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

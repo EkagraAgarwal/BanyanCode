@@ -186,7 +186,7 @@ impl Shell {
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             insight: cx.new(|cx| insight::Desk::new(state.clone(), window, cx)),
-            follow: cx.new(|cx| follow::FollowView::new(state.clone(), cx)),
+            follow: cx.new(|cx| follow::FollowView::new(state.clone(), None, cx)),
             chat,
             context: cx.new(|cx| context_panel::ContextPanel::new(state.clone(), cx)),
             spend: cx.new(|cx| spend_panel::SpendPanel::new(state.clone(), cx)),
@@ -459,7 +459,14 @@ impl Shell {
         let view = |stage| match stage {
             Stage::Grove => {
                 let under = under.clone().map(|under| under.cached(StyleRefinement::default().absolute().size_full()));
-                div().relative().size_full().children(under).child(panel(&self.grove)).into_any_element()
+                // Close up, the tree reaches past its pane.
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .children(under)
+                    .child(panel(&self.grove))
+                    .into_any_element()
             }
             Stage::Plan => panel(&self.plan).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),

@@ -38,6 +38,8 @@ const LARGEST: usize = 2_000_000;
 const COLOURED: usize = 400_000;
 /// A generated line can be a megabyte long.
 const LONGEST: usize = 600;
+/// How long a file has to stay highlighted before it is read.
+const PASSING: Duration = Duration::from_millis(70);
 
 pub struct Look {
     state: Entity<AppState>,
@@ -137,18 +139,8 @@ impl Look {
         if self.open.as_ref().is_some_and(|open| open.file == file) {
             return;
         }
-        let theme = cx.theme().highlight_theme.clone();
-        let demo = state.demo.is_some().then(|| demo_text(state, &file.path));
-        let (api, wanted) = (state.api.clone(), file.clone());
+        let found = find(state, &file, cx);
         let load = cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move {
-                match (demo, api) {
-                    (Some(Some(text)), _) => read_text(&wanted.path, text, &theme),
-                    (Some(None), _) => Found::Nothing("The demo has no text for this file.".to_owned()),
-                    (None, Some(api)) => read(&api, &wanted, &theme).await,
-                    (None, None) => Found::Nothing("Not connected to BanyanCode.".to_owned()),
-                }
-            });
             let found = found.await;
             this.update(cx, |this, cx| this.fill(found, cx)).ok();
         });
@@ -160,17 +152,11 @@ impl Look {
 
     fn fill(&mut self, found: Found, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
-        open.body = match found {
-            Found::Lines(lines) => {
-                if let Some((first, _)) = open.file.lines {
-                    let row = (first.saturating_sub(1) as usize).min(lines.len().saturating_sub(1));
-                    self.scroll.scroll_to_item(row, ScrollStrategy::Center);
-                }
-                Body::Lines(Rc::new(lines))
-            }
-            Found::Picture(image) => Body::Picture(image),
-            Found::Nothing(why) => Body::Nothing(why.into()),
-        };
+        if let (Found::Lines(lines), Some((first, _))) = (&found, open.file.lines) {
+            let row = (first.saturating_sub(1) as usize).min(lines.len().saturating_sub(1));
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        open.body = found.into();
         cx.notify();
     }
 
@@ -230,65 +216,127 @@ impl Look {
             )
             .into_any_element()
     }
+}
 
-    fn body(&self, open: &Open, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        match &open.body {
-            Body::Loading => div().flex_1().into_any_element(),
-            Body::Nothing(why) => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_6()
-                .text_sm()
-                .text_color(p.muted)
-                .child(why.clone())
-                .into_any_element(),
-            Body::Picture(image) => div()
-                .flex_1()
-                .min_h_0()
-                .p_4()
-                .child(img(image.clone()).size_full().object_fit(ObjectFit::ScaleDown))
-                .into_any_element(),
-            Body::Lines(lines) => {
-                let marked = open.file.lines.map_or(0..0, |(first, last)| first as usize..last as usize + 1);
-                let gutter = 20.0 + 7.6 * lines.len().max(1).ilog10().max(1) as f32 + 7.6;
-                let (count, lines) = (lines.len(), lines.clone());
-                uniform_list("look-lines", count, move |range, _, _| {
-                    range
-                        .filter_map(|ix| {
-                            let line = lines.get(ix)?;
-                            let lit = marked.contains(&(ix + 1));
-                            Some(
-                                h_flex()
-                                    .h(px(ROW))
-                                    .w_full()
-                                    .when(lit, |row| row.bg(p.lifted))
-                                    .child(
-                                        div()
-                                            .w(px(gutter))
-                                            .flex_none()
-                                            .pr_3()
-                                            .text_right()
-                                            .text_color(if lit { p.text } else { p.faint })
-                                            .child((ix + 1).to_string()),
-                                    )
-                                    .child(div().whitespace_nowrap().child(
+fn shown(
+    body: &Body,
+    marked: Option<(u32, u32)>,
+    scroll: &UniformListScrollHandle,
+    p: Palette,
+    cx: &App,
+) -> AnyElement {
+    match body {
+        Body::Loading => div().flex_1().into_any_element(),
+        Body::Nothing(why) => div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .text_sm()
+            .text_color(p.muted)
+            .child(why.clone())
+            .into_any_element(),
+        Body::Picture(image) => div()
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .child(img(image.clone()).size_full().object_fit(ObjectFit::ScaleDown))
+            .into_any_element(),
+        Body::Lines(lines) => {
+            let marked = marked.map_or(0..0, |(first, last)| first as usize..last as usize + 1);
+            let gutter = 20.0 + 7.6 * lines.len().max(1).ilog10().max(1) as f32 + 7.6;
+            let (count, lines) = (lines.len(), lines.clone());
+            uniform_list("look-lines", count, move |range, _, _| {
+                range
+                    .filter_map(|ix| {
+                        let line = lines.get(ix)?;
+                        let lit = marked.contains(&(ix + 1));
+                        Some(
+                            h_flex()
+                                .h(px(ROW))
+                                .w_full()
+                                .when(lit, |row| row.bg(p.lifted))
+                                .child(
+                                    div()
+                                        .w(px(gutter))
+                                        .flex_none()
+                                        .pr_3()
+                                        .text_right()
+                                        .text_color(if lit { p.text } else { p.faint })
+                                        .child((ix + 1).to_string()),
+                                )
+                                .child(
+                                    div().whitespace_nowrap().child(
                                         StyledText::new(line.text.clone()).with_highlights(line.colours.clone()),
-                                    )),
-                            )
-                        })
-                        .collect()
-                })
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .min_h_0()
-                .py_1()
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_size(px(12.5))
-                .into_any_element()
-            }
+                                    ),
+                                ),
+                        )
+                    })
+                    .collect()
+            })
+            .track_scroll(scroll)
+            .flex_1()
+            .min_h_0()
+            .py_1()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(px(12.5))
+            .into_any_element()
         }
+    }
+}
+
+impl From<Found> for Body {
+    fn from(found: Found) -> Self {
+        match found {
+            Found::Lines(lines) => Self::Lines(Rc::new(lines)),
+            Found::Picture(image) => Self::Picture(image),
+            Found::Nothing(why) => Self::Nothing(why.into()),
+        }
+    }
+}
+
+/// The start of one file, for a list that is walked with the keyboard.
+#[derive(Default)]
+pub struct Peek {
+    file: Option<PointedFile>,
+    body: Option<Body>,
+    scroll: UniformListScrollHandle,
+    load: Option<Task<()>>,
+}
+
+impl Peek {
+    /// What was shown stays until the next file is read, so that walking a list does not flicker.
+    pub fn show(&mut self, file: Option<PointedFile>, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        if file == self.file {
+            return;
+        }
+        self.file = file.clone();
+        cx.notify();
+        let Some(file) = file else {
+            (self.body, self.load) = (None, None);
+            return;
+        };
+        let state = state.clone();
+        self.load = Some(cx.spawn(async move |this, cx| {
+            // Held arrow keys pass over many files that nobody looks at.
+            cx.background_executor().timer(PASSING).await;
+            let found = cx.update(|cx| find(state.read(cx), &file, cx)).await;
+            this.update(cx, |this, cx| {
+                this.scroll = UniformListScrollHandle::new();
+                this.body = Some(found.into());
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+}
+
+impl Render for Peek {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::of(cx);
+        let body = self.body.as_ref().map(|body| shown(body, None, &self.scroll, p, cx));
+        v_flex().size_full().overflow_hidden().children(body)
     }
 }
 
@@ -320,7 +368,7 @@ impl Render for Look {
                 cx.notify();
             }))
             .child(self.header(open, p, cx))
-            .child(self.body(open, p, cx));
+            .child(shown(&open.body, open.file.lines, &self.scroll, p, cx));
         if !motion {
             return panel.into_any_element();
         }
@@ -353,6 +401,21 @@ pub fn pointing(
 fn shown_path(file: &PointedFile) -> String {
     let whole = paths::resolve(&file.path, &file.folder);
     paths::within(&whole, &file.folder).unwrap_or(whole)
+}
+
+/// Reads a file off the main thread.
+fn find(state: &AppState, file: &PointedFile, cx: &App) -> Task<Found> {
+    let theme = cx.theme().highlight_theme.clone();
+    let demo = state.demo.is_some().then(|| demo_text(state, &file.path));
+    let (api, wanted) = (state.api.clone(), file.clone());
+    cx.background_spawn(async move {
+        match (demo, api) {
+            (Some(Some(text)), _) => read_text(&wanted.path, text, &theme),
+            (Some(None), _) => Found::Nothing("The demo has no text for this file.".to_owned()),
+            (None, Some(api)) => read(&api, &wanted, &theme).await,
+            (None, None) => Found::Nothing("Not connected to BanyanCode.".to_owned()),
+        }
+    })
 }
 
 async fn read(api: &Api, file: &PointedFile, theme: &HighlightTheme) -> Found {
@@ -591,5 +654,31 @@ mod window_tests {
         panel(cx);
         cx.simulate_keystrokes("escape");
         assert_eq!(shown(cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_list_shows_the_file_it_stops_at(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Settings::load(cx);
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(Source::Demo(None), cx)));
+        let peek = cx.update(|cx| cx.new(|_| Peek::default()));
+        let file = |path: &str| Some(PointedFile { folder: String::new(), path: path.to_owned(), lines: None });
+        let show = |cx: &mut TestAppContext, file| {
+            cx.update(|cx| peek.update(cx, |peek, cx| peek.show(file, &state, cx)));
+        };
+        let is_read = |cx: &mut TestAppContext| cx.update(|cx| peek.read(cx).body.is_some());
+
+        show(cx, file("src/a.ts"));
+        cx.run_until_parked();
+        assert!(!is_read(cx), "a file that is only passed is not read");
+        show(cx, file("src/b.ts"));
+        cx.executor().advance_clock(PASSING);
+        cx.run_until_parked();
+        assert!(is_read(cx));
+        assert_eq!(cx.update(|cx| peek.read(cx).file.clone()), file("src/b.ts"));
+        show(cx, None);
+        assert!(!is_read(cx));
     }
 }
