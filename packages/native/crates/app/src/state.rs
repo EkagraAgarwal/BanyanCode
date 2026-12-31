@@ -32,6 +32,9 @@ const FOLDER_PATIENCE: Duration = Duration::from_secs(120);
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// One login changes several lists at once, so their news is collected before asking again.
 const NEWS_SETTLES: Duration = Duration::from_millis(400);
+/// Words arrive one by one from every agent at once. Showing them 30 times a second looks the same
+/// as showing each on its own, and draws the window far less often.
+const WORDS_STEP: Duration = Duration::from_millis(33);
 
 /// Resolves when the server took a message, or with why it did not.
 // Wrapped so a view that does not care is not warned about an unused future.
@@ -187,6 +190,10 @@ pub struct AppState {
     /// Agents of a root session that wait for a free slot.
     queues: HashMap<Id, Vec<Waiter>>,
     queue_check: Option<Task<()>>,
+    /// Streamed words that wait for the next step, oldest first.
+    words: Vec<Event>,
+    /// Runs while words stream in.
+    words_step: Option<Task<()>>,
 }
 
 impl EventEmitter<Signal> for AppState {}
@@ -235,6 +242,8 @@ impl AppState {
             spend_turn: 0,
             queues: HashMap::new(),
             queue_check: None,
+            words: Vec::new(),
+            words_step: None,
         };
         match source {
             Source::Demo(size) => {
@@ -1131,6 +1140,8 @@ impl AppState {
                 state.loading.remove(&id);
                 match answer {
                     Ok(page) => {
+                        // The page may hold these words already, so they go in before it.
+                        state.tell_words(cx);
                         let change = put(&mut state.store, &id, page.items, page.older);
                         cx.emit(Signal::Store(change));
                         cx.notify();
@@ -1184,12 +1195,59 @@ impl AppState {
         );
     }
 
-    pub fn apply(&mut self, event: &Event, cx: &mut Context<Self>) {
+    /// Takes in one event. Streamed words are gathered for a moment; anything else counts at once,
+    /// after the words that came before it.
+    pub fn hear(&mut self, event: Event, cx: &mut Context<Self>) {
+        if !event.kind.ends_with(".delta") {
+            self.tell_words(cx);
+            return self.apply(&event, cx);
+        }
+        self.words.push(event);
+        if self.words_step.is_some() {
+            return;
+        }
+        self.tell_words(cx);
+        self.words_step = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(WORDS_STEP).await;
+                let more = this.update(cx, |state, cx| {
+                    let more = !state.words.is_empty();
+                    state.tell_words(cx);
+                    if !more {
+                        state.words_step = None;
+                    }
+                    more
+                });
+                if !more.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Puts the gathered words in the transcripts. Views hear of each message once.
+    fn tell_words(&mut self, cx: &mut Context<Self>) {
+        if self.words.is_empty() {
+            return;
+        }
+        let mut told: Vec<Change> = Vec::new();
+        for event in std::mem::take(&mut self.words) {
+            for change in self.store.apply(&event) {
+                if !told.contains(&change) {
+                    told.push(change);
+                }
+            }
+        }
+        for change in told {
+            cx.emit(Signal::Store(change));
+        }
+        cx.notify();
+    }
+
+    fn apply(&mut self, event: &Event, cx: &mut Context<Self>) {
         let changes = self.store.apply(event);
         self.hear_catalog(event, cx);
-        if !event.kind.ends_with(".delta")
-            && let Some(load) = event.str("sessionID").and_then(|id| self.loading.get_mut(id))
-        {
+        if let Some(load) = event.str("sessionID").and_then(|id| self.loading.get_mut(id)) {
             load.1 = true;
         }
         if event.kind == "session.deleted" {
@@ -1275,7 +1333,7 @@ impl AppState {
                 if beat.after > 0 {
                     cx.background_executor().timer(Duration::from_millis(beat.after)).await;
                 }
-                if this.update(cx, |state, cx| state.apply(&beat.event, cx)).is_err() {
+                if this.update(cx, |state, cx| state.hear(beat.event, cx)).is_err() {
                     return;
                 }
             }
@@ -1720,8 +1778,9 @@ async fn connect(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
                 state.refresh(cx);
                 cx.notify();
             }
-            StreamItem::Event(event) => state.apply(&event, cx),
+            StreamItem::Event(event) => state.hear(event, cx),
             StreamItem::Disconnected { reason } => {
+                state.tell_words(cx);
                 state.connection = Connection::Lost(reason.into());
                 state._search = Some(cx.spawn(async move |this, cx| find_again(this, cx).await));
                 cx.emit(Signal::Connection);
@@ -1852,5 +1911,58 @@ mod tests {
         assert_eq!(finished_earlier(&store, &family, 100.0), HashSet::from([Id::from("ses_old")]));
         // Looking back at the first turn, both were part of it.
         assert!(finished_earlier(&store, &family, 10.0).is_empty());
+    }
+}
+
+// Needs the toolkit's headless app, which comes with the driver feature.
+#[cfg(all(test, feature = "driver"))]
+mod app_tests {
+    use gpui_kit::{AppContext, TestAppContext};
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn streamed_words_wait_for_a_moment_and_none_is_lost(cx: &mut TestAppContext) {
+        let state = cx.update(|cx| {
+            crate::settings::Settings::load(cx);
+            cx.new(|cx| AppState::new(Source::Demo(None), cx))
+        });
+        let script: Vec<Event> = demo::script(now()).into_iter().map(|beat| beat.event).collect();
+        let word = |event: &Event| event.kind.ends_with(".delta");
+        let first = script.iter().zip(&script[1..]).position(|(a, b)| word(a) && word(b)).unwrap();
+        state.update(cx, |state, cx| {
+            for event in &script[..=first] {
+                state.hear(event.clone(), cx);
+            }
+            assert!(state.words.is_empty(), "the first word shows at once");
+            state.hear(script[first + 1].clone(), cx);
+            assert_eq!(state.words.len(), 1);
+        });
+        cx.executor().advance_clock(WORDS_STEP);
+        cx.run_until_parked();
+        state.update(cx, |state, _| assert!(state.words.is_empty(), "the next step shows the rest"));
+
+        // However the words were gathered, the transcripts end up the same.
+        let seed = demo::seed(now());
+        let [heard, applied] = [true, false].map(|gather| {
+            let state = cx.update(|cx| cx.new(|cx| AppState::new(Source::Demo(None), cx)));
+            state.update(cx, |state, cx| {
+                state.store = Store::default();
+                state.store.set_sessions(seed.sessions.clone());
+                for (id, messages) in &seed.messages {
+                    state.store.set_messages(id, messages.clone(), None);
+                }
+                for event in &script {
+                    if gather { state.hear(event.clone(), cx) } else { state.apply(event, cx) }
+                }
+                state.tell_words(cx);
+                state.store.transcripts.iter().map(|(id, known)| (id.clone(), format!("{known:?}"))).collect::<Vec<_>>()
+            })
+        });
+        assert!(!heard.is_empty());
+        for (heard, applied) in heard.iter().zip(&applied) {
+            assert_eq!(heard, applied);
+        }
+        assert_eq!(heard.len(), applied.len());
     }
 }

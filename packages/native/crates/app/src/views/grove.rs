@@ -35,8 +35,8 @@ const TAG_HEIGHT: f32 = 44.0;
 const NARROW: f32 = 380.0;
 /// Quiet motion (sway, slow rotation, falling leaves) runs at this step: fast
 /// enough that the motion reads smooth, slow enough that a settled camera does
-/// not repaint the whole tree at display rate. Camera moves, growth and the
-/// wind easing run at display rate instead; see `step`.
+/// not repaint the whole tree at display rate. Camera moves run at display rate
+/// instead; see `step`.
 const QUIET_STEP: Duration = Duration::from_millis(66);
 /// How often a tree that turns or grows by itself is drawn. It turns so slowly that nothing moves more
 /// than a pixel between two of these.
