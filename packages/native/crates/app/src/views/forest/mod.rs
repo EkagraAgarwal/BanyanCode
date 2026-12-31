@@ -61,6 +61,8 @@ struct Island {
     size: f32,
     sign: Option<(Hsla, SharedString)>,
     fresh: bool,
+    /// Ended well since it was last looked at. It stands in blossom, which shows from afar.
+    bloom: bool,
     /// Whether the search found it.
     found: bool,
     row: Follow,
@@ -68,7 +70,8 @@ struct Island {
     clear: Follow,
 }
 
-type Sprite = (Whose, Growth, usize);
+/// Whose tree, how it does, whether it is in blossom, and which of [`LEVELS`].
+type Sprite = (Whose, Growth, bool, usize);
 
 pub struct Forest {
     state: Entity<AppState>,
@@ -241,6 +244,7 @@ impl Forest {
                 let old = known.remove(&info.id);
                 let found =
                     query.is_empty() || name.to_lowercase().contains(&query) || project.to_lowercase().contains(&query);
+                let fresh = unread(info.time.idle, info.time.viewed, None) && !works;
                 let island = Island {
                     id: info.id.clone(),
                     name: name.to_owned().into(),
@@ -249,7 +253,8 @@ impl Forest {
                     state: growth,
                     size,
                     sign,
-                    fresh: unread(info.time.idle, info.time.viewed, None) && !works,
+                    fresh,
+                    bloom: fresh && info.outcome == Some(Outcome::Succeeded),
                     found,
                     row: old.as_ref().map_or(Follow::at(f32::NAN), |old| old.row),
                     across: old.as_ref().map_or(Follow::at(0.0), |old| old.across),
@@ -331,15 +336,18 @@ impl Forest {
     }
 
     /// The best picture there is for an island at this scale. A better one is drawn when there is none.
-    fn picture(&mut self, tree: Whose, state: Growth, scale: f32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    fn picture(&mut self, ix: usize, scale: f32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let island = &self.islands[ix];
+        let (tree, state, bloom) = (island.tree, island.state, island.bloom);
+        let scale = scale * island.size;
         let level = LEVELS.iter().position(|level| *level >= scale).unwrap_or(LEVELS.len() - 1);
-        let sprite = (tree, state, level);
+        let sprite = (tree, state, bloom, level);
         if !self.drawn.contains_key(&sprite)
             && !self.drawing.contains_key(&sprite)
             && self.drawing.len() < PAINTERS
             && let Some(colours) = self.colours
         {
-            let look = Look { tree, state, leaves: Vec::new(), colours };
+            let look = Look { tree, state, leaves: Vec::new(), colours, bloom };
             let size = (ISLAND.x * LEVELS[level], ISLAND.y * LEVELS[level]);
             let task = cx.spawn(async move |this, cx| {
                 let picture = cx.background_executor().spawn(async move { portrait::draw(&look, size) }).await;
@@ -352,7 +360,7 @@ impl Forest {
             });
             self.drawing.insert(sprite, task);
         }
-        let others = (0..LEVELS.len()).rev().filter_map(|level| self.drawn.get(&(tree, state, level)));
+        let others = (0..LEVELS.len()).rev().filter_map(|level| self.drawn.get(&(tree, state, bloom, level)));
         self.drawn.get(&sprite).or_else(|| others.into_iter().next()).cloned()
     }
 
@@ -595,8 +603,7 @@ impl Render for Forest {
         seen.sort_by(|a, b| a.1.foot.y.total_cmp(&b.1.foot.y));
         let mut pictures = Vec::with_capacity(seen.len());
         for (ix, seen) in seen.iter().rev() {
-            let (tree, state) = (self.islands[*ix].tree, self.islands[*ix].state);
-            if let Some(picture) = self.picture(tree, state, seen.scale * self.islands[*ix].size, cx) {
+            if let Some(picture) = self.picture(*ix, seen.scale, cx) {
                 pictures.push((*ix, *seen, picture));
             }
         }

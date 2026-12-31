@@ -596,6 +596,7 @@ pub fn look(p: Palette, card: &CardData, cx: &App) -> Look {
         },
         leaves: card.steps.iter().map(|step| (role_of(step.kind), step.failed)).collect(),
         colours: SceneColours::for_choice(Settings::get(cx).effects.tree_colours, &p),
+        bloom: false,
     }
 }
 

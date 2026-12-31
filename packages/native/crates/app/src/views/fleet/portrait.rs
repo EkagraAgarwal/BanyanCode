@@ -32,6 +32,8 @@ pub struct Look {
     pub state: Growth,
     pub leaves: Vec<(Role, bool)>,
     pub colours: SceneColours,
+    /// In blossom, as when its work is done.
+    pub bloom: bool,
 }
 
 /// Whose tree it is, which decides its size and shape.
@@ -188,6 +190,7 @@ fn faces(look: &Look) -> Vec<Face> {
         .collect();
     let mut tree = Tree::new(-1000.0);
     tree.sync(&limbs, &leaves);
+    tree.bloom(look.bloom.then_some(-900.0));
     let mut voxels = Voxels::default();
     voxels.sync(&tree, Shape::Banyan);
     let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 80.0);
@@ -208,7 +211,7 @@ fn faces(look: &Look) -> Vec<Face> {
 fn colour(colours: &SceneColours, tone: &Tone) -> [f32; 3] {
     let pick = if tone.role == Role::Flower { 0 } else { tone.pick.min(2) as usize };
     let colour: Rgba = colours.tones[scene_row(tone.role, tone.pick)][pick][tone.face.min(2) as usize].into();
-    [colour.r, colour.g, colour.b]
+    [colour.r, colour.g, colour.b].map(|part| (part * tone.glow).min(1.0))
 }
 
 /// The least and most a corner of these faces reaches.
@@ -266,7 +269,18 @@ mod tests {
 
     fn look(tree: Whose, state: Growth) -> Look {
         let leaves = vec![(Role::Read, false), (Role::Edit, false), (Role::Shell, true)];
-        Look { tree, state, leaves, colours: SceneColours::deep_forest() }
+        Look { tree, state, leaves, colours: SceneColours::deep_forest(), bloom: false }
+    }
+
+    #[test]
+    fn a_tree_in_blossom_keeps_its_place_and_gains_pale_flowers() {
+        let bare = look(Whose::Lead(0), Growth::Resting);
+        let pale = |picture: &RgbaImage| picture.pixels().filter(|pixel| pixel[2] > 230 && pixel[0] > 150).count();
+        let (before, after) = (draw(&bare, SIZE), draw(&Look { bloom: true, ..bare }, SIZE));
+        assert!(pale(&after) > pale(&before) + 20, "{} {}", pale(&before), pale(&after));
+        // Most of the picture is the same tree in the same place.
+        let same = before.pixels().zip(after.pixels()).filter(|(before, after)| before == after).count();
+        assert!(same > before.pixels().count() * 7 / 10, "{same}");
     }
 
     #[test]
