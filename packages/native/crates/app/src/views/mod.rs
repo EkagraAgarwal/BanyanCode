@@ -14,6 +14,7 @@ pub mod find;
 pub mod fleet;
 pub mod follow;
 pub mod forest;
+pub mod glance;
 pub mod goal;
 pub mod grove;
 pub mod insight;

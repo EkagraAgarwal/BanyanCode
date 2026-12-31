@@ -24,6 +24,7 @@ use crate::shell::{
 use crate::state::{AppState, PointedFile};
 use crate::theme::{self, Palette, SCHEMES};
 use crate::views::chat::prompts::{NextPrompt, PreviousPrompt};
+use crate::views::glance::Glance;
 use crate::views::look::Peek;
 use crate::views::session_tools::{self, Tool};
 use crate::views::sessions::choose_project;
@@ -159,6 +160,8 @@ struct CommandPalette {
     search: Option<Task<()>>,
     /// The highlighted file.
     peek: Entity<Peek>,
+    /// The highlighted session.
+    glance: Entity<Glance>,
     _subscription: Subscription,
 }
 
@@ -193,6 +196,7 @@ impl CommandPalette {
         });
         let mut this = Self {
             fixed: gather(&state, cx),
+            glance: cx.new(|cx| Glance::new(state.clone(), cx)),
             state,
             input,
             choices: Vec::new(),
@@ -286,6 +290,11 @@ impl CommandPalette {
             _ => None,
         };
         self.peek.update(cx, |peek, cx| peek.show(file, &self.state, cx));
+        let session = match self.choice(self.selected).map(|choice| &choice.command) {
+            Some(Command::Session(id)) => Some(id.clone()),
+            _ => None,
+        };
+        self.glance.update(cx, |glance, cx| glance.show(session, cx));
     }
 
     fn choice(&self, line: usize) -> Option<&Choice> {
@@ -475,7 +484,11 @@ impl Render for CommandPalette {
         let p = Palette::of(cx);
         let height = (window.viewport_size().height * 0.55).min(px(420.));
         let empty = self.lines.is_empty();
-        let peeks = matches!(self.choice(self.selected), Some(Choice { command: Command::File(_), .. }));
+        let preview = match self.choice(self.selected).map(|choice| &choice.command) {
+            Some(Command::File(_)) => Some(self.peek.clone().into_any_element()),
+            Some(Command::Session(_)) => Some(self.glance.clone().into_any_element()),
+            _ => None,
+        };
         v_flex()
             .gap_2()
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.step(-1, window, cx)))
@@ -485,7 +498,7 @@ impl Render for CommandPalette {
                 window.close_dialog(cx);
             }))
             .child(Input::new(&self.input))
-            .child(div().h(if peeks { height * 0.4 } else { height }).child(if empty {
+            .child(div().h(if preview.is_some() { height * 0.4 } else { height }).child(if empty {
                 div().px_2().text_sm().text_color(p.faint).child("Nothing matches.").into_any_element()
             } else {
                 uniform_list(
@@ -499,11 +512,11 @@ impl Render for CommandPalette {
                 .track_scroll(&self.scroll)
                 .into_any_element()
             }))
-            .when(peeks, |palette| {
+            .children(preview.map(|preview| {
                 // The dialog keeps its height, so nothing jumps while walking from a command to a file.
                 let place = div().h(height * 0.6 - px(8.)).w_full().border_1().border_color(p.line);
-                palette.child(place.rounded(p.corners.normal).bg(p.bg).overflow_hidden().child(self.peek.clone()))
-            })
+                place.rounded(p.corners.normal).bg(p.bg).overflow_hidden().child(preview)
+            }))
     }
 }
 
