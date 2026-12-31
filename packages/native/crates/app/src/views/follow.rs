@@ -13,12 +13,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AsyncApp, Context, Entity, Role, ScrollHandle, ScrollStrategy, SharedString,
-    StyledText, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, canvas, div, px, relative,
-    uniform_list,
+    Animation, AnimationExt, AnyElement, App, AsyncApp, Context, Entity, Global, Role, ScrollHandle, ScrollStrategy,
+    SharedString, StyledText, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, canvas, div, px,
+    relative, uniform_list,
 };
 use rustc_hash::FxHasher;
 use serde_json::Value;
@@ -45,10 +46,16 @@ const HEARD: usize = 200_000;
 /// A longer page is cut: its end for a command, its start for all else.
 const LONGEST: usize = 20_000;
 
+/// Follow shows only the agent whose chat is open, instead of everyone at work.
+#[derive(Default)]
+struct Alone(bool);
+
+impl Global for Alone {}
+
 pub struct FollowView {
     state: Entity<AppState>,
-    /// Only the agent whose chat is open, instead of everyone at work.
-    alone: bool,
+    /// A small pane inside another page, for the agent chosen there. None for the page itself.
+    inside: Option<Stage>,
     panes: Vec<Pane>,
     /// Agents at work that have no pane.
     more: usize,
@@ -136,27 +143,20 @@ struct Row {
 }
 
 impl FollowView {
-    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(state: Entity<AppState>, inside: Option<Stage>, cx: &mut Context<Self>) -> Self {
         let changed = cx.subscribe(&state, |this, _, signal, cx| {
             if matches!(signal, Signal::Store(_) | Signal::Active | Signal::Focus | Signal::Playhead | Signal::Stage) {
                 this.stale = true;
                 cx.notify();
             }
         });
-        Self {
-            state,
-            alone: false,
-            panes: Vec::new(),
-            more: 0,
-            room: Rc::default(),
-            stale: true,
-            _subscriptions: [changed],
-        }
+        Self { state, inside, panes: Vec::new(), more: 0, room: Rc::default(), stale: true, _subscriptions: [changed] }
     }
 
     /// Looks at what every agent does and starts making the pages that are out of date. Runs when the view
     /// is drawn, so a hidden one costs nothing.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        let alone = self.alone(cx);
         let state = self.state.read(cx);
         let (moment, live) = (state.moment(), state.is_live());
         let family = state.family();
@@ -166,7 +166,7 @@ impl FollowView {
         };
         let mut wanted: Vec<Id> = Vec::new();
         self.more = 0;
-        if !self.alone {
+        if !alone {
             wanted = family.iter().filter(working).cloned().collect();
             self.more = wanted.len().saturating_sub(MOST);
             wanted.truncate(MOST);
@@ -216,7 +216,7 @@ impl FollowView {
 
     /// Adds what a command printed. False when nobody needs to hear more.
     fn hear(&mut self, agent: &Id, shell: &str, more: &str, cx: &mut Context<Self>) -> bool {
-        let on_screen = split::shows(self.state.read(cx), Stage::Follow, cx);
+        let on_screen = split::shows(self.state.read(cx), self.inside.unwrap_or(Stage::Follow), cx);
         let Some(ix) = self.panes.iter().position(|pane| pane.agent == *agent) else { return false };
         let Some(heard) = self.panes[ix].heard.as_mut().filter(|heard| heard.shell == shell) else { return false };
         if !more.is_empty() {
@@ -310,14 +310,22 @@ impl FollowView {
         cx.notify();
     }
 
+    fn alone(&self, cx: &App) -> bool {
+        self.inside.is_some() || cx.try_global::<Alone>().is_some_and(|alone| alone.0)
+    }
+
     fn only(&mut self, alone: bool, cx: &mut Context<Self>) {
-        (self.alone, self.stale) = (alone, true);
+        cx.set_global(Alone(alone));
+        self.stale = true;
         cx.notify();
     }
 
     fn pick(&mut self, agent: Id, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| state.focus_on(Some(agent), cx));
         self.only(true, cx);
+        if self.inside.is_some() {
+            self.state.update(cx, |state, cx| state.show(Stage::Follow, cx));
+        }
     }
 
     /// Moves the time machine to the step before or after the one shown.
@@ -332,13 +340,14 @@ impl FollowView {
     }
 
     fn bar(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let alone_now = self.alone(cx);
         let choice = |id: &'static str, label: &'static str, tip: &'static str, alone: bool| {
             Button::new(id)
                 .ghost()
                 .xsmall()
                 .label(label)
                 .tooltip(tip)
-                .selected(self.alone == alone)
+                .selected(alone_now == alone)
                 .on_click(cx.listener(move |this, _, _, cx| this.only(alone, cx)))
         };
         let note = match (self.more, self.state.read(cx).is_live()) {
@@ -356,7 +365,7 @@ impl FollowView {
             .child(choice("follow-all", "Everyone at work", "Every agent that is working, side by side", false))
             .child(choice("follow-one", "One agent", "Only the agent whose chat is open", true))
             .child(div().flex_1().min_w_0().px_2().truncate().text_xs().text_color(p.muted).child(note))
-            .when(self.alone, |bar| {
+            .when(alone_now, |bar| {
                 let step = |id: &'static str, icon, tip: &'static str, forward| {
                     Button::new(id)
                         .ghost()
@@ -397,8 +406,13 @@ impl FollowView {
             .hover(|head| head.bg(p.raised))
             .focus_visible(|head| head.bg(p.lifted))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(agent.clone(), cx)))
-            .child(div().size(px(7.)).flex_none().rounded(px(2.)).bg(agent_color(p, pane.slot)))
-            .child(div().flex_none().max_w(relative(0.4)).truncate().font_medium().child(pane.name.clone()))
+            .when(self.inside.is_none(), |head| {
+                head.child(div().size(px(7.)).flex_none().rounded(px(2.)).bg(agent_color(p, pane.slot)))
+                    .child(div().flex_none().max_w(relative(0.4)).truncate().font_medium().child(pane.name.clone()))
+            })
+            .when(self.inside.is_some(), |head| {
+                head.text_xs().tooltip(|window, cx| Tooltip::new("Open in Follow").build(window, cx))
+            })
             .child(div().flex_none().text_color(if failed { p.coral } else { color }).child(verb))
             .child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(target))
             .when(failed, |head| head.child(div().flex_none().text_xs().text_color(p.coral).child("Failed")))
@@ -441,7 +455,7 @@ impl FollowView {
                 .size_full()
                 .py_1()
                 .font_family(cx.theme().mono_font_family.clone())
-                .text_size(px(12.5))
+                .text_size(px(if self.inside.is_some() { 11.5 } else { 12.5 }))
                 .into_any_element()
             }
             Page::Prose { text, thought } => div()
@@ -452,9 +466,13 @@ impl FollowView {
                 .px_4()
                 .py_3()
                 .text_sm()
+                .when(self.inside.is_some(), |prose| prose.px_3().py_2().text_xs())
                 .line_height(relative(1.6))
                 .when(*thought, |prose| prose.text_color(p.muted))
-                .child(div().max_w(px(760.)).child(TextView::markdown(id("text"), text.clone())))
+                .child(div().max_w(px(760.)).child({
+                    let motion = Settings::get(cx).effects.motion;
+                    TextView::markdown(id("text"), text.clone()).stream_fade(motion)
+                }))
                 .into_any_element(),
             _ => div()
                 .size_full()
@@ -526,7 +544,12 @@ impl Render for FollowView {
                     .child("Open a session to follow its agents."),
             );
         }
-        v_flex().id("follow").size_full().text_color(p.text).child(self.bar(p, cx)).child(rows)
+        v_flex()
+            .id("follow")
+            .size_full()
+            .text_color(p.text)
+            .when(self.inside.is_none(), |page| page.child(self.bar(p, cx)))
+            .child(rows)
     }
 }
 

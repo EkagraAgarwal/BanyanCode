@@ -129,6 +129,7 @@ impl Chat {
                     .into_any_element()
             }
             Item::Text { message, text } => {
+                let motion = Settings::get(cx).effects.motion;
                 let actions = self.actions(key.clone(), message.clone(), text.clone(), false, p, cx);
                 div()
                     .group(key.clone())
@@ -140,6 +141,8 @@ impl Chat {
                     .child(
                         TextView::markdown(ElementId::from(key.clone()), text.clone())
                             .style(code::style(p))
+                            // New words light up as they arrive instead of jumping in.
+                            .stream_fade(motion)
                             .code_block_actions(move |block, _, _| {
                                 code::head(block.span.map_or(0, |span| span.start), block.lang(), block.code(), p)
                             })
