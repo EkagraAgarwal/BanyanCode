@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use banyan_client::{RunState, ToolKind};
-use gpui_kit::component::{Theme, ThemeMode, ThemeTokens};
+use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry, ThemeTokens};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Global, Hsla, Pixels, Rgba, Role, SharedString, TestSupportExt, Window, div, px, rgb};
 
@@ -715,6 +715,28 @@ struct KitFonts(SharedString, SharedString);
 impl Global for KitFonts {}
 
 /// Applies the user's colours and window effect to the window and every kit component.
+/// The kit's `init`, without its slowest part. For its default code font it also looks up a font that cannot exist,
+/// and Windows answers that by going through every installed font again: a third of a second before the window opens.
+/// It leaves any other name alone, and Windows does not mind how a name is written.
+pub fn init(cx: &mut App) {
+    const CODE: &str = "consolas";
+    let fonts = cx.text_system();
+    let known = cfg!(target_os = "windows")
+        && fonts.get_font_for_id(fonts.resolve_font(&gpui_kit::font(CODE))).is_some_and(|font| font.family == CODE);
+    if known {
+        let mut theme = Theme::default();
+        theme.mono_font_family = CODE.into();
+        cx.set_global(theme);
+    }
+    gpui_kit::init(cx);
+    if known {
+        let kit = ThemeRegistry::global(cx);
+        let (light, dark) = (kit.default_light_theme().clone(), kit.default_dark_theme().clone());
+        let theme = Theme::global_mut(cx);
+        (theme.light_theme, theme.dark_theme) = (light, dark);
+    }
+}
+
 pub fn install(window: &mut Window, cx: &mut App) {
     let settings = crate::own::trial::over(cx);
     window.set_background_appearance(settings.window.backdrop.into());
@@ -813,6 +835,7 @@ pub fn install(window: &mut Window, cx: &mut App) {
         // Dialogs and a few other parts read this second copy.
         theme.tokens = ThemeTokens::from(&theme.colors);
     });
+    crate::views::code::install(cx);
     cx.refresh_windows();
 }
 

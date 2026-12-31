@@ -55,7 +55,7 @@ fn main() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.on_open_urls(views::find::links::receive);
     app.run(move |cx| {
-        gpui_kit::init(cx);
+        theme::init(cx);
         // Windows shows no notification from an app without an identity.
         cx.set_app_identity("BanyanCode.Native", "BanyanCode Native");
         Settings::load(cx);
