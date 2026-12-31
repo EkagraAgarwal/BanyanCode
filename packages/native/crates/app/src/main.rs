@@ -9,6 +9,7 @@ mod alerts;
 mod held;
 mod marks;
 mod own;
+mod pace;
 mod paint;
 mod settings;
 mod shell;

@@ -449,8 +449,12 @@ impl Shell {
         });
         let veil = self.strip.veil(current, motion, p);
         let veil = std::cell::RefCell::new(veil.map(IntoElement::into_any_element));
+        let under = self.grove.read(cx).under();
         let view = |stage| match stage {
-            Stage::Grove => panel(&self.grove).into_any_element(),
+            Stage::Grove => {
+                let under = under.clone().map(|under| under.cached(StyleRefinement::default().absolute().size_full()));
+                div().relative().size_full().children(under).child(panel(&self.grove)).into_any_element()
+            }
             Stage::Plan => panel(&self.plan).into_any_element(),
             Stage::Map => panel(&self.map).into_any_element(),
             Stage::Fleet => panel(&self.fleet).into_any_element(),
