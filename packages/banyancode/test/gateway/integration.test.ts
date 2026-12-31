@@ -162,7 +162,7 @@ const writeFixture = async (directory: string) => {
 }
 
 const writeConfig = (directory: string, values: Readonly<Record<string, unknown>>) =>
-  writeFile(join(directory, "banyancode.json"), JSON.stringify(values), "utf8")
+  writeFile(join(directory, "banyancode.json"), JSON.stringify({ banyancode_route_grep: true, banyancode_route_glob: true, ...values }), "utf8")
 
 const traceLines = async (directory: string): Promise<Record<string, unknown>[]> => {
   const file = Bun.file(join(directory, ".banyancode", "trace", `${sessionID}.jsonl`))

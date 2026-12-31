@@ -52,7 +52,8 @@ const withGateway = async (
   availableTools?: ReadonlySet<string>,
   sections?: Sections,
 ): Promise<void> => {
-  const config = await configFor(directory, values)
+  // Search and listing rewrites are opt-in; the tests below cover how a rewrite behaves once it is on.
+  const config = await configFor(directory, { banyancode_route_grep: true, banyancode_route_glob: true, ...values })
   const harness = makeContext(directory, options)
   await withStorage(directory, (storage) =>
     Effect.gen(function* () {
@@ -325,6 +326,19 @@ describe("gateway execute hooks", () => {
         const event = before("grep", { pattern: "AuthManager" })
         await Effect.runPromise(callHook(harness.tool.get("execute.before"), event))
         expect(event.tool).toBe("grep")
+      })
+    })
+  })
+
+  test("text searches and file listings run for real by default", async () => {
+    await withTemp(async (directory) => {
+      const defaults = { banyancode_route_grep: undefined, banyancode_route_glob: undefined }
+      await withGateway(directory, defaults, probeOf({ symbolHits: 2, matchCount: 3 }), async (harness) => {
+        const grep = before("grep", { pattern: "AuthManager" }, "call-1")
+        const glob = before("glob", { pattern: "**/*.ts" }, "call-2")
+        await Effect.runPromise(callHook(harness.tool.get("execute.before"), grep))
+        await Effect.runPromise(callHook(harness.tool.get("execute.before"), glob))
+        expect([grep.tool, glob.tool]).toEqual(["grep", "glob"])
       })
     })
   })

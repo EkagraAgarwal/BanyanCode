@@ -249,9 +249,15 @@ const infoFields = {
       "Providers that run a limited number of requests at once, such as a local llama.cpp server. A subagent whose resolved model targets one of these providers waits for a slot instead of being denied, and the spawn is denied only if queue_timeout_s passes first. Other providers are unaffected.",
   }),
   banyancode_router: Schema.optional(Schema.Literals(["off", "rules"])),
-  banyancode_route_grep: Schema.optional(Schema.Boolean),
+  banyancode_route_grep: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Answer text searches for a single name from the code graph instead of the files. Off by default, because the graph skips some folders and the answer can miss files.",
+  }),
   banyancode_route_read: Schema.optional(Schema.Boolean),
-  banyancode_route_glob: Schema.optional(Schema.Boolean),
+  banyancode_route_glob: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Answer code file listings from the code graph instead of the files. Off by default, because the graph skips some folders and the answer can miss files.",
+  }),
   banyancode_router_trace: Schema.optional(Schema.Boolean),
   banyancode_augment_read: Schema.optional(Schema.Boolean),
   banyancode_read_outline_lines: Schema.optional(Schema.Number).annotate({
