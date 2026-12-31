@@ -95,10 +95,46 @@ struct Face {
     colour: [f32; 3],
 }
 
+/// A whole tree with its agents at one moment.
+#[derive(Clone, PartialEq)]
+pub struct Scene {
+    pub limbs: Vec<LimbInput>,
+    pub leaves: Vec<LeafInput>,
+    pub shape: Shape,
+    pub colours: SceneColours,
+    pub bloom: bool,
+    /// The moment to draw, and one by which everything has grown, which decides the scale.
+    pub now: f32,
+    pub whole: f32,
+}
+
+pub fn draw_scene(scene: &Scene, size: (f32, f32)) -> RgbaImage {
+    let mut tree = Tree::new(-1000.0);
+    tree.sync(&scene.limbs, &scene.leaves);
+    tree.bloom(scene.bloom.then_some(-900.0));
+    let mut voxels = Voxels::default();
+    voxels.sync(&tree, scene.shape);
+    let mut camera = Camera::new(v3(0.0, 0.0, 0.0), 80.0);
+    camera.viewport = v2(400.0, 400.0);
+    let mut faces = |now: f32| -> Vec<Face> {
+        let frame = voxels.facets(&tree, scene.shape, now, &camera, false, 1.0);
+        let face = |facet: &Facet| Face { corners: facet.corners, colour: colour(&scene.colours, &facet.tone) };
+        frame.facets.iter().map(face).collect()
+    };
+    let edges = edges(&faces(scene.whole));
+    pixels(size, |room| fitted(faces(scene.now), edges, room))
+}
+
 /// The tree in the byte order the renderer wants: blue, green, red, alpha.
 pub fn draw(look: &Look, size: (f32, f32)) -> RgbaImage {
+    let faces = faces(look);
+    let edges = edges(&faces);
+    pixels(size, |room| fitted(faces, edges, room))
+}
+
+fn pixels(size: (f32, f32), faces: impl FnOnce(V2) -> Vec<Face>) -> RgbaImage {
     let (wide, high) = (size.0 as usize * DENSITY, size.1 as usize * DENSITY);
-    let faces = fitted(faces(look), v2((wide * SAMPLES) as f32, (high * SAMPLES) as f32));
+    let faces = faces(v2((wide * SAMPLES) as f32, (high * SAMPLES) as f32));
     let mut fine: Vec<Option<[f32; 3]>> = vec![None; wide * SAMPLES * high * SAMPLES];
     for face in &faces {
         fill(face, wide * SAMPLES, high * SAMPLES, &mut fine);
@@ -175,12 +211,16 @@ fn colour(colours: &SceneColours, tone: &Tone) -> [f32; 3] {
     [colour.r, colour.g, colour.b]
 }
 
-/// Scales the faces to fill the picture, standing on its lower edge.
-fn fitted(mut faces: Vec<Face>, room: V2) -> Vec<Face> {
+/// The least and most a corner of these faces reaches.
+fn edges(faces: &[Face]) -> (V2, V2) {
     let corners = faces.iter().flat_map(|face| face.corners);
-    let (least, most) = corners.fold((v2(f32::MAX, f32::MAX), v2(f32::MIN, f32::MIN)), |(least, most), at| {
+    corners.fold((v2(f32::MAX, f32::MAX), v2(f32::MIN, f32::MIN)), |(least, most), at| {
         (v2(least.x.min(at.x), least.y.min(at.y)), v2(most.x.max(at.x), most.y.max(at.y)))
-    });
+    })
+}
+
+/// Scales the faces so that what lies between the edges fills the picture, standing on its lower edge.
+fn fitted(mut faces: Vec<Face>, (least, most): (V2, V2), room: V2) -> Vec<Face> {
     let size = most - least;
     if !(size.x > 0.0 && size.y > 0.0) {
         return Vec::new();

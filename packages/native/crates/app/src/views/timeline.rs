@@ -17,17 +17,18 @@ use banyan_client::{Change, Store};
 use banyan_scene::timeline::{LaneInput, MarkInput, MarkKind, Timeline};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, Sizable, StyledExt, WindowExt};
+use gpui_kit::component::{Icon, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Entity, FocusHandle, Hsla, Pixels, ScrollHandle, Subscription, Task, Window, canvas, div, fill,
-    point, px,
+    Anchor, App, Bounds, Context, Entity, FocusHandle, Hsla, Pixels, ScrollHandle, Subscription, Task, Window,
+    anchored, canvas, deferred, div, fill, img, point, px,
 };
 
 use crate::pace::{self, Pace};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
+use crate::views::moment::{self, Moment};
 
 // The transport row, then lanes that scroll when there are more than fit, then
 // a fixed row of times. User messages are notches above the first lane.
@@ -590,6 +591,9 @@ pub struct TimelineBar {
     focus_handle: FocusHandle,
     rail_bounds: Rc<Cell<Bounds<Pixels>>>,
     hover: Option<Hover>,
+    /// The moment under the pointer, and where the pointer is on the rail.
+    under: Option<(f64, f32)>,
+    moment: Entity<Moment>,
     drag: Option<Drag>,
     down_pos: Option<gpui_kit::Point<Pixels>>,
     down_session: Option<String>,
@@ -641,6 +645,8 @@ impl TimelineBar {
                 size: gpui_kit::size(px(0.0), px(0.0)),
             })),
             hover: None,
+            under: None,
+            moment: cx.new(|_| Moment::new(state.clone())),
             drag: None,
             down_pos: None,
             down_session: None,
@@ -656,6 +662,7 @@ impl TimelineBar {
             _live_tick: live_tick,
             pace: Pace::default(),
         };
+        view._subs.push(cx.observe(&view.moment, |_, _, cx| cx.notify()));
         view._subs.push(cx.subscribe(&state, |this, _state, signal, cx| this.on_signal(signal, cx)));
         view.sync_model(cx, true);
         view
@@ -674,6 +681,7 @@ impl TimelineBar {
             Signal::Active => {
                 self.playing = false;
                 self.hover = None;
+                self.look_away(cx);
                 self.drag = None;
                 self.viewport = Viewport::full();
                 self.sync_model(cx, true);
@@ -1095,6 +1103,7 @@ impl TimelineBar {
                     });
                 self.drag = Some(Drag::Seek);
                 self.hover = None;
+                self.look_away(cx);
                 self.seek_at(event.position, window, cx, false);
                 cx.stop_propagation();
             }
@@ -1135,9 +1144,13 @@ impl TimelineBar {
                 self.seek_at(event.position, window, cx, true);
             }
             _ => {
-                if self.hover_at(event.position) {
-                    cx.notify();
-                }
+                self.hover_at(event.position);
+                let at = self.fraction_x(event.position) * self.rail_size().0;
+                let time = |model: &RailModel| model.timeline.scale.to_time(self.global_x(event.position, false));
+                self.under = self.model.as_ref().map(|model| (time(model), at));
+                let time = self.under.map(|(time, _)| time);
+                self.moment.update(cx, |moment, cx| moment.look(time, cx));
+                cx.notify();
                 let lanes = self.model.as_ref().map(|model| &model.timeline.lanes);
                 let lane = lanes.and_then(|lanes| lanes.get(self.lane_at(event.position, lanes.len())?));
                 let agent = lane.map(|lane| Id::from(lane.id.as_str()));
@@ -1513,6 +1526,8 @@ impl Render for TimelineBar {
         )
         .size_full();
         let hover_card = self.hover_card(&p);
+        let moment_card = self.moment_card(start, p, cx);
+        let under = self.under.filter(|_| self.drag.is_none()).map(|(_, at)| at);
         // Narrow windows drop the agents' names so the rail keeps a usable width.
         let named = f32::from(window.viewport_size().width) >= 960.0;
         let lanes_h = NOTCH_H + LANE_H * lanes.len() as f32;
@@ -1572,15 +1587,19 @@ impl Render for TimelineBar {
             .on_mouse_move(cx.listener(|this, event, window, cx| this.on_mouse_move(event, window, cx)))
             .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
             .on_mouse_exit(cx.listener(|this, _, _, cx| {
-                if this.hover.take().is_some() {
-                    cx.notify();
-                }
+                this.hover = None;
+                this.look_away(cx);
+                cx.notify();
                 this.state.update(cx, |state, cx| state.point_at(None, cx));
             }))
             .on_scroll(cx.listener(|this, event, _, cx| this.on_scroll(event, cx)))
             .on_key_down(cx.listener(|this, event, _, cx| this.on_key_down(event, cx)))
             .child(div().h(px(lanes_h)).child(rail))
-            .when_some(hover_card, |rail, card| rail.child(gpui_kit::deferred(card)));
+            .when_some(under, |rail, at| {
+                rail.child(div().absolute().top_0().bottom_0().left(px(at)).w(px(1.0)).bg(p.line_strong))
+            })
+            .when_some(hover_card, |rail, card| rail.child(deferred(card)))
+            .children(moment_card);
         bar.child(
             div()
                 .id("timeline-lanes")
@@ -1708,6 +1727,39 @@ impl TimelineBar {
         if needed {
             self.schedule_frame(window, cx);
         }
+    }
+
+    fn look_away(&mut self, cx: &mut Context<Self>) {
+        self.under = None;
+        self.moment.update(cx, |moment, cx| moment.look(None, cx));
+    }
+
+    /// The tree at the moment under the pointer, over the timeline.
+    fn moment_card(&self, start: f64, p: Palette, cx: &App) -> Option<impl IntoElement + use<>> {
+        let (time, at) = self.under.filter(|_| self.drag.is_none())?;
+        let (picture, said) = self.moment.read(cx).seen()?;
+        let rail = self.rail_bounds.get();
+        let (wide, high) = moment::SIZE;
+        let card = v_flex()
+            .p_1()
+            .gap_1()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.line_strong)
+            .rounded(p.corners.normal)
+            .child(img(picture).w(px(wide)).h(px(high)))
+            .child(
+                h_flex()
+                    .px_1()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().font_medium().text_color(p.text).child(elapsed(time - start)))
+                    .child(div().truncate().text_color(p.muted).child(said)),
+            );
+        // Above the row of buttons, which stays in reach.
+        let corner = point(rail.origin.x + px(at - wide / 2.0 - 5.0), rail.origin.y - px(BAR_H + 6.0));
+        let anchored = anchored().position(corner).anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.0));
+        Some(deferred(anchored.child(card)).with_priority(1))
     }
 
     fn hover_card(&self, p: &Palette) -> Option<gpui_kit::AnyElement> {

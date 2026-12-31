@@ -1817,7 +1817,7 @@ async fn find_again(this: WeakEntity<AppState>, cx: &mut AsyncApp) {
 }
 
 /// Which of the lead's agents finished before the newest message a person wrote by `moment`.
-fn finished_earlier(store: &Store, family: &[Id], moment: Millis) -> HashSet<Id> {
+pub(crate) fn finished_earlier(store: &Store, family: &[Id], moment: Millis) -> HashSet<Id> {
     let written = family.first().and_then(|lead| {
         let messages = store.transcript(lead)?.messages.iter().rev();
         let mine = messages.filter(|message| matches!(message.body, MessageBody::User { .. }));
