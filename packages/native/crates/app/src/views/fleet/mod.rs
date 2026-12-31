@@ -16,10 +16,9 @@ use std::time::Duration;
 
 use banyan_client::model::*;
 use banyan_client::{ApiError, Id, Store, engine};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{Sizable, StyledExt, WindowExt, v_flex};
+use gpui_kit::component::{StyledExt, WindowExt, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, FocusHandle, Subscription, Task, Window, div, px};
 
@@ -27,6 +26,7 @@ use crate::settings::Settings;
 use crate::state::AppState;
 use crate::state::{Signal, Stage};
 use crate::theme::Palette;
+use crate::views::again;
 use card::CardData;
 pub use card::working_at;
 use portrait::Portraits;
@@ -466,34 +466,12 @@ impl Render for Fleet {
         if self.slots.is_none() && self.is_demo(cx) {
             self.slots = Some(5);
         }
-        let (rows, playhead, openable) = {
+        let (rows, playhead, closed) = {
             let state = self.state.read(cx);
-            let live = state.playhead.is_none();
             let earlier = state.earlier();
             let rows: Vec<Row> =
                 state.family().iter().filter_map(|id| Row::of(state, id, earlier.contains(id))).collect();
-            // No session picker exists in the shell yet, so when nothing is
-            // open the Agents view offers the known top-level sessions.
-            let openable: Vec<(Id, String)> = if state.active.is_none() && live {
-                let mut known: Vec<(f64, Id, String)> = state
-                    .store
-                    .sessions
-                    .values()
-                    .filter(|known| known.info.parent.is_none())
-                    .map(|known| {
-                        (
-                            known.info.time.created,
-                            known.info.id.clone(),
-                            known.info.title.clone().unwrap_or_else(|| "Untitled session".to_owned()),
-                        )
-                    })
-                    .collect();
-                known.sort_by(|a, b| b.0.total_cmp(&a.0));
-                known.into_iter().take(12).map(|(_, id, title)| (id, title)).collect()
-            } else {
-                Vec::new()
-            };
-            (rows, state.playhead.is_some(), openable)
+            (rows, state.playhead.is_some(), state.active.is_none())
         };
         let ids: Vec<Id> = rows.iter().map(|row| row.card.id.clone()).collect();
         self.portraits.update(cx, |portraits, cx| portraits.keep(&ids, cx));
@@ -528,36 +506,22 @@ impl Render for Fleet {
             body = body.children(self.groups(p, &rows, window, cx));
         }
         let mut extra = v_flex().pt_5().gap_4();
-        if !openable.is_empty() {
-            let mut list = v_flex()
-                .gap_2()
-                .p_4()
-                .rounded(p.corners.large)
-                .border_1()
-                .border_color(p.line)
-                .bg(p.raised)
-                .child(div().font_medium().child("Open a session"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(p.muted)
-                        .child("No session is open. Open one to see its agents, or start a parallel run from it."),
-                );
-            for (id, title) in openable {
-                let target = id.clone();
-                list = list.child(
-                    Button::new(format!("fleet-open-session-{id}"))
-                        .ghost()
-                        .small()
-                        .label(card::one_line(&title, 72))
-                        .tooltip(title)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.update(cx, |state, cx| state.open(target.clone(), cx));
-                        }))
-                        .into_any_element(),
-                );
-            }
-            extra = extra.child(list);
+        if closed {
+            // The empty chat beside this has the same list.
+            let beside = Settings::get(cx).show_chat;
+            let sessions = if beside { Vec::new() } else { again::rows(&self.state, 8, p, cx) };
+            let line = match sessions.is_empty() {
+                true => "Open a session, or start one, and its agents appear here.",
+                false => "No session is open. These are worth coming back to.",
+            };
+            extra = extra.child(
+                v_flex()
+                    .max_w(px(620.))
+                    .child(div().text_lg().font_medium().child("Agents"))
+                    .child(div().pb_3().text_sm().text_color(p.muted).child(line))
+                    // The rows' own padding stays outside, so that their dots line up with the words.
+                    .child(v_flex().mx(px(-8.)).children(sessions)),
+            );
         }
         if subagents == 0 && !rows.is_empty() {
             extra = extra.child(div().text_sm().text_color(p.muted).child(
