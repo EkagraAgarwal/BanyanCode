@@ -22,6 +22,7 @@ use crate::settings::{SaveProblem, Settings};
 use crate::state::{AppState, Connection, Signal, Stage};
 use crate::strip::Strip;
 use crate::theme::{self, Palette};
+use crate::views::chat::prompts::{self, NextPrompt, PreviousPrompt};
 use crate::views::{
     chat, context_panel, find, fleet, follow, forest, grove, insight, look, map, palette, plan, review, sessions,
     settings, spend_panel, terminal, timeline, update,
@@ -86,6 +87,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
     ]);
+    prompts::bind_keys(cx);
     find::bind_keys(cx);
 }
 
@@ -581,6 +583,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| palette::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| settings::open(this.state.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| this.state.update(cx, |state, cx| state.close(cx))))
+            .on_action(cx.listener(|this, _: &PreviousPrompt, _, cx| {
+                this.chat.update(cx, |chat, cx| chat.step_prompt(false, cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextPrompt, _, cx| this.chat.update(cx, |chat, cx| chat.step_prompt(true, cx))),
+            )
             .on_action(|_: &ToggleSessions, _, cx| Settings::change(cx, |s| s.show_sessions = !s.show_sessions))
             .on_action(|_: &ToggleChat, _, cx| Settings::change(cx, |s| s.show_chat = !s.show_chat))
             .on_action(|_: &ToggleTimeline, _, cx| Settings::change(cx, |s| s.show_timeline = !s.show_timeline))

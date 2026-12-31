@@ -5,17 +5,17 @@ use std::sync::Arc;
 
 use banyan_client::plan::{Block, Card, Cell, Picture, Plan, Stop, Tone};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Hsla, Image, ImageFormat, ObjectFit, Role, SharedString, StyleRefinement,
-    Window, div, img, px, relative,
+    AnyElement, App, Context, ElementId, Hsla, Image, ImageFormat, ObjectFit, Role, SharedString, Window, div, img, px,
+    relative,
 };
 
 use super::PlanView;
 use crate::theme::{self, Palette};
+use crate::views::code;
 
 /// The plan's drawings in the current colours. Each keeps what it was made from.
 #[derive(Default)]
@@ -189,12 +189,10 @@ fn prose(id: SharedString, html: &str, p: Palette) -> AnyElement {
         .min_w_0()
         .child(
             TextView::html(ElementId::from(id), SharedString::from(html.to_owned()))
-                // The kit draws header cells in the hint colour, which reads as disabled.
-                .style(TextViewStyle::default().table_head(StyleRefinement::default().text_color(p.text)))
+                .style(code::style(p))
                 .selectable(true)
-                .code_block_actions(|block, _, _| {
-                    let at = block.span.map_or(0, |span| span.start);
-                    Clipboard::new(("copy-code", at)).value(block.code())
+                .code_block_actions(move |block, _, _| {
+                    code::head(block.span.map_or(0, |span| span.start), block.lang(), block.code(), p)
                 }),
         )
         .into_any_element()

@@ -4,13 +4,11 @@ use std::rc::Rc;
 
 use banyan_client::{Id, MessageBody, Millis, Part, RunState, ToolKind, ToolState};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, ElementId, Hsla, SharedString, Stateful, StyleRefinement, Window, div, px,
-    relative, size,
+    AnyElement, App, ClipboardItem, Context, ElementId, Hsla, SharedString, Stateful, Window, div, px, relative, size,
 };
 
 use super::picture::Preview;
@@ -19,7 +17,7 @@ use super::{Chat, MEASURE};
 use crate::settings::Settings;
 use crate::state::{AppState, PointedFile, Stage};
 use crate::theme::Palette;
-use crate::views::look;
+use crate::views::{code, look};
 use crate::words;
 
 /// Output shown before "Show all".
@@ -141,11 +139,9 @@ impl Chat {
                     .pb(px(16.))
                     .child(
                         TextView::markdown(ElementId::from(key.clone()), text.clone())
-                            // The kit draws header cells in the hint colour, which reads as disabled.
-                            .style(TextViewStyle::default().table_head(StyleRefinement::default().text_color(p.text)))
-                            .code_block_actions(|block, _, _| {
-                                let at = block.span.map_or(0, |span| span.start);
-                                Clipboard::new(("copy-code", at)).value(block.code())
+                            .style(code::style(p))
+                            .code_block_actions(move |block, _, _| {
+                                code::head(block.span.map_or(0, |span| span.start), block.lang(), block.code(), p)
                             })
                             .when(self.reading, |view| view.text_size(px(16.))),
                     )
