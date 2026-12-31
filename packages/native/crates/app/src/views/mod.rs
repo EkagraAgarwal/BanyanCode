@@ -11,6 +11,7 @@ pub mod context_panel;
 pub mod debug_info;
 pub mod find;
 pub mod fleet;
+pub mod follow;
 pub mod forest;
 pub mod goal;
 pub mod grove;

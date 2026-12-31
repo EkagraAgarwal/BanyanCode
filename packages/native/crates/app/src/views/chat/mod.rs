@@ -26,6 +26,7 @@ use banyan_client::{Change, Id, RunState};
 use self::asks::Asks;
 use self::composer::Composer;
 use self::transcript::{Builder, Item, Kind, Row, Tone};
+pub use self::transcript::{diff_lines, diff_text};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal};
 use crate::theme::Palette;

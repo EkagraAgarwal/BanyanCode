@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::own::{self, Command, Feature};
 use crate::settings::Settings;
-use crate::shell::{ShowFleet, ShowGrove, ShowInsight, ShowMap, ShowPlan, ShowReview, ShowTerminal};
+use crate::shell::{ShowFleet, ShowFollow, ShowGrove, ShowInsight, ShowMap, ShowPlan, ShowReview, ShowTerminal};
 use crate::state::{AppState, Signal, Stage};
 use crate::theme::Palette;
 
@@ -50,8 +50,8 @@ const SIDE: f32 = 290.0;
 const MIN_WIDTH: f32 = 220.0;
 const MIN_HEIGHT: f32 = 130.0;
 /// What a tab row with all names needs, without and with buttons at its end.
-const NAMES: f32 = 384.0;
-const NAMES_AND_BUTTONS: f32 = 470.0;
+const NAMES: f32 = 442.0;
+const NAMES_AND_BUTTONS: f32 = 528.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -78,6 +78,7 @@ fn key(stage: Stage) -> &'static str {
         Stage::Review => "review",
         Stage::Terminal => "terminal",
         Stage::Insight => "insight",
+        Stage::Follow => "follow",
     }
 }
 
@@ -94,6 +95,7 @@ pub fn icon(stage: Stage) -> IconName {
         Stage::Review => IconName::FileDiff,
         Stage::Terminal => IconName::SquareTerminal,
         Stage::Insight => IconName::Lightbulb,
+        Stage::Follow => IconName::Eye,
     }
 }
 
@@ -269,6 +271,12 @@ pub fn main_stage(stage: Stage, cx: &App) -> Stage {
     cx.try_global::<Sides>().and_then(|sides| sides.waking).unwrap_or(stage)
 }
 
+/// Whether a stage is on screen, on either side.
+pub fn shows(state: &AppState, stage: Stage, cx: &App) -> bool {
+    state.stage == stage
+        || (own::is_on(Settings::get(cx), KEY) && options(cx).beside(state.stage).is_some_and(|other| other == stage))
+}
+
 /// Lays out the main stage under its tabs, and the other side when there is one.
 pub fn around(
     state: &Entity<AppState>,
@@ -371,7 +379,7 @@ pub fn around(
             choose(&state, stage, cx);
         }
     };
-    let (grove, plan, map, fleet, review, terminal, insight) = (
+    let (grove, plan, map, fleet, review, terminal, insight, follow) = (
         pick(Stage::Grove),
         pick(Stage::Plan),
         pick(Stage::Map),
@@ -379,6 +387,7 @@ pub fn around(
         pick(Stage::Review),
         pick(Stage::Terminal),
         pick(Stage::Insight),
+        pick(Stage::Follow),
     );
     let axis = if fit.down { Axis::Vertical } else { Axis::Horizontal };
     let other_side = div()
@@ -396,6 +405,7 @@ pub fn around(
         .on_action(move |_: &ShowReview, window, cx| review(window, cx))
         .on_action(move |_: &ShowTerminal, window, cx| terminal(window, cx))
         .on_action(move |_: &ShowInsight, window, cx| insight(window, cx))
+        .on_action(move |_: &ShowFollow, window, cx| follow(window, cx))
         .child(div().size_full().overflow_hidden().child(column(other_row.into_any_element(), view(other))))
         .child(mark(&other_focus, window, cx))
         .child(
@@ -544,7 +554,7 @@ mod tests {
     fn tab_names_shorten_only_where_they_do_not_fit() {
         let wide = fit(&with(Some("review")), 1100.0, 700.0);
         assert!(!wide.short_main && !wide.short_other);
-        let tight = fit(&with(Some("review")), 800.0, 700.0);
+        let tight = fit(&with(Some("review")), 1000.0, 700.0);
         assert!(!tight.short_main && tight.short_other);
         assert!(fit(&with(Some("review")), 600.0, 700.0).short_main);
     }

@@ -646,6 +646,15 @@ impl Project {
     }
 }
 
+/// A part of what a command printed. There is more while `cursor` is below `size`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShellPage {
+    pub output: String,
+    pub cursor: u64,
+    pub size: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileEntry {

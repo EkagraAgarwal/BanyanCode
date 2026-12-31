@@ -16,6 +16,7 @@ It never edits session data itself.
 - **Review:** says whether the changes are ready and what is left to settle, then shows them piece by piece under the agent that made them, with keep, undo and comments, checks, commit, push and pull request.
 - **Terminal:** shells in the project folder. In demo mode it is a scripted terminal, not a real shell.
 - **Insight:** optional lenses that read a session back in different ways. They are off by default. See below.
+- **Follow:** what every agent at work has in hand, side by side: the file it reads, the code it types while it types it, the command it runs and what that prints. Click an agent to see only that one, and step through its work with the arrows. It also shows any earlier moment of the time bar.
 - **Time bar:** drag it to look at any earlier moment. Files on disk only change when you restore one.
 - **Chat:** messages with attached files, slash commands and questions from the agent. "Needs you" collects every question that waits, and focus reading hides the steps. A form field that depends on an earlier answer is asked only when that answer calls for it, and a question from an MCP server shows in its folder's chat. Text that did not arrive goes back in the box, in the session it was written for.
 

@@ -28,6 +28,7 @@ use crate::state::AppState;
 use crate::state::{Signal, Stage};
 use crate::theme::Palette;
 use card::CardData;
+pub use card::working_at;
 use portrait::Portraits;
 use race_view::{LanePlan, LocalRace, MergePreview};
 use rows::{Row, tell_all_targets};

@@ -23,8 +23,8 @@ use crate::state::{AppState, Connection, Signal, Stage};
 use crate::strip::Strip;
 use crate::theme::{self, Palette};
 use crate::views::{
-    chat, context_panel, find, fleet, forest, grove, insight, look, map, palette, plan, review, sessions, settings,
-    spend_panel, terminal, timeline, update,
+    chat, context_panel, find, fleet, follow, forest, grove, insight, look, map, palette, plan, review, sessions,
+    settings, spend_panel, terminal, timeline, update,
 };
 
 actions!(
@@ -43,6 +43,7 @@ actions!(
         ShowReview,
         ShowTerminal,
         ShowInsight,
+        ShowFollow,
         ShowForest,
         StopAgent,
         GoLive
@@ -80,6 +81,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("5"), ShowReview, None),
         KeyBinding::new(main_key!("6"), ShowTerminal, None),
         KeyBinding::new(main_key!("7"), ShowInsight, None),
+        KeyBinding::new(main_key!("8"), ShowFollow, None),
         KeyBinding::new(main_key!("0"), ShowForest, None),
         KeyBinding::new(main_key!("."), StopAgent, None),
         KeyBinding::new(main_key!("l"), GoLive, None),
@@ -104,6 +106,7 @@ pub struct Shell {
     review: Entity<review::Review>,
     terminal: Entity<terminal::Terminal>,
     insight: Entity<insight::Desk>,
+    follow: Entity<follow::FollowView>,
     chat: Entity<chat::Chat>,
     context: Entity<context_panel::ContextPanel>,
     spend: Entity<spend_panel::SpendPanel>,
@@ -181,6 +184,7 @@ impl Shell {
             review: cx.new(|cx| review::Review::new(state.clone(), window, cx)),
             terminal: cx.new(|cx| terminal::Terminal::new(state.clone(), window, cx)),
             insight: cx.new(|cx| insight::Desk::new(state.clone(), window, cx)),
+            follow: cx.new(|cx| follow::FollowView::new(state.clone(), cx)),
             chat,
             context: cx.new(|cx| context_panel::ContextPanel::new(state.clone(), cx)),
             spend: cx.new(|cx| spend_panel::SpendPanel::new(state.clone(), cx)),
@@ -461,6 +465,7 @@ impl Shell {
             Stage::Review => panel(&self.review).into_any_element(),
             Stage::Terminal => panel(&self.terminal).into_any_element(),
             Stage::Insight => panel(&self.insight).into_any_element(),
+            Stage::Follow => panel(&self.follow).into_any_element(),
         };
         let view = |stage| {
             let veil = (stage == current).then(|| veil.take()).flatten();
@@ -585,6 +590,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowFleet, _, cx| this.show(Stage::Fleet, cx)))
             .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(Stage::Review, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, _, cx| this.show(Stage::Terminal, cx)))
+            .on_action(cx.listener(|this, _: &ShowFollow, _, cx| this.show(Stage::Follow, cx)))
             .on_action(cx.listener(|this, _: &ShowInsight, _, cx| {
                 if insight::any_on(cx) {
                     return this.show(Stage::Insight, cx);
@@ -663,6 +669,7 @@ fn shows(stage: Stage) -> Box<dyn Action> {
         Stage::Review => Box::new(ShowReview),
         Stage::Terminal => Box::new(ShowTerminal),
         Stage::Insight => Box::new(ShowInsight),
+        Stage::Follow => Box::new(ShowFollow),
     }
 }
 
