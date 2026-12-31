@@ -1,6 +1,6 @@
 //! The open session told in chapters, as a column to read.
 
-mod save;
+pub(crate) mod save;
 
 use std::collections::HashSet;
 

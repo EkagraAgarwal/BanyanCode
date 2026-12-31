@@ -13,26 +13,30 @@ use crate::theme::Palette;
 use crate::views::insight::kit;
 
 #[derive(Default)]
-pub(super) struct Saving {
+pub(crate) struct Saving {
     /// The card with the warning is open.
     pub asking: bool,
     /// Diffs stay out of the page.
     bare: bool,
-    result: Option<Result<Saved, String>>,
-    run: Option<Task<()>>,
+    pub result: Option<Result<Saved, String>>,
+    pub run: Option<Task<()>>,
 }
 
-struct Saved {
-    path: PathBuf,
+pub(crate) struct Saved {
+    pub path: PathBuf,
     /// Values that looked like secrets.
-    hidden: usize,
+    pub hidden: usize,
     /// No save dialog could be shown.
-    chosen_for: bool,
+    pub chosen_for: bool,
 }
 
 impl Saving {
     pub fn ask(&mut self) {
         (self.asking, self.result) = (true, None);
+    }
+
+    pub(crate) fn close(&mut self) {
+        (self.asking, self.result, self.run) = (false, None, None);
     }
 }
 
@@ -48,8 +52,7 @@ impl StoryView {
                         notes.push("No save dialog could be opened, so this folder was used.".to_owned());
                     }
                     if saved.hidden > 0 {
-                        let values = if saved.hidden == 1 { "value that looked" } else { "values that looked" };
-                        notes.push(format!("{} {values} like a secret stayed out.", saved.hidden));
+                        notes.push(kept_out(saved.hidden));
                     }
                     let copy = path.clone();
                     card.child(div().child(format!("Saved to {path}")))
@@ -131,7 +134,7 @@ impl StoryView {
 
     fn close_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
         Button::new("story-close").small().ghost().label(label).on_click(cx.listener(|this, _, _, cx| {
-            (this.saving.asking, this.saving.result, this.saving.run) = (false, None, None);
+            this.saving.close();
             cx.notify();
         }))
     }
@@ -139,13 +142,7 @@ impl StoryView {
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(story) = self.study.read(cx).answer.clone() else { return };
         let code = !self.saving.bare;
-        let project = PathBuf::from(&story.directory);
-        // A session may come from another computer, where its folder has another name.
-        let folder = Some(project)
-            .filter(|folder| folder.is_absolute() && folder.is_dir())
-            .or_else(dirs::document_dir)
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
+        let folder = folder(&story.directory);
         let name = page::file_name(&story);
         let picked = cx.prompt_for_new_path(&folder, Some(&name));
         self.saving.run = Some(cx.spawn(async move |this, cx| {
@@ -153,7 +150,7 @@ impl StoryView {
             let (path, chosen_for) = match picked {
                 Ok(Ok(Some(path))) => (Some(with_ending(path)), false),
                 Ok(Ok(None)) => (None, false),
-                _ => (Some(free(&folder, &name)), true),
+                _ => (Some(free_path(&folder, &name)), true),
             };
             let Some(path) = path else {
                 this.update(cx, |this, cx| {
@@ -167,8 +164,7 @@ impl StoryView {
                 .background_executor()
                 .spawn(async move {
                     let page = page::html(&story, code);
-                    std::fs::write(&path, page.html).map_err(|error| error.to_string())?;
-                    Ok(Saved { path, hidden: page.hidden, chosen_for })
+                    write_saved(path, page.html, page.hidden, chosen_for)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -182,12 +178,36 @@ impl StoryView {
     }
 }
 
-fn with_ending(path: PathBuf) -> PathBuf {
+/// Where a saved page goes by default: `directory` when it is a folder on this computer,
+/// otherwise Documents, home, or the temp folder. A session may come from another computer,
+/// where its folder has another name.
+pub(crate) fn folder(directory: &str) -> PathBuf {
+    let project = PathBuf::from(directory);
+    (project.is_absolute() && project.is_dir())
+        .then_some(project)
+        .or_else(dirs::document_dir)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+pub(crate) fn with_ending(path: PathBuf) -> PathBuf {
     if path.extension().is_some() { path } else { path.with_extension("html") }
 }
 
+/// Tells how many values were hidden in a saved page.
+pub(crate) fn kept_out(hidden: usize) -> String {
+    let values = if hidden == 1 { "value that looked" } else { "values that looked" };
+    format!("{hidden} {values} like a secret stayed out.")
+}
+
+/// Writes `data` to `path` and says where it went, for the card that reports the save.
+pub(crate) fn write_saved(path: PathBuf, data: String, hidden: usize, chosen_for: bool) -> Result<Saved, String> {
+    std::fs::write(&path, data).map_err(|error| error.to_string())?;
+    Ok(Saved { path, hidden, chosen_for })
+}
+
 /// A path that does not write over a page saved before.
-fn free(folder: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
     let stem = name.trim_end_matches(".html");
     let more = (2..1000).map(|count| folder.join(format!("{stem}-{count}.html")));
     std::iter::once(folder.join(name)).chain(more).find(|path| !path.exists()).unwrap_or_else(|| folder.join(name))

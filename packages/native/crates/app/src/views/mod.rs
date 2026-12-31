@@ -19,6 +19,7 @@ pub mod goal;
 pub mod grove;
 pub mod insight;
 pub mod lapse;
+pub mod lapse_page;
 pub mod look;
 pub mod map;
 pub mod model_list;
