@@ -2,7 +2,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, SharedString, Window, div, px};
 
@@ -213,7 +213,7 @@ impl Review {
                                 .max_h(px(90.))
                                 .overflow_y_scroll()
                                 .text_xs()
-                                .font_family("Consolas")
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_color(if ok { p.muted } else { p.coral })
                                 .child(if text.is_empty() { "Done.".into() } else { text }),
                         )

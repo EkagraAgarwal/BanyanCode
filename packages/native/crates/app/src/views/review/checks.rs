@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use banyan_client::model::VerifyResult;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::diff::{DiffLinePosition, DiffSide};
-use gpui_kit::component::{Disableable, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, SharedString, div, px};
 
@@ -240,7 +240,7 @@ impl Review {
                             div()
                                 .id(("failure", ix))
                                 .text_xs()
-                                .font_family("Consolas")
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .py_0p5()
                                 .child(SharedString::from(failure.text))
                                 .when_some(at, |row, (path, line)| {

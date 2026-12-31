@@ -8,7 +8,7 @@ use crate::state::AppState;
 pub mod again;
 pub mod btw;
 pub mod chat;
-mod code;
+pub mod code;
 pub mod context_panel;
 pub mod debug_info;
 pub mod find;
