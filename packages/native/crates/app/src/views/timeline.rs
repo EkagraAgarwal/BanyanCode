@@ -1586,7 +1586,10 @@ impl Render for TimelineBar {
             .on_any_mouse_down(cx.listener(|this, event, window, cx| this.on_mouse_down(event, window, cx)))
             .on_mouse_move(cx.listener(|this, event, window, cx| this.on_mouse_move(event, window, cx)))
             .capture_any_mouse_up(cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)))
-            .on_mouse_exit(cx.listener(|this, _, _, cx| {
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if *over {
+                    return;
+                }
                 this.hover = None;
                 this.look_away(cx);
                 cx.notify();
