@@ -1,9 +1,9 @@
 //! The settings window: sections on the left, one page of choices on the right.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -11,8 +11,8 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{Disableable, IndexPath, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div,
-    px, rems,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Size, Subscription, Window, div, px, rems,
 };
 
 use crate::settings::{
@@ -121,30 +121,181 @@ fn open_section(state: Entity<AppState>, page: Option<Page>, window: &mut Window
     if window.has_active_dialog(cx) {
         window.close_all_dialogs(cx);
     }
-    let view = cx.new(|cx| SettingsView::new(state, window, cx));
-    if let Some(page) = page {
-        view.update(cx, |view, cx| match page {
-            Page::Agents => view.show(Section::Agents, window, cx),
-            Page::Engine => view.show(Section::Engine, window, cx),
-            Page::Connections(part) => {
-                view.show(Section::Connections, window, cx);
-                if let Some(connections) = &view.connections {
-                    connections.update(cx, |connections, cx| connections.show_part(part, cx));
-                }
-            }
+    // The window root is the kit's Root around the Shell, not the Shell itself.
+    let shell = match window.root::<gpui_kit::base::Root>().flatten() {
+        Some(root) => root.read(cx).view().clone().downcast::<crate::shell::Shell>().ok(),
+        None => window.root::<crate::shell::Shell>().flatten(),
+    };
+    let Some(shell) = shell else {
+        return;
+    };
+    // Callers include the Shell's own button and shortcut, whose update is still
+    // running here, so the panel opens once it finishes.
+    window.defer(cx, move |window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.settings.update(cx, |panel, cx| panel.open(state, page, window, cx));
         });
-    }
-    window.open_dialog(cx, move |dialog: Dialog, window, _| {
-        let size = window.viewport_size();
-        let height = (size.height - px(150.)).clamp(px(300.), px(640.));
-        dialog
-            .title("Settings")
-            .shadow(Vec::new())
-            .on_ok(|_, _, _| false)
-            .w((size.width - px(48.)).min(px(900.)))
-            .margin_top(((size.height - height - px(90.)) / 2.).max(px(12.)))
-            .child(div().h(height).child(view.clone()))
     });
+}
+
+/// The floating settings panel the Shell owns. Opening it replaces any view already
+/// showing; closing it hands focus back to the Shell, so shortcuts keep working.
+pub struct Panel {
+    view: Option<Entity<SettingsView>>,
+    /// Panel top-left in logical px. Kept across opens, so it reopens where it was left.
+    at: Option<Point<Pixels>>,
+    /// Pointer offset from the panel origin while the header is being dragged.
+    grab: Option<Point<Pixels>>,
+    focus: FocusHandle,
+    shell_focus: FocusHandle,
+}
+
+impl Panel {
+    pub fn new(shell_focus: FocusHandle, cx: &mut Context<Self>) -> Self {
+        Self { view: None, at: None, grab: None, focus: cx.focus_handle(), shell_focus }
+    }
+
+    pub fn open(&mut self, state: Entity<AppState>, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| SettingsView::new(state, window, cx));
+        if let Some(page) = page {
+            view.update(cx, |view, cx| match page {
+                Page::Agents => view.show(Section::Agents, window, cx),
+                Page::Engine => view.show(Section::Engine, window, cx),
+                Page::Connections(part) => {
+                    view.show(Section::Connections, window, cx);
+                    if let Some(connections) = &view.connections {
+                        connections.update(cx, |connections, cx| connections.show_part(part, cx));
+                    }
+                }
+            });
+        }
+        self.view = Some(view);
+        self.grab = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view.is_none() {
+            return;
+        }
+        self.view = None;
+        self.grab = None;
+        self.shell_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grab) = self.grab else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.grab = None;
+            cx.notify();
+            return;
+        }
+        let viewport = window.viewport_size();
+        let width = (viewport.width - px(48.)).min(px(900.));
+        let height = (viewport.height - px(150.)).clamp(px(300.), px(640.));
+        self.at = Some(placed(Some(event.position - grab), viewport, width, height));
+        cx.notify();
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.grab = None;
+        cx.notify();
+    }
+}
+
+impl Render for Panel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(view) = self.view.clone() else {
+            return div().into_any_element();
+        };
+        let p = Palette::of(cx);
+        let viewport = window.viewport_size();
+        let width = (viewport.width - px(48.)).min(px(900.));
+        let height = (viewport.height - px(150.)).clamp(px(300.), px(640.));
+        let at = placed(self.at, viewport, width, height);
+        let grip = div()
+            .id("settings-grip")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .cursor_grab()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.grab = Some(event.position - at);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.drag(event, window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Settings"));
+        v_flex()
+            .id("settings-panel")
+            .absolute()
+            .left(at.x)
+            .top(at.y)
+            .w(width)
+            .h(height)
+            .occlude()
+            .overflow_hidden()
+            .rounded(p.corners.normal)
+            .border_1()
+            .border_color(p.line_strong)
+            .bg(Palette::sheer(p.raised, cx))
+            .text_color(p.text)
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.close(window, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.close(window, cx);
+                }
+            }))
+            // The grip carries these too, but a drag dispatched against the last
+            // frame can leave the grip behind; the root only acts while grabbed.
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.drag(event, window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
+            .child(
+                h_flex()
+                    .h(px(38.))
+                    .flex_none()
+                    .px_3()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(grip)
+                    .child(
+                        Button::new("settings-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip("Close")
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().p_4().child(view))
+            .into_any_element()
+    }
+}
+
+/// Where the panel sits: centred until it is dragged, then kept inside the window
+/// with a 12px margin, so a resize cannot strand it outside.
+fn placed(at: Option<Point<Pixels>>, viewport: Size<Pixels>, width: Pixels, height: Pixels) -> Point<Pixels> {
+    let at = at.unwrap_or(Point {
+        x: (viewport.width - width) / 2.,
+        y: ((viewport.height - height - px(90.)) / 2.).max(px(12.)),
+    });
+    let max_x = (viewport.width - width - px(12.)).max(px(12.));
+    let max_y = (viewport.height - height - px(12.)).max(px(12.));
+    Point { x: at.x.max(px(12.)).min(max_x), y: at.y.max(px(12.)).min(max_y) }
 }
 
 impl SettingsView {

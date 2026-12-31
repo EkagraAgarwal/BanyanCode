@@ -115,6 +115,7 @@ pub struct Shell {
     timeline: Entity<timeline::TimelineBar>,
     alerts: Alerts,
     look: Entity<look::Look>,
+    pub(crate) settings: Entity<settings::Panel>,
     find: find::Layers,
     _subscriptions: Vec<Subscription>,
 }
@@ -166,10 +167,12 @@ impl Shell {
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         cx.set_global(update::UpdatesGlobal(updates.clone()));
         let focus = cx.focus_handle();
+        let panel = cx.new(|cx| settings::Panel::new(focus.clone(), cx));
         own::attach(&state, window, cx);
         let map = cx.new(|cx| map::CodeMap::new(state.clone(), window, cx));
         let chat = cx.new(|cx| chat::Chat::new(state.clone(), window, cx));
         let shell = Self {
+            settings: panel,
             look: cx.new(|cx| look::Look::new(state.clone(), window, cx)),
             find: find::Layers::new(state.clone(), chat.clone(), map.clone()),
             focus,
@@ -675,6 +678,7 @@ impl Render for Shell {
             })
             .children(footers)
             .children(overlays)
+            .child(self.settings.clone())
             .child(self.look.clone());
         self.find.attach(root, window, cx)
     }

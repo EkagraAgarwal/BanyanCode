@@ -7,8 +7,8 @@ use banyan_client::{RunState, ToolKind};
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry, ThemeTokens};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ElementId, Global, Hsla, Pixels, Rgba, Role, SharedString, TestSupportExt, Window, WindowBackgroundAppearance,
-    div, px, rgb,
+    App, Div, ElementId, Global, Hsla, Pixels, Rgba, Role, SharedString, Stateful, StyleRefinement, TestSupportExt,
+    Window, WindowBackgroundAppearance, div, px, rgb,
 };
 
 use banyan_scene::tree::Role as SceneRole;
@@ -717,6 +717,23 @@ struct KitFonts(SharedString, SharedString);
 
 impl Global for KitFonts {}
 
+/// Keeps the window root clear so the backdrop shows through, without clearing the kit's
+/// background token, which dialogs also paint as their surface. Registered after the kit's
+/// own root plugin, so this refinement wins over the background it paints on the root.
+struct ClearRoot;
+
+impl Render for ClearRoot {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_0()
+    }
+}
+
+impl gpui_kit::base::RootPlugin for ClearRoot {
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        surface.style().refine(&StyleRefinement::default().bg(Hsla::transparent_black()));
+    }
+}
+
 /// Applies the user's colours and window effect to the window and every kit component.
 /// The kit's `init`, without its slowest part. For its default code font it also looks up a font that cannot exist,
 /// and Windows answers that by going through every installed font again: a third of a second before the window opens.
@@ -732,6 +749,7 @@ pub fn init(cx: &mut App) {
         cx.set_global(theme);
     }
     gpui_kit::init(cx);
+    gpui_kit::base::Root::register_plugin::<ClearRoot>(cx, |_, _| ClearRoot);
     if known {
         let kit = ThemeRegistry::global(cx);
         let (light, dark) = (kit.default_light_theme().clone(), kit.default_dark_theme().clone());
@@ -774,9 +792,7 @@ pub fn install(window: &mut Window, cx: &mut App) {
         theme.radius_lg = px(settings.radius.clamp(0.0, 16.0) * 1.5);
         theme.shadow = false;
         let c = &mut theme.colors;
-        // The kit paints this token over the whole window root; keep it clear so the window
-        // backdrop can show through the regions that paint their own surface.
-        c.background = p.bg.opacity(0.0);
+        c.background = p.bg;
         c.foreground = p.text;
         c.border = p.line_strong;
         c.input = p.line_strong;
