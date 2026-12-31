@@ -38,6 +38,9 @@ const NARROW: f32 = 380.0;
 /// not repaint the whole tree at display rate. Camera moves, growth and the
 /// wind easing run at display rate instead; see `step`.
 const QUIET_STEP: Duration = Duration::from_millis(66);
+/// How often a tree that turns or grows by itself is drawn. It turns so slowly that nothing moves more
+/// than a pixel between two of these.
+const TURN_STEP: Duration = Duration::from_millis(33);
 /// Shades between full colour and stepped back. Each is a new picture, so there are few.
 const SPOT_STEPS: f32 = 6.0;
 
@@ -65,8 +68,10 @@ pub struct Grove {
     frame_task: Option<Task<()>>,
     /// A display frame is already asked for, so step must not ask twice.
     next_frame: bool,
-    /// Step wants quiet frames: the sleeping timer keeps waking while this holds.
+    /// Step wants quiet frames: the sleeping timer keeps waking while this holds, once every `beat`.
     quiet: bool,
+    beat: Duration,
+    turned: Instant,
     /// The inputs the tree was last synced from, so a sync that changes nothing
     /// does not redraw either.
     limb_inputs: Vec<LimbInput>,
@@ -148,6 +153,11 @@ impl LimbNote {
     }
 }
 
+/// Whether a step is over. A timer that wakes a little early counts.
+fn passed(since: Duration, step: Duration) -> bool {
+    since + step / 8 >= step
+}
+
 /// Marks the boxes that would lie over one that comes earlier in order. A touch is allowed.
 fn keep_apart<K: Ord>(boxes: &[(K, [f32; 4])]) -> Vec<bool> {
     const TOUCH: f32 = 3.0;
@@ -226,6 +236,8 @@ impl Grove {
             frame_task: None,
             next_frame: false,
             quiet: false,
+            beat: QUIET_STEP,
+            turned: Instant::now(),
             limb_inputs: Vec::new(),
             leaf_inputs: Vec::new(),
             synced_moment: None,
@@ -370,7 +382,7 @@ impl Grove {
         }
     }
 
-    /// Wakes every QUIET_STEP while step wants quiet frames. Deadlines are
+    /// Wakes every `beat` while step wants quiet frames. Deadlines are
     /// anchored, so a late wake shortens the next sleep instead of drifting:
     /// sleeping a flat step per frame would compound timer and present delays
     /// and run the quiet motion at half its intended rate.
@@ -379,14 +391,16 @@ impl Grove {
             return;
         }
         self.frame_task = Some(cx.spawn(async move |this, cx| {
-            let mut next = Instant::now() + QUIET_STEP;
+            let mut beat = TURN_STEP;
+            let mut next = Instant::now() + beat;
             loop {
                 cx.background_executor().timer(next.saturating_duration_since(Instant::now())).await;
-                next += QUIET_STEP;
+                next += beat;
                 if next <= Instant::now() {
-                    next = Instant::now() + QUIET_STEP;
+                    next = Instant::now() + beat;
                 }
                 let keep = this.update(cx, |this, cx| {
+                    beat = this.beat;
                     cx.notify();
                     // Drawing asks again; a tree on a hidden tab is not drawn, so its timer ends.
                     let keep = std::mem::take(&mut this.quiet);
@@ -470,7 +484,12 @@ impl Grove {
         self.fresh = size.width <= px(1.0);
         let alive = effects.motion && (working || self.wind.value > 0.0);
         if effects.three_d && effects.turning && self.drag.is_none() {
-            self.camera.yaw.snap(self.camera.yaw.value + dt * 0.05 * self.wind.value);
+            // Words that stream in redraw the window more often than the tree has to turn.
+            let since = self.turned.elapsed();
+            if passed(since, TURN_STEP) {
+                self.camera.yaw.snap(self.camera.yaw.value + frame_dt(since.as_secs_f32()) * 0.05 * self.wind.value);
+                self.turned = Instant::now();
+            }
         }
         let flow = if effects.water_follows {
             1.0 + self
@@ -487,8 +506,9 @@ impl Grove {
         let view =
             [x, y, z, camera.yaw.value, camera.pitch.value, camera.zoom.value, size.width.into(), size.height.into()];
         let wanted = (view, shape, alive, effects.animals, flow);
-        let due = self.growing || (self.alive && self.drawn_at.elapsed() + QUIET_STEP / 8 >= QUIET_STEP);
-        let due_names = self.growing || self.drawn_for != Some(wanted);
+        let since = self.drawn_at.elapsed();
+        let due_names = self.drawn_for != Some(wanted) || (self.growing && passed(since, TURN_STEP));
+        let due = self.alive && passed(since, QUIET_STEP);
         if due || due_names {
             let frame = self.voxels.facets(&self.tree, shape, time, &self.camera, alive, flow);
             (self.growing, self.alive) = (frame.moving && state.is_live(), frame.alive && state.is_live());
@@ -523,11 +543,12 @@ impl Grove {
         moving |= calming || turning;
         // Motion nobody can see costs a core for nothing: only animate a visible window.
         if moving && effects.motion && window.is_window_active() {
-            if camera_moving || self.growing || turning || stepping_back {
+            if camera_moving || stepping_back {
                 self.quiet = false;
                 self.schedule_next_frame(window, cx);
             } else {
                 self.quiet = true;
+                self.beat = if self.growing || turning { TURN_STEP } else { QUIET_STEP };
                 self.schedule_quiet(cx);
             }
         } else {
