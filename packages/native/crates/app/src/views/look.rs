@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use banyan_client::{Api, Part, ToolKind};
@@ -468,9 +468,23 @@ pub fn coloured(path: &str, text: &str, theme: &HighlightTheme) -> Vec<Line> {
             "bash" | "zsh" => "sh",
             other => other,
         };
-        let mut highlighter = SyntaxHighlighter::new(language);
+        // Working out a language's rules takes far longer than colouring a file with them, and one file's history is
+        // coloured many times, so the rules are kept for the next text. Two texts at once need two of them.
+        static KEPT: Mutex<Vec<(String, SyntaxHighlighter)>> = Mutex::new(Vec::new());
+        const MOST: usize = 12;
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = kept.iter().position(|(name, _)| name == language).map(|ix| kept.remove(ix).1);
+        drop(kept);
+        let mut highlighter = known.unwrap_or_else(|| SyntaxHighlighter::new(language));
         highlighter.update(None, &Rope::from_str(text), None);
         colours = highlighter.styles(&(0..text.len()), theme);
+        // What it keeps of the text goes now, and not with the next one.
+        highlighter.update(None, &Rope::new(), None);
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() >= MOST {
+            kept.remove(0);
+        }
+        kept.push((language.to_owned(), highlighter));
     }
     cut(text, &colours)
 }
@@ -556,6 +570,23 @@ mod tests {
             .map(|line| (&*line.text, line.colours.iter().map(|(range, _)| &line.text[range.clone()]).collect()))
             .collect();
         assert_eq!(seen, [("    let a = 1;", vec!["let"]), ("/* b", vec!["/* b"]), ("   c */ d", vec!["   c */"])]);
+    }
+
+    #[test]
+    fn rules_used_before_colour_the_next_text_like_new_ones() {
+        let theme = HighlightTheme::default_dark();
+        let long = "export const a = `b ${c}`\n/* over\nlines */\n".repeat(40);
+        // The last two leave something open, which must not reach into the text after them.
+        for text in [&*long, "const a = 1\n", "", "/* never closed", "let b = `open", "type A = { b: string }\n"] {
+            let mut fresh = SyntaxHighlighter::new("ts");
+            fresh.update(None, &Rope::from_str(text), None);
+            let expected = cut(text, &fresh.styles(&(0..text.len()), &*theme));
+            let seen = coloured("a.ts", text, &theme);
+            assert_eq!(seen.len(), expected.len());
+            for (seen, expected) in seen.iter().zip(&expected) {
+                assert_eq!(seen.colours, expected.colours, "{text}");
+            }
+        }
     }
 
     #[test]

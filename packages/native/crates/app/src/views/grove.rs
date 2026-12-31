@@ -1063,13 +1063,13 @@ impl Grove {
 }
 
 /// How far an agent was at a moment.
-struct Work {
-    growth: Growth,
+pub(super) struct Work {
+    pub(super) growth: Growth,
     ended: Option<Millis>,
 }
 
 impl Work {
-    fn of(
+    pub(super) fn of(
         run: RunState,
         outcome: Option<Outcome>,
         messages: &[banyan_client::Message],

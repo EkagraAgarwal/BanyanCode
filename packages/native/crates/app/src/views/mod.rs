@@ -24,6 +24,7 @@ pub mod lapse_page;
 pub mod look;
 pub mod map;
 pub mod model_list;
+pub mod moment;
 pub mod palette;
 pub mod plan;
 pub mod progress;
