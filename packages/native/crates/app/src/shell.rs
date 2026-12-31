@@ -262,9 +262,16 @@ impl Shell {
         let (palette_key, settings_key, chat_key) = (badge(&OpenPalette), badge(&OpenSettings), badge(&ToggleChat));
         let family = state.family();
         let sessions = || family.iter().filter_map(|id| state.store.session(id));
-        let working = sessions().filter(|session| session.run.is_live()).count();
+        let waiting = state.active.as_ref().and_then(|root| state.spend(root)).map(|spend| spend.waiting.as_slice());
+        let held = |id: &Id| waiting.is_some_and(|waiting| waiting.contains(id));
+        let paused = family.iter().filter(|id| held(id)).count();
+        let working = sessions().filter(|session| session.run.is_live() && !held(&session.info.id)).count();
         let run = session.map_or(RunState::Idle, |session| session.run);
         let (note, tone) = match &state.connection {
+            Connection::Live | Connection::Demo if paused > 0 && working > 0 => {
+                (format!("{working} working, {paused} paused"), p.amber)
+            }
+            Connection::Live | Connection::Demo if paused > 0 => (format!("{paused} paused at the limit"), p.amber),
             Connection::Live | Connection::Demo if working > 0 => (format!("{working} working"), p.lime),
             Connection::Live => ("Ready".to_owned(), p.leaf),
             Connection::Demo => ("Demo".to_owned(), p.leaf),

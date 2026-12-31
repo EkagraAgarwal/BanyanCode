@@ -31,6 +31,7 @@ pub use self::transcript::{diff_lines, diff_text};
 use crate::settings::Settings;
 use crate::state::{AppState, Signal};
 use crate::theme::Palette;
+use crate::views::again;
 
 /// The widest a line of reading text gets.
 const MEASURE: f32 = 760.;
@@ -633,6 +634,40 @@ impl Chat {
     }
 }
 
+/// Ways to begin: what the button says, and what it writes for you to finish or send.
+const STARTS: [(&str, &str); 4] = [
+    ("Review my changes", "Review my uncommitted changes and say what to fix before I commit."),
+    ("Explain the code", "Explain how this project is put together and where to start reading."),
+    ("Plan a change", "Write a plan first: "),
+    ("Find a bug", "Find a real bug in this project, show how it happens, and fix it."),
+];
+
+impl Chat {
+    /// Under the empty composer: a few ways to begin, and sessions worth coming back to.
+    fn beginnings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let start = |(label, text): (&'static str, &'static str)| {
+            Button::new(SharedString::from(label)).outline().small().label(label).on_click(
+                cx.listener(move |this, _, _, cx| this.state.update(cx, |_, cx| cx.emit(Signal::Ask(text.into())))),
+            )
+        };
+        let starts: Vec<_> = STARTS.map(start).into_iter().collect();
+        let sessions = again::rows(&self.state, 5, p, cx);
+        v_flex()
+            .px_3()
+            .pt_1()
+            .gap_6()
+            .child(h_flex().flex_wrap().gap_1p5().children(starts))
+            .when(!sessions.is_empty(), |page| {
+                page.child(
+                    v_flex()
+                        .child(div().pb_1().text_xs().text_color(p.muted).child("Pick up again"))
+                        .child(v_flex().mx(px(-8.)).children(sessions)),
+                )
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
@@ -654,6 +689,7 @@ impl Render for Chat {
                         .child(div().text_sm().text_color(p.muted).child(folder)),
                 )
                 .child(self.composer.clone())
+                .children((window.viewport_size().height > px(560.)).then(|| self.beginnings(p, cx)))
                 .into_any_element();
         }
         let chat = self.tab == Tab::Chat;
