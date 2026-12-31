@@ -303,6 +303,8 @@ mod tests {
         ("ShowForest", &["main-0"]),
         ("StopAgent", &["main-."]),
         ("GoLive", &["main-l"]),
+        ("PreviousPrompt", &["alt-up"]),
+        ("NextPrompt", &["alt-down"]),
         ("SearchEverything", &["main-shift-f"]),
         ("JumpKeys", &["main-;"]),
         ("JumpToField", &["main-'"]),

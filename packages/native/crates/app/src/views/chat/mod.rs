@@ -6,6 +6,7 @@ mod composer;
 mod overview;
 mod parts;
 pub mod picture;
+pub mod prompts;
 #[allow(dead_code)]
 mod reveal;
 mod transcript;
@@ -626,6 +627,7 @@ impl Chat {
                 .with_jump_button_renderer(|button| button.label("Jump to latest")),
             )
             .when(strip, |area| area.children(self.overview(p, window, cx)))
+            .children(self.prompt_bar(p, cx))
             .into_any_element()
     }
 }

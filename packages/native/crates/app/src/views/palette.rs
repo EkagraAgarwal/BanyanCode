@@ -23,6 +23,7 @@ use crate::shell::{
 };
 use crate::state::AppState;
 use crate::theme::{self, Palette, SCHEMES};
+use crate::views::chat::prompts::{NextPrompt, PreviousPrompt};
 use crate::views::session_tools::{self, Tool};
 use crate::views::sessions::choose_project;
 use crate::views::settings::Page;
@@ -51,6 +52,8 @@ pub const ACTIONS: &[Entry] = &[
     Entry { label: "All sessions", action: || Box::new(ShowForest) },
     Entry { label: "Stop the agent", action: || Box::new(StopAgent) },
     Entry { label: "Back to live", action: || Box::new(GoLive) },
+    Entry { label: "Previous prompt", action: || Box::new(PreviousPrompt) },
+    Entry { label: "Next prompt", action: || Box::new(NextPrompt) },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
