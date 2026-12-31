@@ -117,7 +117,8 @@ pub fn rows(state: &Entity<AppState>, most: usize, p: Palette, cx: &App) -> Vec<
     sessions(state.read(cx), most).into_iter().map(row).collect()
 }
 
-#[cfg(test)]
+// Needs the toolkit's headless app, which comes with the driver feature.
+#[cfg(all(test, feature = "driver"))]
 mod tests {
     use gpui_kit::TestAppContext;
 
