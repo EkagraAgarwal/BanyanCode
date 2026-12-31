@@ -79,11 +79,18 @@ pub struct Tree {
     pub(super) leaves: Vec<Leaf>,
     /// The whole tree grows in from this moment when a session opens.
     pub(super) opened: f32,
+    /// When all the work was done. From then on the crowns are in blossom.
+    pub(super) bloom: Option<f32>,
 }
 
 impl Tree {
     pub fn new(opened: f32) -> Self {
         Self { opened, ..Default::default() }
+    }
+
+    /// The crowns come into blossom at this moment, or lose it.
+    pub fn bloom(&mut self, at: Option<f32>) {
+        self.bloom = at;
     }
 
     /// Brings the tree in line with the session.

@@ -182,6 +182,25 @@ fn animal_shift(cube: &Cube, now: f32, animate: bool) -> Option<(i32, i32)> {
     (bucket.rem_euclid(2) == 1).then_some((dx, dz))
 }
 
+/// How long after the first blossom the last one is open.
+const BLOOMS: f32 = 3.2;
+/// Blossom is much paler than the flowers in the grass, so that nobody takes it for something wrong.
+const PALE: f32 = 1.75;
+
+/// The colour of the blossom on this cube of a crown, and how long after the first it opens: the middle
+/// comes first, and from there they open outward over the islands.
+fn blossom(cube: &Cube) -> Option<(u8, f32)> {
+    let (x, y, z) = (cube.x as i32, cube.y as i32, cube.z as i32);
+    // They grow in clusters, with green between them.
+    let share = if h3(x.div_euclid(3) + 11, y.div_euclid(2), z.div_euclid(3) - 7) < 0.45 { 0.62 } else { 0.06 };
+    if cube.role != Role::Foliage || cube.bridge || h3(x * 7 + 1, y * 3 + 5, z * 7 - 3) >= share {
+        return None;
+    }
+    let away = ((x - NX / 2) as f32).hypot((z - NZ / 2) as f32);
+    let own = h3(z * 5 + 2, y + 9, x * 5 - 4);
+    Some((if own < 0.85 { 0 } else { 2 }, (away * 0.05).min(2.2) + own * 0.5))
+}
+
 fn rot_cell(dx: i32, dz: i32, quarter: u8) -> (i32, i32) {
     match quarter & 3 {
         1 => (-dz, dx),
@@ -1836,7 +1855,8 @@ impl Voxels {
         }
         let view = View::new(camera);
         self.sort_cubes(&view);
-        let (moving, fresh) = self.pass_sizes(now, motion);
+        let (mut moving, fresh) = self.pass_sizes(now, motion);
+        moving |= motion && tree.bloom.is_some_and(|at| (0.0..BLOOMS).contains(&(now - at)));
         self.emit(tree, now, motion, flow, &view);
         let working = self.dyn_agents(tree).iter().any(|ix| tree.limbs[*ix].state == Growth::Growing);
         VoxelFrame { facets: &self.facets_buf, moving, alive: motion && (working || fresh) }
@@ -2010,12 +2030,31 @@ impl Voxels {
             if fy {
                 push(&mut self.facets_buf, quad(centre + vb * sy as f32, va, vc), 0, role, pick, glow);
             }
+            let mut flower = |at: V2, size: f32, pick: u8, light: f32| {
+                let (fa, fb, fc) = (va * size, vb * size, vc * size);
+                push(&mut self.facets_buf, quad(at + fa * sx as f32, fb, fc), 1, Role::Flower, pick, light);
+                push(&mut self.facets_buf, quad(at + fc * sz as f32, fa, fb), 2, Role::Flower, pick, light);
+                push(&mut self.facets_buf, quad(at + fb * sy as f32, fa, fc), 0, Role::Flower, pick, light);
+            };
             if cube.flower > 0 && fy {
-                let fc = centre + view.ey * 0.72;
-                let (fa, fb, fc2) = (va * 0.45, vb * 0.45, vc * 0.45);
-                push(&mut self.facets_buf, quad(fc + fa * sx as f32, fb, fc2), 1, Role::Flower, cube.flower - 1, 1.0);
-                push(&mut self.facets_buf, quad(fc + fc2 * sz as f32, fa, fb), 2, Role::Flower, cube.flower - 1, 1.0);
-                push(&mut self.facets_buf, quad(fc + fb * sy as f32, fa, fc2), 0, Role::Flower, cube.flower - 1, 1.0);
+                flower(centre + view.ey * 0.72, 0.45, cube.flower - 1, 1.0);
+            }
+            if let Some(at) = tree.bloom
+                && let Some((pick, wait)) = blossom(&cube)
+            {
+                let open = match motion {
+                    true => sprout((now - at - wait) / 0.5),
+                    false => f32::from(u8::from(now >= at)),
+                };
+                // It sits on a face the viewer sees, so that it covers nothing but its own cube.
+                let side = match (fy, fx) {
+                    (true, _) => view.ey * sy as f32,
+                    (_, true) => view.ex * sx as f32,
+                    _ => view.ez * sz as f32,
+                };
+                if open > 0.05 {
+                    flower(centre + side * 0.7, 0.6 * open, pick, PALE);
+                }
             }
         }
         while dyn_at < dyn_cubes.len() {
@@ -2170,6 +2209,30 @@ mod tests {
         let mut tree = Tree::new(-90.0);
         tree.sync(&limbs, &[]);
         tree
+    }
+
+    #[test]
+    fn a_finished_tree_blossoms_from_the_middle_and_then_rests() {
+        let mut tree = grove(&[Growth::Resting, Growth::Done, Growth::Done]);
+        let mut camera = Camera::new(crate::math::v3(0.0, 2.0, 0.0), 90.0);
+        camera.viewport = v2(900.0, 700.0);
+        let mut voxels = Voxels::default();
+        let mut flowers = |tree: &Tree, now: f32, motion: bool| {
+            let frame = voxels.facets(tree, Shape::Banyan, now, &camera, motion, 1.0);
+            (frame.facets.iter().filter(|facet| facet.tone.role == Role::Flower).count(), frame.moving)
+        };
+        let (bare, _) = flowers(&tree, 200.0, true);
+        tree.bloom(Some(100.0));
+        assert_eq!(flowers(&tree, 99.0, true), (bare, false), "nothing opens before the work is done");
+        let (some, opening) = flowers(&tree, 101.0, true);
+        let (all, moving) = flowers(&tree, 100.1 + BLOOMS, true);
+        assert!(bare < some && some < all, "{bare} {some} {all}");
+        assert!(opening && !moving, "it draws while they open, and then no more");
+        // Without motion they are all there at once, and still not before their time.
+        assert_eq!(flowers(&tree, 100.0, false).0, all);
+        assert_eq!(flowers(&tree, 99.0, false).0, bare);
+        tree.bloom(None);
+        assert_eq!(flowers(&tree, 200.0, true).0, bare);
     }
 
     #[test]

@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use banyan_client::Id;
 use banyan_client::model::{MessageBody, Part};
+use banyan_client::store::Change;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{StyledExt, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, ElementId, Entity, SharedString, Subscription, Task, Window, div, px};
 
-use crate::state::{AppState, now};
+use crate::state::{AppState, Signal, now};
 use crate::theme::Palette;
 use crate::views::fleet::card::money;
 use crate::views::sessions::{brief, folder, title_of};
@@ -39,8 +40,13 @@ struct Facts {
 
 impl Glance {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let changes = cx.observe(&state, |this, _, cx| {
-            if this.shown.is_some() {
+        let changes = cx.subscribe(&state, |this, _, signal, cx| {
+            let Signal::Store(change) = signal else { return };
+            let of = match change {
+                Change::Session(id) | Change::Transcript(id) | Change::Message { session: id, .. } => id,
+                _ => return,
+            };
+            if this.shown.as_ref() == Some(of) {
                 cx.notify();
             }
         });
@@ -135,6 +141,7 @@ impl Render for Glance {
                     .border_color(p.line_strong)
                     .text_color(p.muted)
                     .line_clamp(3)
+                    .text_ellipsis()
                     .child(text)
             }))
             .children(facts.answer.map(|(id, text)| {

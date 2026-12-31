@@ -75,6 +75,8 @@ pub struct Grove {
     /// The inputs the tree was last synced from, so a sync that changes nothing
     /// does not redraw either.
     limb_inputs: Vec<LimbInput>,
+    /// When everything was done, on the tree's clock.
+    bloom: Option<f32>,
     leaf_inputs: Vec<LeafInput>,
     synced_moment: Option<Millis>,
     /// What the cubes were last worked out for, and when. The window repaints for
@@ -239,6 +241,7 @@ impl Grove {
             beat: QUIET_STEP,
             turned: Instant::now(),
             limb_inputs: Vec::new(),
+            bloom: None,
             leaf_inputs: Vec::new(),
             synced_moment: None,
             drawn_for: None,
@@ -284,6 +287,8 @@ impl Grove {
         let earlier = state.earlier();
         let family: Vec<Id> = state.family().into_iter().filter(|id| !earlier.contains(id)).collect();
         let mut counts = [0; KINDS.len()];
+        let mut bloom: Option<Millis> = None;
+        let mut busy = false;
         let moment = state.playhead;
         let seconds = |at: Millis| ((at - self.zero) / 1000.0).max(-90_000.0) as f32;
         let mut limbs = Vec::with_capacity(family.len().max(1));
@@ -323,6 +328,11 @@ impl Grove {
                     }
                 }
             }
+            busy |= matches!(work.growth, Growth::Growing | Growth::Waiting);
+            // The tree blossoms once the lead has done what it was asked.
+            if ix == 0 && calls > 0 && session.info.outcome == Some(Outcome::Succeeded) {
+                bloom = messages.iter().rev().find_map(|message| message.time.completed);
+            }
             let created = session.info.time.created;
             limbs.push(LimbInput {
                 id: id.to_string(),
@@ -356,11 +366,15 @@ impl Grove {
         if limbs.is_empty() {
             limbs.push(LimbInput { id: "seed".into(), parent: None, born: -10.0, ended: None, state: Growth::Resting });
         }
+        let bloom = bloom.filter(|_| !busy).map(seconds);
         let changed = self.limb_inputs != limbs
+            || self.bloom != bloom
             || self.leaf_inputs != leaves
             || self.limbs != notes
             || self.synced_moment != moment;
         self.tree.sync(&limbs, &leaves);
+        self.tree.bloom(bloom);
+        self.bloom = bloom;
         self.limb_inputs = limbs;
         self.leaf_inputs = leaves;
         self.limbs = notes;

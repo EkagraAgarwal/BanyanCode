@@ -26,6 +26,7 @@ use image::Frame;
 
 use self::place::{Eye, FAR, ISLAND, NEAR, Seen, Spot, Stretch, arrange, columns, stature};
 use super::fleet::portrait::{self, Look, Whose};
+use super::glance::Glance;
 use super::insight::kit;
 use super::sessions::{brief, folder, needs_you, title_of, unread};
 use crate::settings::Settings;
@@ -81,6 +82,8 @@ pub struct Forest {
     origin: V2,
     chosen: Option<Id>,
     hovered: Option<Id>,
+    /// What the hovered or else the chosen session is about.
+    glance: Entity<Glance>,
     colours: Option<SceneColours>,
     drawn: HashMap<Sprite, Arc<RenderImage>>,
     drawing: HashMap<Sprite, Task<()>>,
@@ -89,6 +92,9 @@ pub struct Forest {
     last: Instant,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Below this width the far trees need the corner.
+const TELLS: f32 = 1150.0;
 
 impl EventEmitter<Left> for Forest {}
 
@@ -126,6 +132,7 @@ impl Forest {
                         this.eye.target = 0.0;
                         this.chosen = this.islands.iter().find(|island| island.found).map(|island| island.id.clone());
                     }
+                    this.tell(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.enter(this.chosen.clone(), cx),
@@ -137,6 +144,7 @@ impl Forest {
         ];
         let chosen = state.read(cx).active.clone();
         let mut forest = Self {
+            glance: cx.new(|cx| Glance::new(state.clone(), cx)),
             state,
             search,
             islands: Vec::new(),
@@ -164,7 +172,13 @@ impl Forest {
         let row = forest.at(&forest.chosen).map_or(0.0, |ix| forest.islands[ix].row.value);
         forest.eye = Follow::at(row - 1.3);
         forest.eye.target = row;
+        forest.tell(cx);
         forest
+    }
+
+    fn tell(&self, cx: &mut Context<Self>) {
+        let id = self.hovered.clone().or_else(|| self.chosen.clone());
+        self.glance.update(cx, |glance, cx| glance.show(id, cx));
     }
 
     fn drop_pictures(&mut self, cx: &mut gpui_kit::App) {
@@ -285,6 +299,7 @@ impl Forest {
         if let Some(next) = next {
             self.chosen = Some(self.islands[next].id.clone());
             self.look_to(self.islands[next].row.target);
+            self.tell(cx);
             cx.notify();
         }
     }
@@ -401,6 +416,7 @@ impl Forest {
                 false if this.hovered.as_ref() == Some(&id) => this.hovered = None,
                 false => return,
             }
+            this.tell(cx);
             cx.notify();
         })
     }
@@ -642,6 +658,11 @@ impl Render for Forest {
             |_, _, _, _| {},
         );
         let empty = self.islands.is_empty();
+        // In the corner no tree reaches: the rows far back are narrow, and the near ones stand lower.
+        let told = (self.room.x > TELLS && !empty && dive.is_none()).then(|| {
+            let corner = v_flex().absolute().left(px(4.)).top(px(44.)).w(px(330.)).max_h(px(self.room.y * 0.42));
+            corner.overflow_hidden().child(self.glance.clone())
+        });
         div()
             .id("forest")
             .test_support()
@@ -662,6 +683,7 @@ impl Render for Forest {
             .children(lines)
             .children(trees)
             .children(names)
+            .children(told)
             .child(self.times(p, cx))
             .child(self.head(p, cx))
             .when(empty, |forest| {
