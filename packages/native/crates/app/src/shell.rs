@@ -540,7 +540,7 @@ impl Shell {
                     change(cx, to);
                 }
             })
-            .when(!Settings::get(cx).window.see_stage, |stage| stage.bg(p.bg))
+            .bg(if Settings::get(cx).window.see_stage { Palette::sheer(p.bg, cx) } else { p.bg })
             .child(div().flex_1().min_h_0().child(body))
             .when(timeline_room > 0.0, |stage| {
                 stage.child(
@@ -588,7 +588,6 @@ impl Render for Shell {
             .relative()
             .track_focus(&self.focus)
             .size_full()
-            .bg(Palette::sheer(p.bg, cx))
             .text_color(p.text)
             .on_modifiers_changed(cx.listener(|this, keys: &ModifiersChangedEvent, window, cx| {
                 Held::follow(this, keys.modifiers, cx);
@@ -664,7 +663,7 @@ impl Render for Shell {
                                 resizable_panel().size(px(settings.chat_width)).size_range(px(320.)..px(900.)).child(
                                     div()
                                         .size_full()
-                                        .when(!settings.window.see_chat, |chat| chat.bg(p.bg))
+                                        .bg(if settings.window.see_chat { Palette::sheer(p.bg, cx) } else { p.bg })
                                         .child(panel(&self.chat)),
                                 ),
                             )

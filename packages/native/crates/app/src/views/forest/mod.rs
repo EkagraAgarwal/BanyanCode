@@ -676,7 +676,7 @@ impl Render for Forest {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(p.bg)
+            .bg(if Settings::get(cx).window.see_stage { Palette::sheer(p.bg, cx) } else { p.bg })
             .on_scroll(cx.listener(|this, event, _, cx| this.wheel(event, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(0, 1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(0, -1, cx)))

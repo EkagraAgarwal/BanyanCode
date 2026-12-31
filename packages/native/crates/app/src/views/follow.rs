@@ -433,7 +433,7 @@ impl FollowView {
         } else {
             body.into_any_element()
         };
-        v_flex().size_full().min_w_0().overflow_hidden().bg(p.bg).child(head).child(edge).child(body).into_any_element()
+        v_flex().size_full().min_w_0().overflow_hidden().child(head).child(edge).child(body).into_any_element()
     }
 
     fn body(&self, pane: &Pane, live: bool, p: Palette, cx: &mut Context<Self>) -> AnyElement {

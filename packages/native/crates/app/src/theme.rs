@@ -6,7 +6,10 @@ use std::sync::Arc;
 use banyan_client::{RunState, ToolKind};
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry, ThemeTokens};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Global, Hsla, Pixels, Rgba, Role, SharedString, TestSupportExt, Window, div, px, rgb};
+use gpui_kit::{
+    App, ElementId, Global, Hsla, Pixels, Rgba, Role, SharedString, TestSupportExt, Window, WindowBackgroundAppearance,
+    div, px, rgb,
+};
 
 use banyan_scene::tree::Role as SceneRole;
 
@@ -739,7 +742,13 @@ pub fn init(cx: &mut App) {
 
 pub fn install(window: &mut Window, cx: &mut App) {
     let settings = crate::own::trial::over(cx);
-    window.set_background_appearance(settings.window.backdrop.into());
+    let backdrop: WindowBackgroundAppearance = settings.window.backdrop.into();
+    if matches!(backdrop, WindowBackgroundAppearance::MicaBackdrop | WindowBackgroundAppearance::MicaAltBackdrop) {
+        // GPUI leaves an earlier accent policy (Clear or Blur) active when switching to a DWM backdrop,
+        // and the accent hides the Mica material. Clearing it first lets the system backdrop show.
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+    }
+    window.set_background_appearance(backdrop);
     let mode = match settings.appearance {
         Appearance::System => ThemeMode::from(window.appearance()),
         Appearance::Light => ThemeMode::Light,
@@ -765,7 +774,9 @@ pub fn install(window: &mut Window, cx: &mut App) {
         theme.radius_lg = px(settings.radius.clamp(0.0, 16.0) * 1.5);
         theme.shadow = false;
         let c = &mut theme.colors;
-        c.background = p.bg;
+        // The kit paints this token over the whole window root; keep it clear so the window
+        // backdrop can show through the regions that paint their own surface.
+        c.background = p.bg.opacity(0.0);
         c.foreground = p.text;
         c.border = p.line_strong;
         c.input = p.line_strong;
