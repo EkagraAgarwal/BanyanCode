@@ -6,6 +6,7 @@
 import { Effect } from "effect"
 import { statSync, readFileSync, existsSync } from "node:fs"
 import { createHash } from "node:crypto"
+import { threadOverBudget, yieldThread } from "./codegraph-indexer.js"
 import type { Interface as CodegraphRepoInterface } from "./codegraph-repo.js"
 
 export const STALENESS_COVERAGE_HIGH = 0.5
@@ -59,6 +60,7 @@ export const probeFileDrift = (
     let removed = 0
     let cached = 0
     for (const f of files) {
+      if (threadOverBudget()) yield* yieldThread
       let stat: { size: number; mtimeMs: number } | undefined
       try {
         if (!existsSync(f.path)) {
@@ -78,7 +80,11 @@ export const probeFileDrift = (
         changedPaths.push(f.path)
         continue
       }
-      if (f.mtimeMs !== undefined && stat.mtimeMs === f.mtimeMs) {
+      // Stored mtimes are floored at index time (Math.floor in the indexer,
+      // as_millis truncation in the native walker) while statSync reports
+      // sub-millisecond precision on NTFS/ext4 — floor both sides or every
+      // row misses the cache and pays a read + hash.
+      if (f.mtimeMs !== undefined && Math.floor(stat.mtimeMs) === Math.floor(f.mtimeMs)) {
         cached++
         continue
       }

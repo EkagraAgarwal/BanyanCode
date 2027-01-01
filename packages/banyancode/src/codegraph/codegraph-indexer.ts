@@ -184,8 +184,8 @@ const DEFAULT_WAL_PAGES = 1_000
 const DERIVED_WRITE_CHUNK = 2_000
 const IN_DEGREE_CHUNK = 900
 let threadHeldSince = performance.now()
-const threadOverBudget = () => performance.now() - threadHeldSince > THREAD_BUDGET_MS
-const yieldThread = Effect.callback<void>((resume) => {
+export const threadOverBudget = () => performance.now() - threadHeldSince > THREAD_BUDGET_MS
+export const yieldThread = Effect.callback<void>((resume) => {
   const timer = setTimeout(() => {
     threadHeldSince = performance.now()
     resume(Effect.void)
