@@ -30,7 +30,7 @@ export const POLICY_TEXT = [
   "",
   "The graph sees static imports and calls. Dynamic lookups, string keys and framework wiring can be missing, so an empty result does not prove that nothing uses a symbol. Before you delete or change one, `grep` its name as well.",
   "",
-  "`read`, `grep` and `glob` may answer from the graph: an outline for a whole-file read of a large file, definitions and usages for an identifier search. Repeat the identical call to get the raw text.",
+  "`read` may answer from the graph: an outline for a whole-file read of a large file. Repeat the identical call to get the raw text.",
 ].join("\n")
 
 export type GraphState = { readonly state: "ready" | "building" | "missing"; readonly symbols?: number }

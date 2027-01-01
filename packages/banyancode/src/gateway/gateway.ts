@@ -80,9 +80,11 @@ const routerOff = (config: Info): boolean =>
   process.env.BANYANCODE_ROUTER === "off" || config.banyancode_router === "off"
 
 const routeAllowed = (config: Info, toolName: string): boolean => {
-  if (toolName === "grep" && config.banyancode_route_grep === false) return false
+  // The index skips whole folders and misses uses it cannot resolve, so a text search or a file
+  // listing answered from it silently loses files. Both run for real unless the user opts in.
+  if (toolName === "grep") return config.banyancode_route_grep === true
   if (toolName === "read" && config.banyancode_route_read === false) return false
-  if (toolName === "glob" && config.banyancode_route_glob === false) return false
+  if (toolName === "glob") return config.banyancode_route_glob === true
   return true
 }
 
