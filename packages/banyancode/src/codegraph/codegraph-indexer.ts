@@ -2,6 +2,7 @@ export * as CodegraphIndexer from "./codegraph-indexer"
 
 import { Cause, Effect, Fiber, Option, Queue, Ref, Schema } from "effect"
 import { createHash, randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
 import path from "path"
 import type { Storage } from "../storage/index.js"
 import type { Interface as CodegraphRepoInterface } from "./codegraph-repo.js"
@@ -12,6 +13,7 @@ import { getParserForPath, TREE_SITTER_WALK_EXTENSIONS } from "./langs/registry.
 import type { ParseResult, ParsedEdge } from "./langs/types.js"
 import { parseTypeScript, stripCommentsAndStrings } from "./langs/typescript.js"
 import { parsePython } from "./langs/python.js"
+import { makeRustLinks, type RustCrate } from "./rust-links.js"
 import {
   ensureQuerySourcesLoaded,
   parseLanguageWithTreeSitter,
@@ -30,6 +32,19 @@ import {
 
 const TS_LIKE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"])
 const PY_LIKE_EXTS = new Set([".py", ".pyw"])
+/** Every crate with the name its library is used by. */
+const rustCrates = (files: readonly CodegraphFile[], read: (path: string) => string | undefined): RustCrate[] =>
+  files.flatMap((file) => {
+    if (path.basename(file.path) !== "Cargo.toml") return []
+    const text = read(file.path) ?? ""
+    const nameIn = (section: string) =>
+      text.match(new RegExp(`^\\[${section}\\]([^\\[]*)`, "m"))?.[1]?.match(/^\s*name\s*=\s*"([^"]+)"/m)?.[1]
+    const name = nameIn("lib") ?? nameIn("package")
+    return name === undefined
+      ? []
+      : [{ name: name.replaceAll("-", "_"), dir: path.dirname(file.path).replace(/\\/g, "/") }]
+  })
+
 const ARTIFACT_NODE_KINDS = new Set<CodegraphNodeKind>([
   "test",
   "route",
@@ -1671,9 +1686,40 @@ const rebuildDerivedGraph = Effect.fn("CodegraphIndexer.rebuildDerivedGraph")(fu
   }
   mark("importScopeMs")
 
+  const rustFiles = allFiles
+    .filter((file) => file.path.endsWith(".rs"))
+    .map((file) => ({ id: file.id, path: file.path.replace(/\\/g, "/") }))
+  const rustFileByID = new Map(rustFiles.map((file) => [file.id, file]))
+  // Nodes keep only the start of a long function, so Rust files are read again.
+  const readRust = (filePath: string) => {
+    try {
+      return readFileSync(filePath, "utf8").replace(/\r\n/g, "\n")
+    } catch {
+      return undefined
+    }
+  }
+  const rustLinks = makeRustLinks({
+    files: rustFiles,
+    crates: rustFiles.length === 0 ? [] : rustCrates(allFiles, readRust),
+    nodesByName: (name) => nodeMap.get(name) ?? [],
+    nodesByFile: (fileID) => nodesByFileID.get(fileID) ?? [],
+    read: readRust,
+  })
+
   for (const [sourceFileID, fileNodes] of nodesByFileID) {
     // Incremental: skip the file if it is neither changed nor a dependent source
     if (sourceSet && !sourceSet.has(sourceFileID)) continue
+    const rustFile = rustFileByID.get(sourceFileID)
+    if (rustFile !== undefined) {
+      if (threadOverBudget()) yield* yieldThread
+      const found = rustLinks(rustFile)
+      for (const link of found.links) referenceEdges.push({ fromNodeID: link.from, toNodeID: link.to, kind: link.kind })
+      for (const fileID of found.imports) {
+        const imported = fileByID.get(fileID)
+        if (imported) addImportFileEdge(`${sourceFileID}:file`, imported)
+      }
+      continue
+    }
     const sources = fileNodes.filter((node) => node.code && !ARTIFACT_NODE_KINDS.has(node.kind))
     const fileNode = fileNodes.find((node) => node.kind === "file")
     const owner = fileByID.get(sourceFileID)
