@@ -9,7 +9,7 @@
 // on every upstream bump. Release scripts stamp this CalVer into the generated
 // dist manifests at pack/publish time, so npm still sees a normal semver.
 //
-// CalVer is `YY.MM.PATCH` and continues after v1's last release (26.10.9).
+// CalVer is `YY.MM.PATCH` (January is `27.1.0`) and continues after v1's last release (26.10.9).
 // Dev canaries are `<base>-dev.<sha7>` on the `dev` channel; rc/beta builds map
 // to the `next` dist-tag, everything else to `latest`.
 import path from "node:path"
@@ -19,7 +19,8 @@ export const VERSION_FILE = path.resolve(import.meta.dir, "version.json")
 /** Last release cut from the v1 tree (D:/OpenCode, tag v1-final). */
 export const V1_LAST_VERSION = "26.10.9"
 
-export const CALVER = /^(\d{2})\.(\d{2})\.(\d+)$/
+/** The month has no leading zero: npm rejects `27.01.0`. */
+export const CALVER = /^(\d{2})\.([1-9]|1[0-2])\.(\d+)$/
 
 export type Channel = "latest" | "dev" | "next"
 
