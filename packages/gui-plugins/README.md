@@ -11,7 +11,7 @@ Every feature of the desktop and web app that is not the core shell is a built-i
 ```mermaid
 flowchart LR
   subgraph main["Electron main (desktop only)"]
-    mh["main host<br/>packages/desktop/src/main/plugin"] --> me["main.ts entries"]
+    mh["main host"] --> me["main.ts entries"]
   end
   subgraph window["Each window (desktop or web)"]
     wh["window host<br/>packages/app/src/runtime/plugin"] --> we["renderer.tsx entries"]
@@ -474,7 +474,7 @@ A built-in always runs, whatever setting is saved under its id, so Extensions â€
 | Lint gate               | `bun run lint` (oxlint, ast-grep, `script/sdk-docs.ts`); `bun run lint:changed`                                                                 | Raw effects, app imports, module state, undocumented SDK, a guide block that differs from its shipping source |
 
 - Test a main entry through its `Ipc` contract with real inputs, not Electron mocks.
-- The hosts own their contracts: main storage in `packages/desktop/src/main/plugin/storage.test.ts`, the real window host in `packages/app/component-tests/plugin-host.spec.ts`. A plugin does not test them again.
+- The hosts own their contracts: the real window host in `packages/app/component-tests/plugin-host.spec.ts`. A plugin does not test them again.
 - Drive the race the user hits: a reload during async work, a store that loads late, an Ipc that goes away and returns.
 
 ## Build your first plugin
