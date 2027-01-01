@@ -26,7 +26,6 @@
     {
       "files": [
         "packages/app/**",
-        "packages/desktop/**",
         "packages/gui-plugins/**",
         "packages/plugin/src/gui/**",
         "packages/ui/**",
@@ -57,7 +56,6 @@
     {
       "files": [
         "packages/app/**",
-        "packages/desktop/**",
         "packages/gui-plugins/**",
         "packages/plugin/src/gui/**",
         "packages/session-ui/**"
@@ -102,8 +100,8 @@
             ],
             "patterns": [
               {
-                "regex": "^@opencode/(app|desktop)(/|$)",
-                "message": "GUI plugins never import the app or desktop packages. Use the SDK."
+                "regex": "^@opencode/app(/|$)",
+                "message": "GUI plugins never import the app package. Use the SDK."
               },
               {
                 "regex": "^@/",
@@ -130,8 +128,8 @@
           {
             "patterns": [
               {
-                "regex": "^@opencode/(app|desktop)(/|$)",
-                "message": "The GUI SDK never imports the app or desktop packages; the hosts implement it."
+                "regex": "^@opencode/app(/|$)",
+                "message": "The GUI SDK never imports the app package; the hosts implement it."
               },
               {
                 "regex": "^@opencode/gui-plugins(/|$)",

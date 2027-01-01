@@ -21,6 +21,7 @@ A row stays until the patch is upstreamed (then delete it) or dropped. Prefer an
 - Branch `v2-base` is a direct descendant of that commit, so `git diff 4878a0e30f...HEAD` is the complete patch set.
 - Merge upstream release tags weekly, then run `bun script/banyancode/patch-ledger.ts` again.
 - Move the base only when rebasing `v2-base` onto a newer upstream release (update this section and the `DEFAULT_BASE` constant in `script/banyancode/patch-ledger.ts` together).
+- When an upstream merge conflicts in `packages/desktop`, resolve it with `git rm -r packages/desktop`: the inherited Electron app is deleted (see below), and BanyanCode Native in `packages/native` is the desktop app.
 
 ## BanyanCode-owned paths (never need a ledger row)
 
@@ -541,3 +542,38 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/core/test/vcs.test.ts` | fix | covers a Windows checkout with a link, an untouched file and a one-line edit | — |
 | `packages/server/src/handlers/vcs.ts` | fix | Git questions wait for the folder's plugins, so the first answer after opening a folder is not "no Git" | — |
 | `packages/server/test/vcs.test.ts` | fix | asks once instead of retrying until the plugins are up | — |
+| `packages/desktop/**` | branding | the inherited Electron desktop app is deleted; BanyanCode Native in `packages/native` is the desktop app, and the web icons it borrowed moved to `packages/app/icons/` | — |
+| `packages/app/icons/**` | branding | the web icons `packages/app` reads, moved byte-identical from the deleted Electron package so every channel keeps its icons | — |
+| `packages/app/vite.icons.ts` | hook | reads the moved icons from `./icons` | — |
+| `packages/app/vite.icons.test.ts` | hook | covers the moved icons byte-identical to the files under `./icons` | — |
+| `AGENTS.md` | branding | "the desktop app" means BanyanCode Native in `packages/native`; `packages/app` is the web interface the CLI serves | — |
+| `package.json` | ci | `dev:desktop` and `bench:devex` scripts removed with the Electron app and its startup benchmark | — |
+| `turbo.json` | ci | `@opencode/desktop#test` task removed | — |
+| `.oxlintrc.json` | ci | deleted desktop package removed from the GUI lint overrides and import restrictions | — |
+| `script/lint-changed.ts` | ci | deleted desktop package removed from the checked GUI packages | — |
+| `script/oxlint/anti-slop/UPSTREAM.md` | ci | GUI package list no longer includes desktop | — |
+| `.prettierignore` | ci | `bindings.ts` rule for the deleted package removed | — |
+| `.gitattributes` | ci | generated-file rule for the deleted package removed | — |
+| `.github/CODEOWNERS` | branding | ownership of the deleted desktop package removed | — |
+| `packages/ui/src/styles/tailwind/index.css` | fix | Tailwind sources for the deleted renderer removed | — |
+| `nix/desktop.nix` | ci | Electron desktop Nix package deleted | — |
+| `nix/electron.nix` | ci | only used by the deleted desktop Nix package | — |
+| `nix/node_modules.nix` | ci | `./packages/desktop` install filter removed | — |
+| `flake.nix` | ci | `opencode-desktop` overlay and package removed | — |
+| `CONTRIBUTING.md` | branding | `dev:desktop` script and desktop package entry removed | — |
+| `packages/app/README.md` | branding | references to the deleted desktop README and its release workflow removed | — |
+| `packages/app/package.json` | ci | `test:bench:devex` script removed with the devex benchmark | — |
+| `packages/app/e2e/performance/devex/**` | ci | desktop startup benchmark deleted; it only ran `bun dev:desktop` | — |
+| `packages/app/e2e/performance/unit/desktop-startup.test.ts` | ci | unit test for the deleted desktop startup benchmark | — |
+| `packages/app/e2e/performance/README.md` | ci | devex and desktop startup benchmark sections removed | — |
+| `packages/app/e2e/performance/playwright.config.ts` | ci | `devex/**` test ignore removed with the devex directory | — |
+| `.github/release/publish-desktop.sh` | ci | Electron-only release script deleted; no workflow uses it | — |
+| `.github/release/sign-desktop-macos.sh` | ci | Electron-only signing script deleted; no workflow uses it | — |
+| `.github/release/entitlements/desktop.plist` | ci | only used by the deleted `sign-desktop-macos.sh` | — |
+| `.github/release/entitlements/desktop-cli.plist` | ci | only used by the deleted `sign-desktop-macos.sh` | — |
+| `packages/gui-plugins/AGENTS.md` | branding | main-host location and import rule no longer reference the deleted Electron package | — |
+| `packages/gui-plugins/README.md` | branding | main-host diagram label and host-contract note no longer reference deleted files | — |
+| `packages/gui-plugins/src/env.d.ts` | fix | comment no longer cites the deleted beta-notes script | — |
+| `packages/gui-plugins/src/updater/beta-notes.ts` | fix | comment no longer cites the deleted beta-notes script | — |
+| `packages/plugin/src/gui/host.ts` | fix | comment no longer cites the deleted main-host package | — |
+| `.opencode/skills/unit-tests/SKILL.md` | ci | examples citing deleted desktop tests and the deleted turbo entry removed | — |
