@@ -69,9 +69,14 @@ export interface Interface {
   // Periodic reconciliation: probe indexed rows for size+mtime drift and
   // deleted files, enqueue the drifted paths, and wake the drain. New files
   // on disk are picked up by the watcher; this covers edits/deletes the
-  // watcher missed while paused or offline.
+  // watcher missed while paused or offline. Discovery (walking for files
+  // that are on disk but untracked) is off unless `discover: true` — the
+  // startup path opts in once per process; the periodic call never walks,
+  // so files that are walked but never stored (minified, parse failures)
+  // are not re-parsed every cycle.
   readonly reconcile: (input?: {
     readonly root?: string
+    readonly discover?: boolean
   }) => Effect.Effect<{ discovered: number; changed: number; removed: number; cached: number }, never, never>
 }
 
@@ -544,16 +549,40 @@ export const make = (deps: Deps): Effect.Effect<Interface, never, Scope.Scope> =
           const inScope = (filePath: string) => filePath === root || filePath.startsWith(root + path.sep)
           const changed = probe.changedPaths.filter(inScope)
           const removed = probe.removedPaths.filter(inScope)
-          if (changed.length > 0 || removed.length > 0) {
+          // The probe reconciles tracked rows only, so untracked files are
+          // found here — but only when the caller opted in (the once-per-
+          // process startup discovery). The periodic reconcile never walks:
+          // files that are walked but never stored (minified, parse
+          // failures, read errors) would otherwise be re-parsed every cycle.
+          // While a build is running, skip discovery entirely — the build
+          // walks with the current rules anyway. A failed or empty walk
+          // discovers nothing and must not remove or change anything.
+          const building = (yield* buildService.status()).status === "running"
+          const discovered =
+            input.discover === true && !building
+              ? yield* Effect.gen(function* () {
+                  const walked = yield* indexer
+                    .discoverFiles({ root, excludePatterns: yield* Ref.get(excludePatternsRef) })
+                    .pipe(Effect.orElseSucceed(() => ({ paths: [] as readonly string[] })))
+                  const tracked = new Set(
+                    (yield* repo.listAllFiles().pipe(Effect.orElseSucceed(() => []))).map((file) =>
+                      normPath(file.path),
+                    ),
+                  )
+                  return walked.paths.filter((filePath) => inScope(filePath) && !tracked.has(normPath(filePath)))
+                }).pipe(Effect.orElseSucceed(() => [] as string[]))
+              : []
+          if (changed.length > 0 || removed.length > 0 || discovered.length > 0) {
             yield* Ref.update(pendingRef, (pending) => {
               const next = new Map(pending)
               for (const filePath of changed) next.set(filePath, "change")
               for (const filePath of removed) next.set(filePath, "unlink")
+              for (const filePath of discovered) next.set(filePath, "add")
               return next
             })
             yield* Queue.offer(wakeQueue, undefined).pipe(Effect.ignore)
           }
-          return { discovered: 0, changed: changed.length, removed: removed.length, cached: probe.cached }
+          return { discovered: discovered.length, changed: changed.length, removed: removed.length, cached: probe.cached }
         }),
     }
   })

@@ -421,7 +421,20 @@ export const register = (
       .pipe(Effect.orDie)
 
     // ── background bootstrap (non-blocking first build) ────────────────────
-    yield* Effect.forkScoped(bootstrap.ensureGraph({ root: projectRoot }).pipe(Effect.ignore))
+    // After ensureGraph, a ready graph means no build was kicked ("building"
+    // and "missing" already have one walking with the current rules), so run
+    // the once-per-process startup discovery: a single reconcile walk that
+    // picks up files the previous rules excluded or that were created while
+    // the server was off. The periodic reconcile below never walks.
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        const boot = yield* bootstrap.ensureGraph({ root: projectRoot })
+        if (boot.state !== "ready") return
+        if (isHomeOrAbove(projectRoot)) return
+        if (!(yield* autoUpdate.enabled())) return
+        yield* autoUpdate.reconcile({ root: projectRoot, discover: true })
+      }).pipe(Effect.ignore),
+    )
 
     // Periodic reconciliation covers edits the host watcher missed.
     yield* Effect.forkScoped(

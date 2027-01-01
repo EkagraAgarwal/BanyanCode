@@ -17,8 +17,8 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Same defaults as `DEFAULT_IGNORED` + `DEFAULT_PRODUCT_EXCLUDES` +
-/// `DEFAULT_GENERATED_EXCLUDES` in `codegraph-indexer.ts`.
+/// Same defaults as `DEFAULT_IGNORED` + `DEFAULT_GENERATED_EXCLUDES` in
+/// `codegraph-indexer.ts`.
 pub const DEFAULT_IGNORED: &[&str] = &[
     "node_modules",
     "dist",
@@ -44,10 +44,6 @@ pub const DEFAULT_IGNORED: &[&str] = &[
     "*.db-wal",
     "*.db-shm",
     "*.lock",
-    "packages/web",
-    "packages/app",
-    "packages/desktop",
-    "packages/storybook",
     "packages/sdk/js/src/gen",
     "packages/sdk/js/src/v2/gen",
 ];
@@ -227,5 +223,54 @@ mod tests {
         assert_eq!(paths, vec!["a.ts"], "{paths:?}");
         assert_eq!(walker.skipped.banyanignored, 1);
         assert!(walker.skipped.gitignored >= 2, "{:?}", walker.skipped);
+    }
+
+    fn walked_names(walker: &Walker) -> Vec<String> {
+        let mut names: Vec<String> = walker
+            .files
+            .iter()
+            .map(|(path, _, _)| {
+                path.strip_prefix(walker.root.as_path())
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn indexes_product_packages_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["app", "desktop", "web", "storybook"] {
+            write(root, &format!("packages/{name}/index.ts"), "export function f() {}\n");
+        }
+
+        let mut walker = Walker::new(root, &[], 1_048_576);
+        walker.walk();
+        assert_eq!(
+            walked_names(&walker),
+            vec![
+                "packages/app/index.ts",
+                "packages/desktop/index.ts",
+                "packages/storybook/index.ts",
+                "packages/web/index.ts",
+            ]
+        );
+    }
+
+    #[test]
+    fn banyan_ignore_still_skips_a_product_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "packages/app/index.ts", "export function a() {}\n");
+        write(root, "packages/web/index.ts", "export function w() {}\n");
+        write(root, ".banyancode/ignore", "packages/app\n");
+
+        let mut walker = Walker::new(root, &[], 1_048_576);
+        walker.walk();
+        assert_eq!(walked_names(&walker), vec!["packages/web/index.ts"]);
     }
 }
