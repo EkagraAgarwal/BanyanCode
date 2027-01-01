@@ -144,6 +144,42 @@ describe("codegraph indexer", () => {
     })
   })
 
+  test("indexes packages/app, packages/web, packages/desktop and packages/storybook by default", async () => {
+    await withTemp(async (directory) => {
+      for (const name of ["web", "app", "desktop", "storybook"]) {
+        await write(directory, `packages/${name}/index.ts`, `export function onlyIn${name}() { return 1 }\n`)
+      }
+      await write(directory, "src/keep.ts", "export function keepMe() { return 1 }\n")
+      await withServices(directory, ({ repo, indexer }) =>
+        Effect.gen(function* () {
+          yield* indexer.index({ root: directory, force: true })
+          const files = yield* repo.listAllFiles()
+          const paths = files.map((file) => file.path.replace(/\\/g, "/"))
+          for (const name of ["web", "app", "desktop", "storybook"]) {
+            expect(paths.some((p) => p.endsWith(`packages/${name}/index.ts`))).toBe(true)
+            expect(yield* repo.queryNodes({ function: `onlyIn${name}` })).toHaveLength(1)
+          }
+          expect(yield* repo.queryNodes({ function: "keepMe" })).toHaveLength(1)
+        }),
+      )
+    })
+  })
+
+  test(".banyancode/ignore listing packages/app still skips it", async () => {
+    await withTemp(async (directory) => {
+      await write(directory, "packages/app/index.ts", "export function appOnly() { return 1 }\n")
+      await write(directory, "packages/web/index.ts", "export function webOnly() { return 1 }\n")
+      await write(directory, ".banyancode/ignore", "packages/app\n")
+      await withServices(directory, ({ repo, indexer }) =>
+        Effect.gen(function* () {
+          yield* indexer.index({ root: directory, force: true })
+          expect(yield* repo.queryNodes({ function: "appOnly" })).toHaveLength(0)
+          expect(yield* repo.queryNodes({ function: "webOnly" })).toHaveLength(1)
+        }),
+      )
+    })
+  })
+
   test("FTS search finds symbols by partial identifier and ranks name hits", async () => {
     await withTemp(async (directory) => {
       await seedRepo(directory)

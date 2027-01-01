@@ -46,8 +46,8 @@ export interface DriftProbe {
 // differs is changed with no read; only size-same/mtime-different rows pay
 // for a content read + hash compare, so timestamp-only touches stay cheap.
 // Missing files are reported as removed (deleted-file detection). New files
-// on disk are NOT discovered here — the watcher + periodic reconciliation
-// walk owns discovery; this probe reconciles indexed rows only.
+// on disk are NOT discovered here — the watcher plus the once-per-process
+// startup discovery walk own discovery; this probe reconciles indexed rows only.
 export const probeFileDrift = (
   repo: CodegraphRepoInterface,
 ): Effect.Effect<DriftProbe, never, never> =>
