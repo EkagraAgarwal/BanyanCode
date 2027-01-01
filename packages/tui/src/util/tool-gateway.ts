@@ -1,7 +1,7 @@
 /**
  * Human-facing markers for the repository gateway's provenance metadata.
  *
- * The gateway stamps `metadata.gateway` on every `read`/`grep`/`glob` result
+ * The gateway stamps `metadata.gateway` on every `read`/`grep`/`glob` result it routes
  * (`{ route, from, to?, op?, reason, bytesSaved? }`); the same metadata is
  * persisted on the tool part, so a marker renders identically live and after a
  * reload. The text is plain enough to read without colour: the colour only
