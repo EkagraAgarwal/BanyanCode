@@ -6,7 +6,7 @@
 *It queries the code graph instead of reading through it.*
 
 **Parallel subagents. Tree-sitter code graph. Free web research.**
-One coordinated TUI for agentic coding — built on [OpenCode](https://github.com/anomalyco/opencode).
+In your terminal or on your desktop — built on [OpenCode](https://github.com/anomalyco/opencode).
 
 [![npm version](https://img.shields.io/npm/v/banyancode?style=flat-square&color=cb3837)](https://www.npmjs.com/package/banyancode)
 [![GitHub release](https://img.shields.io/github/v/release/EkagraAgarwal/BanyanCode?style=flat-square&color=blue)](https://github.com/EkagraAgarwal/BanyanCode/releases/latest)
@@ -18,11 +18,11 @@ One coordinated TUI for agentic coding — built on [OpenCode](https://github.co
 ---
 
 <p align="center">
-  <img src="./assets/front.png" alt="BanyanCode Home screen: a banyan tree above the BANYANCODE wordmark, the prompt, and a list of recent sessions to resume" width="100%" />
+  <img src="./assets/desktop.gif" alt="The BanyanCode desktop app: a session grows as a voxel banyan tree while time is dragged forward, the code map lights up what a change can break, agents write code side by side, and a plan and a diff scroll past" width="100%" />
 </p>
 
 <p align="center">
-  <sub>The <b>Home</b> screen: type a prompt, or pick up one of your recent sessions.</sub>
+  <sub>The <b>desktop app</b>, recorded with its built-in demo session. Try it yourself: <code>banyancode desktop</code> on Windows.</sub>
 </p>
 
 ---
@@ -203,7 +203,29 @@ Every loop is: **trigger → context → plan → execute → verify → repeat.
 
 ---
 
+## The Desktop App
+
+A native app written in Rust, with no web view. It uses the same service, sessions and logins as the terminal, so you can switch between them at any time. **Preview, Windows x64 only for now.**
+
+- **Grove:** the session as a tree, with an island for every subagent.
+- **Code map:** every file as a block, what uses it, and what a change can break.
+- **Agents and Follow:** stop or steer any agent, and watch what each one has in hand.
+- **Plan and Review:** approve plans section by section, and keep, undo or comment on each change.
+- **Time bar:** look at any earlier moment of a session.
+
+Run `banyancode desktop`, or get `banyancode-setup-windows-x64.exe` from the [latest release](https://github.com/EkagraAgarwal/BanyanCode/releases/latest). The setup is not signed yet, so Windows may show a SmartScreen prompt. More in the [desktop app guide](./packages/native/README.md).
+
+---
+
 ## The TUI
+
+<p align="center">
+  <img src="./assets/front.png" alt="BanyanCode Home screen: a banyan tree above the BANYANCODE wordmark, the prompt, and a list of recent sessions to resume" width="100%" />
+</p>
+
+<p align="center">
+  <sub>The <b>Home</b> screen: type a prompt, or pick up one of your recent sessions.</sub>
+</p>
 
 Built on **Solid.js + OpenTUI** — fast, keyboard-driven, terminal-native. Four tabs, a sidebar full of live widgets, and a command palette that puts every action one keystroke away.
 
