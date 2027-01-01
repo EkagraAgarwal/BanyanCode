@@ -166,7 +166,7 @@ async function bakedVersion(file: string): Promise<{ version: string; sha?: stri
   const proc = Bun.spawn([file, "--version"], { stdout: "pipe", stderr: "pipe" })
   const text = `${await new Response(proc.stdout).text()}${await new Response(proc.stderr).text()}`
   await proc.exited
-  const version = /\d{2}\.\d{2}\.\d+(?:-[0-9a-z.]+)?/.exec(text)?.[0]
+  const version = /\d{2}\.\d{1,2}\.\d+(?:-[0-9a-z.]+)?/.exec(text)?.[0]
   if (!version) throw new Error(`cannot read the version from ${file}: ${text.trim()}`)
   const sha = /-dev\.([0-9a-z]{7})/.exec(version)?.[1]
   return sha === undefined ? { version } : { version, sha }

@@ -15,6 +15,9 @@ describe("CalVer", () => {
   test("accepts YY.MM.PATCH and rejects prefixes", () => {
     expect(isCalVer("26.11.0")).toBe(true)
     expect(isCalVer("26.10.10")).toBe(true)
+    expect(isCalVer("27.1.0")).toBe(true)
+    expect(isCalVer("27.01.0")).toBe(false)
+    expect(isCalVer("27.13.0")).toBe(false)
     expect(isCalVer("v26.11.0")).toBe(false)
     expect(isCalVer("26.11")).toBe(false)
     expect(isCalVer("26.11.0-dev.abc1234")).toBe(false)
@@ -24,6 +27,7 @@ describe("CalVer", () => {
   test("compares numerically, not lexically", () => {
     expect(compareCalVer("26.10.10", "26.10.9")).toBeGreaterThan(0)
     expect(compareCalVer("26.11.0", "26.10.9")).toBeGreaterThan(0)
+    expect(compareCalVer("27.1.0", "26.12.9")).toBeGreaterThan(0)
     expect(compareCalVer("26.10.2", "26.10.10")).toBeLessThan(0)
     expect(compareCalVer("26.11.0", "26.11.0")).toBe(0)
   })

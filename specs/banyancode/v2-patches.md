@@ -352,6 +352,7 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `ARCHITECTURE.md` | branding | BanyanCode architecture document | — |
 | `SECURITY.md` | branding | BanyanCode security policy and advisory contact | — |
 | `assets/agents.png` | branding | README screenshot | — |
+| `assets/desktop.gif` | branding | README film of the desktop app | — |
 | `assets/front.png` | branding | README screenshot | — |
 | `assets/subagent.png` | branding | README screenshot | — |
 | `install` | branding | installs `banyancode` from the GitHub release archives, with the indexer sidecar | — |

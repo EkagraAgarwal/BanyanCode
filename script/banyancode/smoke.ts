@@ -423,7 +423,7 @@ try {
     versionOutput = `${result.stdout}${result.stderr}`.trim()
     if (result.code !== 0) throw new Error(`exit ${result.code}\n${tail(result.stdout, result.stderr)}`)
     if (!/banyancode/i.test(versionOutput)) throw new Error(`output does not name banyancode: ${versionOutput}`)
-    const version = /\d{2}\.\d{2}\.\d+(?:-[0-9a-z.]+)?/.exec(versionOutput)?.[0]
+    const version = /\d{2}\.\d{1,2}\.\d+(?:-[0-9a-z.]+)?/.exec(versionOutput)?.[0]
     if (!version) throw new Error(`no CalVer version in output: ${versionOutput}`)
     if (expected?.version && version !== expected.version) {
       throw new Error(`binary reports ${version}, build.json says ${expected.version}`)

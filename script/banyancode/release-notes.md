@@ -1,26 +1,33 @@
-**Delegated scouts and reviewers work again.** When another agent (Claude Code, Codex, Cursor) delegated a read-only task through `banyancode mcp serve`, the task stopped at its first file search to ask for permission, and under the default policy even an approval was refused. The read-only code tools (`repo`, `code_find`, `codegraph`, `change_check`) are now allowed in every built-in autonomy profile.
+**A desktop app.** BanyanCode Native draws your session as a voxel banyan tree: the lead agent is the trunk and every subagent grows its own island. It is written in Rust, has no web view, and works with the same service, sessions and logins as the terminal app. Windows x64 only for now, and still a preview. Get `banyancode-setup-windows-x64.exe` below, or run `banyancode desktop`.
+- **Code map:** every file as a block, what uses it, and what a change can break.
+- **Agents and Follow:** one row per agent, with stop and steer, and the file, code or command each one has in hand.
+- **Review:** changes piece by piece with keep, undo and comments, checks, commit, push and pull request.
+- **Time bar:** go back to any earlier moment of a session, or play how a file was written.
+- **Setup without the command line:** models, agents, providers, MCP servers and Claude sign-in are in Settings. The setup version updates itself.
 
-**One killed command no longer ends every session (Windows).** Agent tools stop a command by killing its process tree, and the background service could be part of that tree. It now starts outside it. A service on a busy computer also gets about sixteen seconds to answer instead of six before it is replaced, and delegated tasks survive a service restart.
+**Plans you can read.** Agents write plans as HTML pages with a linked to-do list. Steps tick off as the work goes on, and you can comment on one section, ask for changes or approve.
 
-**Continue on another model when one runs out.** List models in `banyancode_fallback_models`, best first. When the current model reaches a usage limit, runs out of balance or keeps failing, the session switches to the first available one and repeats the failed step. Subagents and delegated tasks are covered. It is off until you list models, because another model can cost money and is sent your code.
+**A spending limit.** Set `banyancode_spending_limit`, or `/spending-limit 5` for one session. At the limit every agent finishes its step, pauses, and the session asks what to do. There is no limit unless you set one.
 
-**Messages to your phone.** Set `banyancode_notify` to an ntfy topic, a Telegram, Discord or Slack webhook, or any address that accepts a JSON POST. You hear about runs of two minutes or more that end, and about questions that have waited 30 seconds. `banyancode notify` sends a test message.
+**Subagents wait for a free slot** for up to 10 minutes instead of being refused when the limit of parallel agents is reached. This applies to spawns from the main session.
 
-**Merge conflicts before you merge.** `banyancode team`, the `banyan_team` tool and the agent board now name the files that would conflict if a teammate's branch were merged into your work, uncommitted changes included. Your checkout is not touched.
-
-**`read` opens PDF, Word, PowerPoint and Excel files** as text, with page, slide and sheet markers.
+**More complete code search.**
+- `grep` and `glob` always read the real files. Before, some searches were answered from the code graph, which left files out without saying so. Set `banyancode_route_grep` or `banyancode_route_glob` to `true` for the old behaviour.
+- The code graph no longer skips folders such as `packages/app`, `packages/web`, `layout` or `checkout`. Run a full rebuild once to pick up all of them.
+- Rust: the graph follows `use` paths, types and methods between files.
 
 **Fixes.**
-- `grep` and `glob` return what they found when they reach the time limit, and no longer fail on text that is not UTF-8.
-- The Claude Agent model list is checked once a day, so models from a Claude Code update appear without reconnecting.
+- Opening a large folder, and the code graph's regular file check, no longer freeze the service.
+- Windows: Review no longer lists files you did not touch because of line endings or links.
+- Folders with plugins that load slowly get their models and providers.
+- The orchestrator hands work to subagents by default.
+
+**Removed:** the Electron desktop app inherited from OpenCode. BanyanCode Native replaces it.
 
 **Known limits:**
+- The desktop app has no macOS or Linux download yet. Its setup program is unsigned, so Windows may show a SmartScreen prompt.
+- A session can pass its spending limit by one step per running agent, because a step's cost is known only when it ends.
+- The code graph still misses some Rust links, for example through macros and chained calls. An empty caller list is a hint, not proof.
 - After switching to a fallback model, a session stays on it until you change it with `/models`.
-- Conflict prediction needs Git 2.38 or newer and sees only pushed commits. Board notes and file claims stay on one machine.
-- Delegated tasks with `worktree: "new"` work only from the first clone of a repository on a machine, because clones share one project.
-- `banyancode run` reads piped input before it starts. In a script, close it with `< /dev/null`.
-- Documents: no text recognition for scans, no `.doc`, `.xls` or `.ppt`, and no text from charts or SmartArt.
-- `--max-cost` can overshoot by a step, because a step's cost is known only when it ends.
 - Model access depends on your provider account and plan.
-- Windows release binaries may be unsigned.
 - Close BanyanCode before upgrading so an older background service does not keep serving requests.
