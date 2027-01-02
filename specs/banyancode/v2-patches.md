@@ -578,3 +578,12 @@ Anything else is upstream-owned: adding, editing or deleting it needs a row here
 | `packages/gui-plugins/src/updater/beta-notes.ts` | fix | comment no longer cites the deleted beta-notes script | — |
 | `packages/plugin/src/gui/host.ts` | fix | comment no longer cites the deleted main-host package | — |
 | `.opencode/skills/unit-tests/SKILL.md` | ci | examples citing deleted desktop tests and the deleted turbo entry removed | — |
+| `packages/server/src/content-headers.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
+| `packages/server/src/request-site.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
+| `packages/server/src/fetch.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
+| `packages/server/src/process.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
+| `packages/server/src/handlers/fs.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
+| `packages/server/src/handlers/media.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
+| `packages/server/test/request-site.test.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
+| `packages/app/e2e/regression/review.spec.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
+| `packages/app/e2e/utils/mock-server.ts` | fix | upstream security fix #62422 and the request check from #68360, ahead of the next base update (GHSA-6rrh-crf8-pfvx) | — |
