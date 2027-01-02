@@ -74,8 +74,9 @@ export const summarizeVerifyResult = (
 })
 
 // --- advisory command selection ---------------------------------------------
-// The server's VerifierService owns execution. Selection only tells the caller
-// what the project *should* run, read from its package.json.
+// The server's VerifierService owns execution and reports the command it ran.
+// Selection is the fallback for servers that do not: what the project *should*
+// run, read from its package.json.
 
 export type VerifyCommandVia = "script" | "fallback"
 
@@ -130,6 +131,21 @@ export const selectVerifyCommand = (
     via: "fallback",
     available: false,
     note: "no 'lint' script in package.json and no commands.lint override is visible here; 'bun run lint' fails unless the server defines one",
+  }
+}
+
+// The server also sees banyancode.json, so the command it reports wins over the
+// package.json guess. An empty one means that nothing ran.
+const commandFields = (selection: VerifyCommandSelection, ran: string | undefined) => {
+  if (ran === "") return { commandAvailable: false }
+  if (ran !== undefined && ran !== selection.command) {
+    return { command: ran, commandVia: "server" as const, commandAvailable: true }
+  }
+  return {
+    command: selection.command,
+    commandVia: selection.via,
+    commandAvailable: selection.available,
+    ...(selection.note !== undefined ? { commandNote: selection.note } : {}),
   }
 }
 
@@ -316,12 +332,9 @@ export function registerVerifyTool(mcp: McpServer, deps: VerifyToolDeps): void {
           {
             ...summary,
             projectRoot: root,
-            command: selection.command,
-            commandVia: selection.via,
-            commandAvailable: selection.available,
-            ...(selection.note !== undefined ? { commandNote: selection.note } : {}),
+            ...commandFields(selection, raw.command),
             ...(packageManager !== undefined ? { packageManager } : {}),
-            ...("command" in raw && raw.command !== undefined ? { lintCommand: raw.command } : {}),
+            ...(args.kind === "lint" && raw.command ? { lintCommand: raw.command } : {}),
           },
           deps.outputChars,
         )

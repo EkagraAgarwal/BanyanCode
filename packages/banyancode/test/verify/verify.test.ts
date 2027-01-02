@@ -135,6 +135,21 @@ const openDeps = (root: string) =>
     return { storage, verifier: make({ storage, config }) }
   })
 
+const runAll = (root: string) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { verifier } = yield* openDeps(root)
+        return yield* Effect.all([
+          verifier.typecheck({ projectRoot: root }),
+          verifier.test({ path: "main.rs", projectRoot: root }),
+          verifier.lint({ projectRoot: root }),
+          verifier.compile({ path: "main.rs", projectRoot: root }),
+        ])
+      }),
+    ),
+  )
+
 describe("verify service", () => {
   test("typecheck runs the project script and caches the run for one hour", async () => {
     await withProject(async (root) => {
@@ -303,6 +318,46 @@ describe("verify service", () => {
     )
   })
 
+  test("a project without package.json runs the configured commands", async () => {
+    const root = await mkdtemp(join(tmpdir(), "banyancode-verify-"))
+    roots.push(root)
+    await writeFile(join(root, "check.js"), "console.log(`${process.argv[2]}-ok`)\n", "utf8")
+    const command = (kind: string) => `${JSON.stringify(process.execPath)} check.js ${kind}`
+    await writeFile(
+      join(root, "banyancode.json"),
+      JSON.stringify({
+        commands: {
+          typecheck: command("typecheck"),
+          test: command("test"),
+          lint: command("lint"),
+          compile: command("compile"),
+        },
+      }),
+      "utf8",
+    )
+
+    const results = await runAll(root)
+
+    expect(results.map((result) => [result.kind, result.status, result.command, result.rawOutput?.trim()])).toEqual(
+      ["typecheck", "test", "lint", "compile"].map((kind) => [kind, "passed", command(kind), `${kind}-ok`]),
+    )
+  })
+
+  test("a project without package.json or commands says how to configure one and runs nothing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "banyancode-verify-"))
+    roots.push(root)
+
+    const results = await runAll(root)
+
+    expect(results.map((result) => [result.kind, result.status, result.command])).toEqual(
+      ["typecheck", "test", "lint", "compile"].map((kind) => [kind, "errored", ""]),
+    )
+    results.forEach((result) => {
+      expect(result.rawOutput).toContain(`${result.kind}: no command is configured`)
+      expect(result.rawOutput).toContain(`Set commands.${result.kind} in banyancode.json`)
+    })
+  })
+
   test("path containment rejects escapes before spawning", async () => {
     expect(withinProject("C:/repo", "src/a.ts")).toBe(true)
     expect(withinProject("C:/repo", "../outside.ts")).toBe(false)
@@ -335,6 +390,7 @@ describe("verify service", () => {
     const rpcContext = { error: () => { throw new Error("unexpected rpc error") } } as never
     const result = await Effect.runPromise(rpc.typecheck({}, rpcContext))
     expect(result.status).toBe("passed")
+    expect(result.command).toBe("bun run typecheck")
     expect(roots).toEqual(["/ctx/project"])
   })
 })

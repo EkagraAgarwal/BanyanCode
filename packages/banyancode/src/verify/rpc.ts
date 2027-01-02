@@ -2,7 +2,7 @@ import { Rpc } from "@opencode/schema/rpc"
 import type { RpcHandlers } from "@opencode/plugin/effect/rpc"
 import { Effect } from "effect"
 import type { Interface as VerifierInterface } from "./service.js"
-import { LintInput, LintOutput, TestInput, TestOutput, TypecheckInput, TypecheckOutput, type VerifierResult } from "./types.js"
+import { LintInput, LintOutput, TestInput, TypecheckInput, VerifyResult, type VerifierResult } from "./types.js"
 
 /**
  * `banyancode.verify.*` RPC namespace, mirroring the v1 routes:
@@ -11,15 +11,16 @@ import { LintInput, LintOutput, TestInput, TestOutput, TypecheckInput, Typecheck
  *   POST /global/test-run  → verify.test
  *   POST /global/lint      → verify.lint
  *
- * Payload/result schemas are the same ones the tools use, which is exactly
- * what the v1 route handlers did (`TypecheckInput = TypecheckTool.Input`, …).
+ * Payload schemas are the same ones the tools use, which is exactly what the v1
+ * route handlers did (`TypecheckInput = TypecheckTool.Input`, …). Results also
+ * carry the command that ran.
  */
 
 export const Definition = Rpc.define({
   id: "banyancode.verify",
   methods: {
-    typecheck: { input: TypecheckInput, output: TypecheckOutput },
-    test: { input: TestInput, output: TestOutput },
+    typecheck: { input: TypecheckInput, output: VerifyResult },
+    test: { input: TestInput, output: VerifyResult },
     lint: { input: LintInput, output: LintOutput },
   },
   events: {},
@@ -34,6 +35,7 @@ const resultFields = (result: VerifierResult, limit?: number) => {
     summary: result.summary,
     durationMs: result.durationMs,
     cacheHit: result.cacheHit,
+    command: result.command,
     ...(rawOutput !== undefined ? { rawOutput } : {}),
   }
 }
@@ -70,6 +72,6 @@ export const handlers = (verifier: VerifierInterface, defaults: HandlerDefaults)
         ...(input.path !== undefined ? { path: input.path } : {}),
         ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       })
-      return { ...resultFields(result, input.limit), command: result.command }
+      return resultFields(result, input.limit)
     }),
 })

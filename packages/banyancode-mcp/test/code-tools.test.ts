@@ -430,6 +430,28 @@ describe("MCP code tools", () => {
     expect((structured(lint)["result"] as Record<string, unknown>)["lintCommand"]).toBe("bun run lint")
   })
 
+  test("banyan_verify shows the command the server ran, and none when nothing ran", async () => {
+    const r = await rig()
+    rigs.push(r)
+    const shown = async (command: string | undefined) => {
+      r.rpc.on("banyancode.verify.typecheck", () => ({
+        status: command === "" ? "errored" : "passed",
+        summary: {},
+        durationMs: 0,
+        cacheHit: false,
+        ...(command === undefined ? {} : { command }),
+      }))
+      const result = structured(await r.client.callTool({ name: "banyan_verify", arguments: { kind: "typecheck" } }))
+      const body = result["result"] as Record<string, unknown>
+      return [body["command"], body["commandVia"], body["commandAvailable"], body["commandNote"]]
+    }
+
+    expect(await shown("cargo check")).toEqual(["cargo check", "server", true, undefined])
+    expect(await shown("")).toEqual([undefined, undefined, false, undefined])
+    // An older server reports no command, so the package.json guess stands.
+    expect((await shown(undefined))[0]).toMatch(/^bun/)
+  })
+
   test("a server without the BanyanCode plugin reports RPC_UNAVAILABLE, never a crash", async () => {
     const r = await rig()
     rigs.push(r)
